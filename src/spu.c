@@ -183,6 +183,7 @@ static uint32_t RWAddr;
 static uint16_t SPUControl;
 static uint32_t VoiceOn;
 static uint32_t QuietVoices;  // the Fast mode: silent, released voices, left alone until keyed on or written
+static uint32_t QuietZeroed;  // the quiet voices whose PreLRSample is 0 already
 static uint32_t VoiceOff;
 static uint32_t BlockEnd;
 static uint32_t CWA;
@@ -559,6 +560,7 @@ void SPU_Power(void)
 {
  clock_divider = 768;
  QuietVoices = 0;
+ QuietZeroed = 0;
 
  memset(SPURAM, 0, sizeof(SPURAM));
 
@@ -1335,18 +1337,23 @@ int32_t SPU_UpdateFromCDC(int32_t clocks)
   if(Regs[0xD6] == 0x4)	// TODO: Investigate more(case 0x2C in global regs r/w handler)
    SPUStatus |= (CWA & 0x100) ? 0x800 : 0x000;
 
-  for(int voice_num = 0; voice_num < 24; voice_num++)
+  const uint32_t quiet = (SPUControl & 0x40) ? 0 : QuietVoices & ~VoiceOn;
+  for(uint32_t m = quiet & ~QuietZeroed; m; m &= m - 1)
+   Voices[__builtin_ctz(m)].PreLRSample = 0;
+  QuietZeroed = quiet;
+
+  // Voices 1 and 3 write their samples to SPU RAM even when quiet
+  for(uint32_t live = (~quiet | 0xA) & 0xFFFFFF; live; live &= live - 1)
   {
+   const int voice_num = __builtin_ctz(live);
    SPU_Voice *voice = &Voices[voice_num];
    int32_t voice_pvs;
 
    // The Fast mode leaves a silent, released voice alone until it's keyed on again, while the
    // SPU's IRQ is off (the voice's reads can raise it).
-   if((QuietVoices & ~VoiceOn) & (1U << voice_num) && !(SPUControl & 0x40))
+   if(quiet & (1U << voice_num))
    {
-    voice->PreLRSample = 0;
-    if(voice_num == 1 || voice_num == 3)
-     WriteSPURAM(0x400 | ((voice_num >> 1) * 0x200) | CWA, 0);
+    WriteSPURAM(0x400 | ((voice_num >> 1) * 0x200) | CWA, 0);
     continue;
    }
 
