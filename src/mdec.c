@@ -761,6 +761,11 @@ void mdecClock(struct Psx* p, void (*step)(struct Psx*)) {
  int64_t elapsed = p->cycles - mdecLast;
  mdecLast = p->cycles;
  if (elapsed > 1 << 20) elapsed = 1 << 20;
+ // Waiting for a command with none in, the MDEC only fills its clock counter: one call does that as well as many
+ if (!step && !InCommand && !InFIFO.count) {
+  if (elapsed > 0) MDEC_Run((int32_t) elapsed);
+  return;
+ }
  while (elapsed > 0) {
   int32_t chunk = elapsed > 128 ? 128 : (int32_t) elapsed;
   MDEC_Run(chunk);
