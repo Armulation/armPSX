@@ -417,13 +417,13 @@ static void ramOffset(struct Compile* k, uint8_t** otherSite) {
 	*otherSite = xJcc(e, CC_S, NULL);
 }
 
-// The Fast mode: a store to a page recompiled code came from goes the slow way, which throws the code
-// out (rdx = the RAM offset).
+// The Fast mode: a store to a piece of RAM recompiled code came from goes the slow way, which throws
+// the code out (rdx = the RAM offset).
 static void codePageCheck(struct Compile* k) {
 	struct Emitter* e = &k->e;
 	if (!k->codePages) return;
 	xMovRR(e, 4, RAX, RDX);
-	xShiftI(e, X_SHR, 4, R(RAX), 12);
+	xShiftI(e, X_SHR, 4, R(RAX), CODE_SHIFT);
 	xAluI(e, X_CMP, 1, MI(RBX, RAX, 1, (int32_t) offsetof(struct Psx, codePage)), 0);
 	slowJump(k, CC_NE);
 }

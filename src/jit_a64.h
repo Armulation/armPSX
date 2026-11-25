@@ -471,12 +471,12 @@ static void ramOffset(struct Compile* k, uint8_t** otherSite) {
 	*otherSite = aBcond(e, C_MI, NULL);
 }
 
-// The Fast and Balanced modes: a store to a page recompiled code came from goes the slow way, which
-// throws the code out (x9 = the RAM offset; w0 and x1 are scratch).
+// The Fast and Balanced modes: a store to a piece of RAM recompiled code came from goes the slow way,
+// which throws the code out (x9 = the RAM offset; w0 and x1 are scratch).
 static void codePageCheck(struct Compile* k) {
 	struct Emitter* e = &k->e;
 	if (!k->codePages) return;
-	aLsrImm(e, X0, X9, 12);
+	aLsrImm(e, X0, X9, CODE_SHIFT);
 	aAddImmX(e, X1, X19, OFF(codePage));
 	aLdst(e, L_LDRB, X0, X1, X0, L_UXTW);
 	slowAt(k, aCbnz(e, X0, NULL));

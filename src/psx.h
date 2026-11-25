@@ -11,6 +11,7 @@
 // Clocks: the CPU runs at 33.8688 MHz (44100 * 768); everything is timed in CPU cycles.
 #define CPU_HZ 33868800
 #define RAM_SIZE (2 * 1024 * 1024)
+#define CODE_SHIFT 8  // codePage's pieces of RAM are 256 bytes
 #define BIOS_SIZE (512 * 1024)
 
 enum {
@@ -161,7 +162,7 @@ struct Psx {
 	bool softPicture;  // the software renderer's picture made too, with the GL renderer on
 	bool picture565;   // the picture's pixels are RGB565 (rows of FB_WIDTH of them), not XRGB8888
 	int mode;  // MODE_*, from PSX_MODE (fast, balanced or exact) or the frontend
-	uint8_t codePage[RAM_SIZE >> 12];  // 4 KB pages of RAM the Fast mode's recompiled code came from
+	uint8_t codePage[RAM_SIZE >> CODE_SHIFT];  // 64-byte pieces of RAM the Fast mode's recompiled code came from
 	struct Sio sio;
 	struct Disc* disc;
 	uint32_t frames;
@@ -320,7 +321,7 @@ void mdecDmaWrite(struct Psx* p, uint32_t value);
 
 #endif
 
-// RAM at offset was written: recompiled code from its page is out of date (the Fast mode).
+// RAM at offset was written: recompiled code from it is out of date (the Fast mode).
 static inline void psxCodeWrite(struct Psx* p, uint32_t offset) {
-	if (p->codePage[(offset & (RAM_SIZE - 1)) >> 12]) jitInvalidate(p, offset);
+	if (p->codePage[(offset & (RAM_SIZE - 1)) >> CODE_SHIFT]) jitInvalidate(p, offset);
 }

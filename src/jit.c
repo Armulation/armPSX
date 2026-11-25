@@ -51,6 +51,7 @@ struct Jit {
 	uint8_t* dispatch;  // on to the block at cpu.pc, or out
 	int64_t* pages;  // for each 1 MB page, what an address in it adds to make its RAM offset (negative when it isn't RAM); then the block table
 	struct Block** table;
+	uint64_t* code;  // a bit for each RAM word the Fast mode's blocks came from
 	struct Block* blocks;
 	int blockCount;
 	uint64_t stats[6];  // entries, declined, compiled, stale, uncached, flushes
@@ -542,6 +543,16 @@ static bool lineCurrent(struct Cpu* c, struct Block* b, int k) {
 	return true;
 }
 
+static void markCode(struct Psx* p, const struct Block* b) {
+	struct Jit* j = p->jit;
+	uint32_t start = (b->pc & (RAM_SIZE - 1)) >> 2;
+	for (uint32_t w = start; w < start + (uint32_t) b->count; w++) {
+		uint32_t i = w & (TABLE_SIZE - 1);
+		j->code[i >> 6] |= (uint64_t) 1 << (i & 63);
+		p->codePage[i >> (CODE_SHIFT - 2)] = 1;
+	}
+}
+
 // A block compiled into the arena; NULL when it doesn't fit and flushing isn't allowed (the
 // recompiled code is running).
 static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, bool mayFlush) {
@@ -604,10 +615,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 			memcpy(b->at[v], b->at[GENERIC], sizeof b->at[v]);
 		}
 		uint32_t phys = pc & 0x1FFFFFFF;
-		if (phys < 0x800000) {
-			p->codePage[(phys & (RAM_SIZE - 1)) >> 12] = 1;
-			p->codePage[((phys + 4 * b->count - 4) & (RAM_SIZE - 1)) >> 12] = 1;
-		}
+		if (phys < 0x800000) markCode(p, b);
 	}
 	// Checked only when the cache holds its first line as compiled
 	b->checked = c->icacheChanges - !lineHeld(c, b, 0);
@@ -699,6 +707,7 @@ bool jitCreate(struct Psx* p) {
 		j->pages[i] = ram ? ((int64_t) (i & 1) << 20) - ((int64_t) i << 20) : -((int64_t) 1 << 40);
 	}
 	j->blocks = calloc(BLOCKS_MAX, sizeof *j->blocks);
+	j->code = calloc(TABLE_SIZE / 64, sizeof *j->code);
 	// The GTE's commands take a fixed time each; finding it out here leaves the GTE as psxReset
 	// starts it anyway.
 	for (int i = 0; i < 64; i++) {
@@ -709,9 +718,10 @@ bool jitCreate(struct Psx* p) {
 		emitShared(p, j);
 		flushCode(j->arena, j->arena + j->used);
 	}
-	if (j->arena == MAP_FAILED || !j->table || !j->blocks) {
+	if (j->arena == MAP_FAILED || !j->table || !j->blocks || !j->code) {
 		if (j->arena != MAP_FAILED) munmap(j->arena, ARENA_SIZE);
 		free(j->pages);
+		free(j->code);
 		free(j->blocks);
 		free(j);
 		return false;
@@ -725,6 +735,7 @@ void jitFree(struct Psx* p) {
 	if (!j) return;
 	munmap(j->arena, ARENA_SIZE);
 	free(j->pages);
+	free(j->code);
 	free(j->blocks);
 	free(j);
 	p->jit = NULL;
@@ -735,6 +746,7 @@ void jitFlush(struct Psx* p) {
 	if (!j) return;
 	memset(j->table, 0, TABLE_SIZE * sizeof *j->table);
 	memset(p->codePage, 0, sizeof p->codePage);
+	memset(j->code, 0, TABLE_SIZE / 8);
 	j->blockCount = 0;
 	j->resumeBlock = NULL;
 	j->stats[5]++;
@@ -804,25 +816,46 @@ uint32_t jitDescribe(struct Psx* p, const void* address, uint32_t* instr, int* v
 	return 1;
 }
 
-// The Fast mode: RAM at offset was written, and its 4 KB page holds recompiled code. The blocks in it
-// (and those running into it from the page before) are gone: their table slots are cleared, and
-// their links and the dispatcher find them out of date.
+static bool ramFast(const struct Block* b) {
+	return b && b->fast && !b->uncached && (b->pc & 0x1FFFFFFF) < 0x800000;
+}
+
+// The Fast mode: RAM at offset was written, and its piece of RAM holds recompiled code. The blocks
+// holding the written word are gone: their table slots are cleared, and their links and the
+// dispatcher find them out of date.
 void jitInvalidate(struct Psx* p, uint32_t offset) {
+	enum { PIECE = 1 << (CODE_SHIFT - 2) };
 	struct Jit* j = p->jit;
-	uint32_t page = (offset & (RAM_SIZE - 1)) >> 12;
-	p->codePage[page] = 0;
-	if (!j) return;
-	uint32_t first = page << 10, from = first >= BLOCK_MAX ? first - BLOCK_MAX : 0;
-	for (uint32_t w = from; w < first + 1024; w++) {
-		struct Block** slot = &j->table[w & (TABLE_SIZE - 1)];
+	uint32_t word = (offset & (RAM_SIZE - 1)) >> 2;
+	if (!j) {
+		p->codePage[word / PIECE] = 0;
+		return;
+	}
+	if (!(j->code[word >> 6] >> (word & 63) & 1)) return;
+	uint32_t back = 0, ahead = 1;
+	for (uint32_t d = 0; d < BLOCK_MAX; d++) {
+		struct Block** slot = &j->table[(word - d) & (TABLE_SIZE - 1)];
 		struct Block* b = *slot;
-		if (!b || !b->fast || b->uncached || (b->pc & 0x1FFFFFFF) >= 0x800000) continue;
-		uint32_t start = (b->pc & (RAM_SIZE - 1)) >> 2;
-		if (start + (uint32_t) b->count <= first || start >= first + 1024) continue;
+		if (!ramFast(b) || d >= (uint32_t) b->count) continue;
+		if (d > back) back = d;
+		if (b->count - d > ahead) ahead = b->count - d;
 		b->dead = true;
 		b->checked = p->cpu.icacheChanges - 1;
 		b->gen[0] ^= 0x80000000;
 		*slot = NULL;
+	}
+	// The words the dead blocks held, less those other blocks still hold
+	for (uint32_t w = word - back; w != word + ahead; w++) {
+		uint32_t i = w & (TABLE_SIZE - 1);
+		j->code[i >> 6] &= ~((uint64_t) 1 << (i & 63));
+	}
+	for (uint32_t w = word - back - (BLOCK_MAX - 1); w != word + ahead; w++) {
+		struct Block* b = j->table[w & (TABLE_SIZE - 1)];
+		if (ramFast(b)) markCode(p, b);
+	}
+	for (uint32_t w = (word - back) & ~(PIECE - 1); w != ((word + ahead - 1) | (PIECE - 1)) + 1; w += PIECE) {
+		uint32_t i = w & (TABLE_SIZE - 1);
+		if (!(j->code[i >> 6] >> (i & 63) & (~(uint64_t) 0 >> (64 - PIECE)))) p->codePage[i / PIECE] = 0;
 	}
 	if (j->resumeBlock && j->resumeBlock->dead) j->resumeBlock = NULL;
 }
