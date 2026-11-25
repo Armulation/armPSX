@@ -191,6 +191,7 @@ void timerWrite(struct Psx* p, uint32_t address, uint32_t value) {
 		return;
 	}
 	gpuRun(p);
+	p->gpu.nextAt = 0;
 	timersRun(p);
 	struct Timer* t = &p->timer[i];
 	switch (address & 0xC) {

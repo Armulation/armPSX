@@ -1777,6 +1777,7 @@ void gpuWrite(struct Psx* p, uint32_t address, uint32_t v) {
 	}
 	uint32_t command = v >> 24;
 	v &= 0xFFFFFF;
+	g->nextAt = 0;
 	switch (command) {
 	case 0x00: softReset(p); break;
 	case 0x01:
@@ -1996,6 +1997,21 @@ void gpuRun(struct Psx* p) {
 	g->last = p->cycles;
 	g->drawTime += (int32_t) (sys > 1000000 ? 1000000 : sys) << 1;
 	if (g->drawTime > 256) g->drawTime = 256;
+	// Before the next line edge, with nothing waiting in the FIFO and timer 0 not counting dots, only
+	// the clocks move on, and the cycle to run at is the one asked for last time
+	if (p->cycles < g->edgeAt && g->nextAt && !g->fifoCount && !(g->inCommand & (CMD_QUAD | CMD_PLINE)) &&
+	    !(p->timer[0].mode & 0x100)) {
+		g->clockCounter += (uint64_t) sys * g->clockRatio;
+		int32_t clocks = (int32_t) (g->clockCounter >> 16);
+		g->clockCounter -= (uint64_t) clocks << 16;
+		g->lineCounter -= clocks;
+		g->dotCounter += clocks;
+		g->dotCounter -= g->dotCounter / dotRatios[g->displayMode & 3] * dotRatios[g->displayMode & 3];
+		g->edgeClock = (int64_t) g->clockCounter;
+		g->edgeLine = g->lineCounter;
+		psxSchedule(p, g->nextAt);
+		return;
+	}
 	processFifo(p);
 	g->clockCounter += (uint64_t) sys * g->clockRatio;
 	int32_t clocks = (int32_t) (g->clockCounter >> 16);
@@ -2085,6 +2101,7 @@ void gpuRun(struct Psx* p) {
 		}
 		next += (lines - 1) * g->lineCycles;
 	}
+	g->nextAt = p->cycles + next;
 	if (p->timer[0].mode & 0x100) {
 		if (next > 128) next = 128;
 	} else if (g->drawTime < 0 && (g->fifoCount || (g->inCommand & (CMD_QUAD | CMD_PLINE)))) {
@@ -2092,6 +2109,7 @@ void gpuRun(struct Psx* p) {
 		if (next > ready) next = ready;
 	}
 	if (next < 1) next = 1;
+	if (p->cycles + next != g->nextAt) g->nextAt = 0;
 	psxSchedule(p, p->cycles + next);
 }
 
