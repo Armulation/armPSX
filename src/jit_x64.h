@@ -283,8 +283,6 @@ static void linkTo(struct Compile* k, struct Block* b, int s, uint32_t pc, int v
 	struct Emitter* e = &k->e;
 	xAluRR(e, X_CMP, 8, R(R13), R14);
 	xJcc(e, CC_GE, k->j->leave);
-	// (the Fast mode's jump straight to the linked block, on to the next instruction until then)
-	if (k->fast) b->exitSite[s] = xJmp(e, NULL);
 	xMovI64(e, RDX, (uint64_t) (uintptr_t) &b->link[s]);
 	xLoad(e, 8, RDX, M(RDX, 0));
 	xTest(e, 8, R(RDX), RDX);
@@ -314,8 +312,27 @@ static void linkTo(struct Compile* k, struct Block* b, int s, uint32_t pc, int v
 
 // The end of the block: on to the next instruction, or where the branch sent the delay slot, in
 // version when that's known.
+// The Fast mode's way on to pc: a jump straight to the linked block once there is one (on to the
+// next instruction until then), and memory gets pc, next and branched only on the way through the
+// link's cell or out.
+static void linkFast(struct Compile* k, struct Block* b, int s, uint32_t pc) {
+	struct Emitter* e = &k->e;
+	xAluRR(e, X_CMP, 8, R(R13), R14);
+	uint8_t* store = xJcc(e, CC_GE, NULL);
+	b->exitSite[s] = xJmp(e, NULL);
+	patchHere(e, store);
+	xStoreI(e, 4, P(cpu.pc), pc);
+	xStoreI(e, 4, P(cpu.next), pc + 4);
+	xStoreI(e, 1, P(cpu.branched), 0);
+	linkTo(k, b, s, pc, GENERIC);
+}
+
 static void bEnd(struct Compile* k, struct Block* b, int version) {
 	struct Emitter* e = &k->e;
+	if (!b->delay && k->fast) {
+		linkFast(k, b, 0, b->pc + 4 * b->count);
+		return;
+	}
 	if (!b->delay) {
 		uint32_t end = b->pc + 4 * b->count;
 		xStoreI(e, 4, P(cpu.pc), end);
@@ -326,6 +343,21 @@ static void bEnd(struct Compile* k, struct Block* b, int version) {
 	}
 	uint32_t pc = b->pc + 4 * (b->count - 2), instr = b->words[b->count - 2];
 	int op = instr >> 26;
+	if (k->fast && op != 0x00) {
+		uint32_t after = pc + 8, target = pc + 4 + ((uint32_t) (int32_t) (int16_t) instr << 2);
+		if (op == 0x02 || op == 0x03) {
+			linkFast(k, b, 0, ((pc + 4) & 0xF0000000) | (instr & 0x3FFFFFF) << 2);
+		} else if (target == after) {
+			linkFast(k, b, 0, target);
+		} else {
+			xAluI(e, X_CMP, 4, P(cpu.next), (int32_t) target);
+			uint8_t* other = xJcc(e, CC_NE, NULL);
+			linkFast(k, b, 0, target);
+			patchHere(e, other);
+			linkFast(k, b, 1, after);
+		}
+		return;
+	}
 	xLoad(e, 4, RAX, P(cpu.next));
 	xStore(e, 4, P(cpu.pc), RAX);
 	xLea(e, 4, RCX, M(RAX, 4));
