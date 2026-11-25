@@ -43,6 +43,17 @@ static struct ProfBlock* profBlocks;
 static int profBlockCount, profBlockRoom;
 static volatile uint32_t profSeq;
 
+// PSXRUN_PERFMAP: perf's map of the recompiled code, a symbol for each guest instruction (pc and opcode)
+static FILE* perfMap;
+static void perfCompiled(uint32_t pc, int count, const uint32_t* words, const uint8_t* start, const uint8_t* end,
+                         const uint16_t* at) {
+	for (int i = 0; i < count; i++) {
+		uintptr_t a = (uintptr_t) start + at[i], z = i + 1 < count ? (uintptr_t) start + at[i + 1] : (uintptr_t) end;
+		uint32_t w = words[i], op = w >> 26;
+		if (z > a) fprintf(perfMap, "%lx %lx g%08x_%02x%s\n", (unsigned long) a, (unsigned long) (z - a), pc + 4 * i, op ? op : 0x40 | (w & 63), i + 1 == count ? "_end" : "");
+	}
+}
+
 static void profCompiled(uint32_t pc, int count, const uint32_t* words, const uint8_t* start, const uint8_t* end,
                          const uint16_t* at) {
 	if (profBlockCount == profBlockRoom) {
@@ -327,6 +338,15 @@ int main(int argc, char** argv) {
 	// PSXRUN_PROF=n: profiles from frame n on (1: the whole run)
 	int profFrom = getenv("PSXRUN_PROF") ? atoi(getenv("PSXRUN_PROF")) : 0;
 	if (profFrom) jitCompiled = profCompiled;
+	if (getenv("PSXRUN_PERFMAP")) {
+		char name[64];
+		snprintf(name, sizeof name, "/tmp/perf-%d.map", (int) getpid());
+		perfMap = fopen(name, "w");
+		if (perfMap) {
+			setvbuf(perfMap, NULL, _IOLBF, 0);
+			jitCompiled = perfCompiled;
+		}
+	}
 	int traceAt = getenv("PSXRUN_TRACE_AT") ? atoi(getenv("PSXRUN_TRACE_AT")) : -1;
 	for (int i = 1; i <= frames; i++) {
 		p->sio.pad[0].buttons = pressed(getenv("PSXRUN_PRESS"), i);
