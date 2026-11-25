@@ -1962,6 +1962,8 @@ void gpuRun(struct Psx* p) {
 	g->clockCounter += (uint64_t) sys * g->clockRatio;
 	int32_t clocks = (int32_t) (g->clockCounter >> 16);
 	g->clockCounter -= (uint64_t) clocks << 16;
+	bool edge = (int64_t) g->clockCounter != g->edgeClock + (int64_t) sys * g->clockRatio - ((int64_t) clocks << 16) ||
+	            g->lineCounter != g->edgeLine || g->clockRatio != g->edgeRatio;
 	while (clocks > 0) {
 		int32_t chunk = clocks;
 		if ((uint32_t) chunk > g->lineCounter) chunk = g->lineCounter;
@@ -1972,6 +1974,7 @@ void gpuRun(struct Psx* p) {
 		g->dotCounter -= dots * dotRatios[g->displayMode & 3];
 		timersDots(p, dots);
 		if (g->lineCounter) continue;
+		edge = true;
 		timersRun(p);
 		g->linePhase = (g->linePhase + 1) & 1;
 		if (g->linePhase) {
@@ -2019,7 +2022,14 @@ void gpuRun(struct Psx* p) {
 	}
 	// Mednafen wakes the GPU every 128 cycles at most; that's only needed while commands wait for drawing
 	// time or timer 0 counts dots. Otherwise the next line edge is the next thing that happens.
-	int64_t next = ((((int64_t) g->lineCounter) << 16) - (int64_t) g->clockCounter + g->clockRatio - 1) / g->clockRatio;
+	// Between line edges, the next one stays at the same cycle
+	if (edge) {
+		g->edgeAt = p->cycles + ((((int64_t) g->lineCounter) << 16) - (int64_t) g->clockCounter + g->clockRatio - 1) / g->clockRatio;
+	}
+	g->edgeClock = (int64_t) g->clockCounter;
+	g->edgeLine = g->lineCounter;
+	g->edgeRatio = g->clockRatio;
+	int64_t next = g->edgeAt - p->cycles;
 	if (p->mode != MODE_EXACT && !linesWatched(p)) {
 		// The Fast and Balanced modes wake for the next line where something happens (vblank, the field); the lines
 		// before it are caught up then, or when the CPU looks
@@ -2030,8 +2040,12 @@ void gpuRun(struct Psx* p) {
 			if (d <= 0) d += (int32_t) g->linesPerField;
 			if (d > 0 && d < lines) lines = d;
 		}
-		int64_t lineCycles = ((int64_t) (g->displayMode & 8 ? 3405 : 3413) << 16) / g->clockRatio;
-		next += (lines - 1) * lineCycles;
+		uint32_t mode = (g->displayMode & 8) | g->clockRatio << 4;
+		if (mode != g->lineCyclesMode) {
+			g->lineCyclesMode = mode;
+			g->lineCycles = ((int64_t) (g->displayMode & 8 ? 3405 : 3413) << 16) / g->clockRatio;
+		}
+		next += (lines - 1) * g->lineCycles;
 	}
 	if (p->timer[0].mode & 0x100) {
 		if (next > 128) next = 128;

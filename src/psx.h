@@ -85,6 +85,9 @@ struct Gpu {
 	uint32_t curYOffset, curLineY;
 	uint64_t clockCounter;
 	uint32_t clockRatio;
+	// gpuRun's last wake for the line edge, while the counters stay as it left them, and a line's cycles
+	int64_t edgeAt, edgeClock, lineCycles;
+	uint32_t edgeLine, edgeRatio, lineCyclesMode;
 	uint32_t linesPerField, scanline, dotCounter, lineCounter, linePhase;
 	int32_t drawTime;
 	int64_t last;
