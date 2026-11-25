@@ -22,12 +22,42 @@
 // 0x0010 Up, 0x0040 Down, ...) over those frames; "every/len@from:buttons" repeats from a frame on.
 
 
-// PSXRUN_PROF=1: samples where the emulation's thread is every 100 us of its CPU time (the drawing
+// PSXRUN_PROF=n (from frame n): samples where the emulation's thread is every 100 us of its CPU time (the drawing
 // and disc threads aren't sampled), then prints the guest instructions the recompiled code spent it
 // on and the host addresses outside it (for nm).
 static uintptr_t profSamples[1 << 22];
+static uint32_t profSeqs[1 << 22];
 static volatile int profCount;
 static timer_t profTimer;
+
+// Every block the recompiler made, in order: a sample in its code is its if it was the last made there
+// before the sample (the Fast mode throws blocks away and makes new ones in their place).
+struct ProfBlock {
+	uintptr_t start, end;
+	uint32_t pc;
+	int count;
+	uint32_t words[32];
+	uint16_t at[32];
+};
+static struct ProfBlock* profBlocks;
+static int profBlockCount, profBlockRoom;
+static volatile uint32_t profSeq;
+
+static void profCompiled(uint32_t pc, int count, const uint32_t* words, const uint8_t* start, const uint8_t* end,
+                         const uint16_t* at) {
+	if (profBlockCount == profBlockRoom) {
+		profBlockRoom = profBlockRoom ? profBlockRoom * 2 : 65536;
+		profBlocks = realloc(profBlocks, (size_t) profBlockRoom * sizeof *profBlocks);
+	}
+	struct ProfBlock* b = &profBlocks[profBlockCount++];
+	b->start = (uintptr_t) start;
+	b->end = (uintptr_t) end;
+	b->pc = pc;
+	b->count = count > 32 ? 32 : count;
+	memcpy(b->words, words, (size_t) b->count * 4);
+	memcpy(b->at, at, (size_t) b->count * 2);
+	profSeq = (uint32_t) profBlockCount;
+}
 
 static void profHandler(int sig, siginfo_t* info, void* context) {
 #if defined(__x86_64__)
@@ -37,7 +67,10 @@ static void profHandler(int sig, siginfo_t* info, void* context) {
 #else
 	uintptr_t ip = 0;
 #endif
-	if (profCount < (int) (sizeof profSamples / sizeof *profSamples)) profSamples[profCount++] = ip;
+	if (profCount < (int) (sizeof profSamples / sizeof *profSamples)) {
+		profSeqs[profCount] = profSeq;
+		profSamples[profCount++] = ip;
+	}
 }
 
 static void profStart(void) {
@@ -67,10 +100,53 @@ static void profReport(struct Psx* p) {
 	int hosts = 0, guests = 0, versions[3] = { 0 };
 	static uint64_t guest[4096][2];
 	for (int i = 0; i < 64; i++) ops[i][0] = i;
+	// Each sample's block: the compile log replayed in order, the code's owner by 16-byte unit
+	uintptr_t base = ~(uintptr_t) 0, top = 0;
+	for (int e = 0; e < profBlockCount; e++) {
+		if (profBlocks[e].start < base) base = profBlocks[e].start;
+		if (profBlocks[e].end > top) top = profBlocks[e].end;
+	}
+	int* owner = NULL;
+	int* order = malloc((size_t) (n ? n : 1) * sizeof *order);
+	uint32_t* samplePc = calloc((size_t) (n ? n : 1), sizeof *samplePc);
+	uint32_t* sampleInstr = calloc((size_t) (n ? n : 1), sizeof *sampleInstr);
+	if (profBlockCount) {
+		owner = malloc(((top - base) / 16 + 1) * sizeof *owner);
+		memset(owner, 0xff, ((top - base) / 16 + 1) * sizeof *owner);
+		for (int i = 0; i < n; i++) order[i] = i;
+		// samples by the compile count they were taken at (insertion sort on runs: they're nearly in order)
+		for (int i = 1; i < n; i++) {
+			int v = order[i], k = i;
+			while (k > 0 && profSeqs[order[k - 1]] > profSeqs[v]) { order[k] = order[k - 1]; k--; }
+			order[k] = v;
+		}
+		int applied = 0;
+		for (int q = 0; q < n; q++) {
+			int i = order[q];
+			while (applied < (int) profSeqs[i] && applied < profBlockCount) {
+				struct ProfBlock* e = &profBlocks[applied];
+				for (uintptr_t u = (e->start - base) / 16; u <= (e->end - 1 - base) / 16; u++) owner[u] = applied;
+				applied++;
+			}
+			uintptr_t a = profSamples[i];
+			if (a < base || a >= top) continue;
+			int e = owner[(a - base) / 16];
+			if (e < 0 || a < profBlocks[e].start || a >= profBlocks[e].end) continue;
+			struct ProfBlock* b = &profBlocks[e];
+			int w = 0;
+			while (w + 1 < b->count && a >= b->start + b->at[w + 1]) w++;
+			samplePc[i] = b->pc + 4 * w;
+			sampleInstr[i] = b->words[w];
+		}
+	}
 	for (int i = 0; i < n; i++) {
-		uint32_t instr;
+		uint32_t instr = sampleInstr[i];
 		int version = 0;
-		uint32_t pc = jitDescribe(p, (const void*) profSamples[i], &instr, &version);
+		uint32_t pc = samplePc[i];
+		if (!pc) {
+			uint32_t unused;
+			pc = jitDescribe(p, (const void*) profSamples[i], &unused, &version) ? 1 : 0;
+		}
 		if (pc) {
 			inJit++;
 			if (pc > 1) versions[version]++;
@@ -97,6 +173,10 @@ static void profReport(struct Psx* p) {
 	for (int i = 0; i < 30 && i < guests; i++) fprintf(stderr, "prof guest %08lx %lu\n", (unsigned long) guest[i][0], (unsigned long) guest[i][1]);
 	qsort(host, hosts, sizeof host[0], countDesc);
 	for (int i = 0; i < hosts; i++) fprintf(stderr, "prof host %lx %lu\n", (unsigned long) host[i][0], (unsigned long) host[i][1]);
+	free(owner);
+	free(order);
+	free(samplePc);
+	free(sampleInstr);
 }
 
 // The buttons held on a frame from PSXRUN_PRESS.
@@ -238,10 +318,13 @@ int main(int argc, char** argv) {
 		}
 		fprintf(stderr, "GL renderer on %s\n", glesRenderer(gles));
 	}
-	if (getenv("PSXRUN_PROF")) profStart();
+	// PSXRUN_PROF=n: profiles from frame n on (1: the whole run)
+	int profFrom = getenv("PSXRUN_PROF") ? atoi(getenv("PSXRUN_PROF")) : 0;
+	if (profFrom) jitCompiled = profCompiled;
 	int traceAt = getenv("PSXRUN_TRACE_AT") ? atoi(getenv("PSXRUN_TRACE_AT")) : -1;
 	for (int i = 1; i <= frames; i++) {
 		p->sio.pad[0].buttons = pressed(getenv("PSXRUN_PRESS"), i);
+		if (i == profFrom) profStart();
 		if (i == traceAt) p->traceIo = getenv("PSXRUN_TRACE_N") ? atoi(getenv("PSXRUN_TRACE_N")) : 200;
 		// PSXRUN_GLLOG=file: the GL primitives of the last frame; with PSXRUN_GLCHECK=n, of the first
 		// frame after which GL's VRAM has more than n pixels unlike the software renderer's (then stops).

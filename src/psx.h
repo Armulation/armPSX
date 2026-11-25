@@ -209,6 +209,10 @@ void jitFlush(struct Psx* p);
 bool jitRun(struct Psx* p, int64_t until);
 void jitInvalidate(struct Psx* p, uint32_t offset);
 uint32_t jitDescribe(struct Psx* p, const void* address, uint32_t* instr, int* version);
+// Called after each block is made, when set (psxrun's profiler): its guest pc and words, its code and
+// each instruction's offset in it.
+extern void (*jitCompiled)(uint32_t pc, int count, const uint32_t* words, const uint8_t* start, const uint8_t* end,
+                           const uint16_t* at);
 void jitStats(struct Psx* p, uint64_t* out);
 void jitDump(struct Psx* p, const char* path);
 

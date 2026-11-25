@@ -594,6 +594,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 		j->used = (size_t) (end - j->arena + 15) & ~(size_t) 15;
 		b->body[version] = start;
 		b->end[version] = end;
+		if (jitCompiled) jitCompiled(b->pc, b->count, b->words, start, end, b->at[version]);
 	}
 	if (b->fast) {
 		// One version for all three; its RAM pages say when it's written
@@ -780,6 +781,9 @@ bool jitRun(struct Psx* p, int64_t until) {
 
 // For profiling: the guest instruction whose code holds address and its block's version (GENERIC,
 // CLEAN or CAREFUL); 0 when it isn't recompiled code, 1 for the shared code.
+void (*jitCompiled)(uint32_t pc, int count, const uint32_t* words, const uint8_t* start, const uint8_t* end,
+                    const uint16_t* at);
+
 uint32_t jitDescribe(struct Psx* p, const void* address, uint32_t* instr, int* version) {
 	struct Jit* j = p->jit;
 	const uint8_t* a = address;
