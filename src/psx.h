@@ -269,6 +269,7 @@ void gpuGlPost(struct Psx* p, void (*fn)(struct Glr*, void*), void* arg);
 uint32_t gpuRead(struct Psx* p, uint32_t address);
 void gpuWrite(struct Psx* p, uint32_t address, uint32_t value);
 void gpuGp0(struct Psx* p, uint32_t word);
+void gpuGp0Words(struct Psx* p, const uint32_t* w, uint32_t n);
 void gpuRun(struct Psx* p);
 int gpuDisplay(struct Psx* p, uint32_t* out, int* width, int* height);
 // The picture in place, until the next frame runs: pitch bytes a row, its pixels as picture565 says.

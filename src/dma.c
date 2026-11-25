@@ -88,7 +88,7 @@ static void gpuListPump(struct Psx* p) {
 			psxSchedule(p, d->doneAt[GPU]);
 			return;
 		}
-		if (!gpuDmaCanWrite(p)) {
+		if (!gpuDmaCanWrite(p) || (p->mode == MODE_FAST && p->gpu.drawTime < 0)) {
 			wait = p->gpu.drawTime < 0 ? (1 - (int64_t) p->gpu.drawTime) / 2 : p->mode == MODE_FAST ? 256 : 32;
 			break;
 		}
@@ -97,9 +97,11 @@ static void gpuListPump(struct Psx* p) {
 		d->listNext = header & 0xFFFFFF;
 		d->listEnd = header & 0x800000;
 		d->madr[GPU] = d->listNext;
+		uint32_t words[255];
 		for (uint32_t i = 0; i < n; i++) {
-			deviceWrite(p, GPU, ramRead(p, address + i * 4));
+			words[i] = ramRead(p, address + i * 4);
 		}
+		gpuGp0Words(p, words, n);
 		cost += (n ? 15 : 10) + n * wordCost(GPU, d->chcr[GPU]);
 	}
 	d->listAt = p->cycles + (cost > wait ? cost : wait);

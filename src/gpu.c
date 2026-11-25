@@ -1537,6 +1537,42 @@ void gpuGp0(struct Psx* p, uint32_t word) {
 	processFifo(p);
 }
 
+// A DMA list node's words for GP0: what gpuGp0 does with each, the commands taken straight from the
+// node while the FIFO is empty (either way each runs as its last word arrives). The Fast mode runs
+// them without waiting for drawing time; the list waits for it before its next node instead.
+void gpuGp0Words(struct Psx* p, const uint32_t* w, uint32_t n) {
+	struct Gpu* g = &p->gpu;
+	bool wait = p->mode != MODE_FAST;
+	uint32_t i = 0;
+	while (i < n && !g->fifoCount) {
+		if (g->inCommand == CMD_FBWRITE) {
+			vramWrite(g, w[i], true);
+			queueJob(p, JOB_VRAM_WRITE, &w[i], 1, 0);
+			i++;
+			continue;
+		}
+		if (g->inCommand == CMD_QUAD) {
+			uint32_t cc = g->inCommandCode;
+			uint32_t vl = 1 + ((cc & 4) ? 1 : 0) + ((cc & 0x10) ? 1 : 0);
+			if ((wait && g->drawTime < 0) || vl > n - i) break;
+			commandPolygon(g, w + i, cc);
+			queueJob(p, JOB_QUAD, w + i, (int) vl, cc);
+			i += vl;
+			continue;
+		}
+		if (g->inCommand != CMD_NONE) break;
+		uint32_t cc = w[i] >> 24;
+		int len, fifoLen;
+		bool ss;
+		commandInfo(cc, &len, &fifoLen, &ss);
+		if ((wait && g->drawTime < 0 && !ss) || (uint32_t) len > n - i) break;
+		if (!ss) g->drawTime -= 2;
+		execute(p, w + i, len, cc);
+		i += (uint32_t) len;
+	}
+	for (; i < n; i++) gpuGp0(p, w[i]);
+}
+
 static bool fifoReady(struct Gpu* g) {
 	if (g->inCommand & (CMD_PLINE | CMD_QUAD)) return false;
 	if (g->fifoCount == 0) return true;
