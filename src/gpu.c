@@ -137,6 +137,8 @@ ALWAYS bool lineSkip(struct Gpu* g, unsigned y) {
 }
 
 static void invalidateTexCache(struct Gpu* g) {
+	// (The Fast and Balanced modes don't keep the texture cache)
+	if (g->roughTime) return;
 	for (int i = 0; i < 256; i++) {
 		g->texCache[i].tag = ~0u;
 	}
