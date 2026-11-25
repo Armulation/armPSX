@@ -41,6 +41,10 @@ struct Block {
 	uint8_t* end[3];
 	uint16_t at[3][BLOCK_MAX];  // each instruction's code, from body
 	struct Block* link[2];  // the blocks it last went on to: the branch's target (or its end), and its end
+	// The Fast mode: each link's jump straight to its block once linked (NULL: none), and the links
+	// that jump straight here (block index * 2 + link, through inNext; -1 ends)
+	uint8_t* exitSite[2];
+	int32_t inHead, inNext[2];
 };
 
 struct Jit {
@@ -571,6 +575,8 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	b->fast = fastMode(p) && !(b->uncached && p->mode == MODE_FAST);
 	b->balanced = b->fast && p->mode == MODE_BALANCED;
 	b->dead = false;
+	b->exitSite[0] = b->exitSite[1] = NULL;
+	b->inHead = -1;
 	for (uint32_t a = pc; b->count < BLOCK_MAX - 1; a += 4) {
 		if (!(b->uncached ? romUncached(a) : fetchable(a)) || (a != pc && special(p, a))) break;
 		uint32_t instr = fetchWord(p, a);
@@ -648,13 +654,28 @@ static uint8_t* jitLineMiss(struct Psx* p, struct Block* b, int k, int i) {
 
 // A block's end found its link to the block at pc missing or out of date (memory holds the state,
 // the limit check passed): as the dispatcher would go on, and the link is the table's block.
+// The Fast mode: the link at slot jumps straight to t from now on, until t is thrown out.
+static void linkDirect(struct Jit* j, struct Block** slot, struct Block* t) {
+	if ((uint8_t*) slot < (uint8_t*) j->blocks || (uint8_t*) slot >= (uint8_t*) (j->blocks + j->blockCount)) return;
+	int i = (int) (((uint8_t*) slot - (uint8_t*) j->blocks) / sizeof *j->blocks);
+	struct Block* b = &j->blocks[i];
+	int s = (int) (slot - b->link);
+	if (!b->exitSite[s] || !t->fast || t->dead) return;
+	bPatchExit(b->exitSite[s], t->body[GENERIC]);
+	b->inNext[s] = t->inHead;
+	t->inHead = i * 2 + s;
+}
+
 static uint8_t* jitLink(struct Psx* p, struct Block** slot, uint32_t pc) {
 	struct Jit* j = p->jit;
 	struct Block* t = j->table[(pc >> 2) & (TABLE_SIZE - 1)];
 	if ((!t || t->pc != pc) && (!(fetchable(pc) || romUncached(pc)) || special(p, pc))) return j->leave;
 	uint8_t* to = enterAt(p, j, pc);
 	t = j->table[(pc >> 2) & (TABLE_SIZE - 1)];
-	if (t && t->pc == pc) *slot = t;
+	if (t && t->pc == pc) {
+		*slot = t;
+		linkDirect(j, slot, t);
+	}
 	return to;
 }
 
@@ -840,6 +861,10 @@ void jitInvalidate(struct Psx* p, uint32_t offset) {
 		if (d > back) back = d;
 		if (b->count - d > ahead) ahead = b->count - d;
 		b->dead = true;
+		for (int32_t in = b->inHead; in >= 0; in = j->blocks[in >> 1].inNext[in & 1]) {
+			bUnpatchExit(j->blocks[in >> 1].exitSite[in & 1]);
+		}
+		b->inHead = -1;
 		b->checked = p->cpu.icacheChanges - 1;
 		b->gen[0] ^= 0x80000000;
 		*slot = NULL;

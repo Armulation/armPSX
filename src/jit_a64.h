@@ -458,6 +458,16 @@ static void flushCode(uint8_t* start, uint8_t* end) {
 	__builtin___clear_cache((char*) start, (char*) end);
 }
 
+// (Links go through their cells here.)
+static void bPatchExit(uint8_t* site, uint8_t* to) {
+	(void) site;
+	(void) to;
+}
+
+static void bUnpatchExit(uint8_t* site) {
+	(void) site;
+}
+
 // The instructions.
 
 // x9 = the RAM offset of the address in w10, from its 1 MB page's entry in the table before the

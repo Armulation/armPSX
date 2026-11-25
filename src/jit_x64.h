@@ -283,6 +283,8 @@ static void linkTo(struct Compile* k, struct Block* b, int s, uint32_t pc, int v
 	struct Emitter* e = &k->e;
 	xAluRR(e, X_CMP, 8, R(R13), R14);
 	xJcc(e, CC_GE, k->j->leave);
+	// (the Fast mode's jump straight to the linked block, on to the next instruction until then)
+	if (k->fast) b->exitSite[s] = xJmp(e, NULL);
 	xMovI64(e, RDX, (uint64_t) (uintptr_t) &b->link[s]);
 	xLoad(e, 8, RDX, M(RDX, 0));
 	xTest(e, 8, R(RDX), RDX);
@@ -402,6 +404,15 @@ static uint8_t* bFinish(struct Compile* k, struct Block* b) {
 }
 
 static void flushCode(uint8_t* start, uint8_t* end) {
+}
+
+// A link's jump (its rel32 at site) straight to a block, or back to the link's way through its cell.
+static void bPatchExit(uint8_t* site, uint8_t* to) {
+	patchRel32(site, to);
+}
+
+static void bUnpatchExit(uint8_t* site) {
+	patchRel32(site, site + 4);
 }
 
 // The instructions.
