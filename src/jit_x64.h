@@ -901,6 +901,9 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	xJcc(&e, CC_E, j->leave);
 	xAluRM(&e, X_CMP, 4, RAX, M(RDX, (int32_t) offsetof(struct Block, pc)));
 	xJcc(&e, CC_NE, j->leave);
+	// (A Fast or Balanced block has one version, and doesn't follow the cache)
+	xAluI(&e, X_CMP, 1, M(RDX, (int32_t) offsetof(struct Block, fast)), 0);
+	uint8_t* fast = xJcc(&e, CC_NE, NULL);
 	xLoad(&e, 4, RSI, P(cpu.icacheChanges));
 	xAluRM(&e, X_CMP, 4, RSI, M(RDX, (int32_t) offsetof(struct Block, checked)));
 	uint8_t* go = xJcc(&e, CC_E, NULL);
@@ -935,6 +938,7 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	xJmpM(&e, M(RDX, (int32_t) offsetof(struct Block, body[CLEAN])));
 	patchHere(&e, generic);
 	patchHere(&e, generic2);
+	patchHere(&e, fast);
 	xJmpM(&e, M(RDX, (int32_t) offsetof(struct Block, body[GENERIC])));
 	j->used = (size_t) (e.p - j->arena + 15) & ~(size_t) 15;
 }
