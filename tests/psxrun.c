@@ -98,8 +98,9 @@ static void profReport(struct Psx* p) {
 	// guest opcode classes in recompiled code, and host addresses elsewhere (by 64-byte bucket)
 	static uint64_t ops[64][2], host[1 << 16][2];
 	int hosts = 0, guests = 0, versions[3] = { 0 };
-	static uint64_t guest[4096][2];
-	for (int i = 0; i < 64; i++) ops[i][0] = i;
+	static uint64_t guest[4096][2], fns[64][2];
+	int last = 0;  // samples in a block's last instruction, its way out included
+	for (int i = 0; i < 64; i++) ops[i][0] = fns[i][0] = i;
 	// Each sample's block: the compile log replayed in order, the code's owner by 16-byte unit
 	uintptr_t base = ~(uintptr_t) 0, top = 0;
 	for (int e = 0; e < profBlockCount; e++) {
@@ -137,6 +138,7 @@ static void profReport(struct Psx* p) {
 			while (w + 1 < b->count && a >= b->start + b->at[w + 1]) w++;
 			samplePc[i] = b->pc + 4 * w;
 			sampleInstr[i] = b->words[w];
+			if (w == b->count - 1) last++;
 		}
 	}
 	for (int i = 0; i < n; i++) {
@@ -157,6 +159,7 @@ static void profReport(struct Psx* p) {
 				if (g < 4096) guest[g][1]++;
 			}
 			ops[pc == 1 ? 63 : instr >> 26][1]++;
+			if (pc > 1 && !(instr >> 26)) fns[instr & 63][1]++;
 			continue;
 		}
 		uintptr_t a = profSamples[i];
@@ -169,6 +172,9 @@ static void profReport(struct Psx* p) {
 	fprintf(stderr, "prof versions: generic %d clean %d careful %d\n", versions[0], versions[1], versions[2]);
 	fprintf(stderr, "prof: %d samples, %d in recompiled code, profReport at %lx\n", n, inJit, (unsigned long) (uintptr_t) profReport);
 	for (int i = 0; i < 12 && ops[i][1]; i++) fprintf(stderr, "prof op %02x %.1f%%\n", (int) ops[i][0], 100.0 * ops[i][1] / n);
+	qsort(fns, 64, sizeof fns[0], countDesc);
+	for (int i = 0; i < 8 && fns[i][1]; i++) fprintf(stderr, "prof special %02x %.1f%%\n", (int) fns[i][0], 100.0 * fns[i][1] / n);
+	fprintf(stderr, "prof last instruction %.1f%%\n", 100.0 * last / n);
 	qsort(guest, guests, sizeof guest[0], countDesc);
 	for (int i = 0; i < 30 && i < guests; i++) fprintf(stderr, "prof guest %08lx %lu\n", (unsigned long) guest[i][0], (unsigned long) guest[i][1]);
 	qsort(host, hosts, sizeof host[0], countDesc);
