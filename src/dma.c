@@ -279,7 +279,8 @@ static void maybeStart(struct Psx* p, int channel) {
 		// A write while the transfer runs only updates the register; the transfer goes on.
 		return;
 	}
-	if ((chcr >> 9 & 3) == 0 && !(chcr & 0x10000000)) {
+	// Sync mode 0 starts on the trigger, or for the GPU on its DMA request (ps1-tests dma/chopping)
+	if ((chcr >> 9 & 3) == 0 && !(chcr & 0x10000000) && !(channel == GPU && p->gpu.dmaControl)) {
 		return;
 	}
 	run(p, channel);
