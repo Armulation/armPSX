@@ -186,6 +186,7 @@ struct Psx {
 	void* jit;  // the recompiler, when there is one
 	bool pal;
 	char region;  // the disc's: 'A', 'E' or 'I'
+	bool fastBoot;  // the next time the BIOS calls its shell, the shell returns at once (no intro)
 	uint32_t exeEntry;
 	uint8_t* exe;
 	size_t exeSize;

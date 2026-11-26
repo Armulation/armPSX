@@ -722,6 +722,13 @@ void cpuStep(struct Psx* p) {
 		psxLoadExe(p, p->exe, p->exeSize);
 		return;
 	}
+	if (__builtin_expect(p->fastBoot, 0) && pc == 0x80030000) {
+		// Fast boot: the shell returns before its intro, and the BIOS goes on to boot the disc
+		p->fastBoot = false;
+		c->pc = c->r[31];
+		c->next = c->pc + 4;
+		return;
+	}
 	if (p->ttyOut) {
 		if ((pc & 0x1FFFFFFF) == 0xB0 && c->r[9] == 0x3D) {
 			tty(p, c->r[4]);

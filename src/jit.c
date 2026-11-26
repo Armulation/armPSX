@@ -113,7 +113,7 @@ static void stAfterWait(struct Compile* k);
 
 static bool special(struct Psx* p, uint32_t pc) {
 	uint32_t phys = pc & 0x1FFFFFFF;
-	return (p->ttyOut && (phys == 0xA0 || phys == 0xB0)) || (p->exe && pc == 0x80030000);
+	return (p->ttyOut && (phys == 0xA0 || phys == 0xB0)) || ((p->exe || p->fastBoot) && pc == 0x80030000);
 }
 
 static bool fetchable(uint32_t pc) {

@@ -374,6 +374,8 @@ int main(int argc, char** argv) {
 	uint8_t* state = malloc(stateSize);
 	uint8_t* saved = malloc(stateSize);
 	int rewind = getenv("PSXRUN_REWIND") ? atoi(getenv("PSXRUN_REWIND")) : 0;
+	// PSXRUN_FASTBOOT=1: no BIOS intro
+	p->fastBoot = p->disc && getenv("PSXRUN_FASTBOOT") && strcmp(getenv("PSXRUN_FASTBOOT"), "0");
 	// PSXRUN_CLOCK=percent: the recompiled CPU's clock
 	if (getenv("PSXRUN_CLOCK")) p->cpuClock = atoi(getenv("PSXRUN_CLOCK"));
 	// PSXRUN_CDREAD=n, PSXRUN_CDSEEK=n: the CD-ROM's data reads and seeks n times faster

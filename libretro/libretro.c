@@ -130,6 +130,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_cpu", "CPU (restart); Recompiler|Interpreter" },
 		{ "armpsx_clock", "CPU clock (Fast and Balanced modes, recompiler); 100%|50%|75%|125%|150%|175%|200%|250%|300%|350%|400%" },
 		{ "armpsx_region", "Region (restart); Auto|NTSC-U|NTSC-J|PAL" },
+		{ "armpsx_fast_boot", "Fast boot (skip the BIOS intro); Off|On" },
 		{ "armpsx_cd_read", "CD-ROM data reads (faster loading; restart); 1x|2x|3x|4x|6x|8x|10x" },
 		{ "armpsx_cd_seek", "CD-ROM seeks (restart); 1x|2x|4x|8x|16x" },
 		{ "armpsx_cd_audio", "CD audio (the disc's music and voices); On|Off" },
@@ -560,6 +561,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		for (int s = 0; s < 2; s++) psx->sio.pad[i].axes[s][0] = psx->sio.pad[i].axes[s][1] = 128;
 	}
 	psxReset(psx);
+	psx->fastBoot = psx->disc && isOn("armpsx_fast_boot");
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble)) rumble.set_rumble_state = NULL;
 	struct retro_variable renderer = { "armpsx_renderer", NULL };
 	hw.context_type = RETRO_HW_CONTEXT_NONE;
@@ -720,6 +722,7 @@ void retro_run(void) {
 
 void retro_reset(void) {
 	psxReset(psx);
+	psx->fastBoot = psx->disc && isOn("armpsx_fast_boot");
 }
 
 size_t retro_serialize_size(void) {
