@@ -345,6 +345,8 @@ int gpuDisplay(struct Psx* p, uint32_t* out, int* width, int* height);
 // The picture in place, until the next frame runs: pitch bytes a row, its pixels as picture565 says.
 const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch);
 int64_t gpuNextEvent(struct Psx* p);
+// The part of gpuPicture's picture the game's display area covers.
+void gpuDisplayArea(struct Psx* p, int* x, int* y, int* width, int* height);
 void gpuState(struct Psx* p, struct SaveState* s);
 uint32_t gpuDotClock(struct Psx* p);
 

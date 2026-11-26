@@ -2239,6 +2239,29 @@ const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch) {
 	return g->frame + g->frameX;
 }
 
+void gpuDisplayArea(struct Psx* p, int* x, int* y, int* width, int* height) {
+	const struct Gpu* g = &p->gpu;
+	uint32_t dmc = (g->displayMode & 0x40) ? 4 : (g->displayMode & 3);
+	int32_t dmpa = HVIS_OFFS / dotRatios[dmc], hmc = p->pal ? 560 : 520, first = p->pal ? 20 : 16;
+	bool interlace = g->displayMode & 0x20;
+	int32_t x0 = (int32_t) g->hStart / dotRatios[dmc] - hmc / dotRatios[dmc] + 7 - dmpa;
+	int32_t x1 = (int32_t) g->hEnd / dotRatios[dmc] - hmc / dotRatios[dmc] + 7 - dmpa;
+	int32_t y0 = ((int32_t) g->vStart - first) << interlace, y1 = ((int32_t) g->vEnd - first) << interlace;
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > g->frameW) x1 = g->frameW;
+	if (y1 > g->frameH) y1 = g->frameH;
+	if (x1 <= x0 || y1 <= y0) {
+		x0 = y0 = 0;
+		x1 = g->frameW;
+		y1 = g->frameH;
+	}
+	*x = x0;
+	*y = y0;
+	*width = x1 - x0;
+	*height = y1 - y0;
+}
+
 int gpuDisplay(struct Psx* p, uint32_t* out, int* width, int* height) {
 	struct Gpu* g = &p->gpu;
 	gpuSync(p);

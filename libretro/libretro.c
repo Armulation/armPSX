@@ -150,7 +150,8 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_pgxp_culling", "PGXP culling (fewer missing small triangles); Off|On" },
 		{ "armpsx_widescreen", "Widescreen hack (3D only); Off|16:9|16:10|18:9|19:9|20:9|21:9|32:9" },
 		{ "armpsx_aspect", "Aspect ratio; 4:3|16:9|Native pixels" },
-		{ "armpsx_crop", "Crop the overscan (software renderer); Off|On" },
+		{ "armpsx_crop", "Crop (software renderer): the overscan, or to the game's display area; Off|Overscan|Borders" },
+		{ "armpsx_movie_4_3", "24-bit movies at 4:3 with the widescreen hack; On|Off" },
 		{ "armpsx_progressive", "Interlaced games drawn and shown whole, without combing (restart); Off|On" },
 		{ "armpsx_ntsc", "PAL games at NTSC timing, 60 Hz (restart); Off|On" },
 		{ "armpsx_filter", "Texture filtering (OpenGL and Vulkan); Nearest|Bilinear" },
@@ -247,7 +248,9 @@ static int widescreen(void) {
 // The picture's aspect ratio for a width by height picture (the widescreen hack's, when it's on).
 static float aspect(int width, int height) {
 	int wide = widescreen();
-	if (wide >= 0) return widescreens[wide].ratio;
+	const char* movie = option("armpsx_movie_4_3");
+	bool movie43 = (psx->gpu.displayMode & 0x10) && !(movie && !strcmp(movie, "Off"));
+	if (wide >= 0 && !movie43) return widescreens[wide].ratio;
 	const char* value = option("armpsx_aspect");
 	if (value && !strcmp(value, "16:9")) return 16.0f / 9.0f;
 	if (value && !strcmp(value, "Native pixels")) return (float) width / (float) height;
@@ -915,7 +918,12 @@ void retro_run(void) {
 	int w, h, pitch;
 	const uint8_t* frame = gpuPicture(psx, &w, &h, &pitch);
 	if (isOn("armpsx_crosshair")) softCrosshairs((uint8_t*) frame, w, h, pitch);
-	if (isOn("armpsx_crop")) {
+	const char* crop = option("armpsx_crop");
+	if (crop && !strcmp(crop, "Borders")) {
+		int x, y;
+		gpuDisplayArea(psx, &x, &y, &w, &h);
+		frame += (size_t) y * pitch + (size_t) x * (psx->picture565 ? 2 : 4);
+	} else if (crop && (!strcmp(crop, "Overscan") || !strcmp(crop, "On"))) {
 		// To the display mode's width, and the lines games mostly use (224 or 256, twice that for 480i)
 		static const int widths[4] = { 256, 320, 512, 640 };
 		int width = (psx->gpu.displayMode & 0x40) ? 368 : widths[psx->gpu.displayMode & 3];
