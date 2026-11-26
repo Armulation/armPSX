@@ -601,7 +601,7 @@ static inline void ApplyVolume(int32_t samples[2])
  clamp(&left_out, -32768, 32767);
  clamp(&right_out, -32768, 32767);
 
- if(Muted)
+ if(Muted || P->cdMute)
  {
   left_out = 0;
   right_out = 0;
@@ -1169,7 +1169,11 @@ static void HandlePlayRead(void)
  SectorPipe_Pos = (SectorPipe_Pos + 1) % SectorPipe_Count;
  SectorPipe_In++;
 
- PSRCounter += 33868800 / (75 * ((Mode & MODE_SPEED) ? 2 : 1));
+ int32_t period = 33868800 / (75 * ((Mode & MODE_SPEED) ? 2 : 1));
+ // armPSX's option: data reads faster, while no XA audio streams from them
+ if(DriveStatus == DS_READING && !(Mode & MODE_STRSND))
+  period /= P->cdReadSpeed;
+ PSRCounter += period;
 
  if(DriveStatus == DS_PLAYING)
  {
@@ -1760,7 +1764,8 @@ static int32_t CalcSeekTime(int32_t initial, int32_t target, bool motor_on, bool
 
  ret += PSX_GetRandU32(0, 25000);
 
- 
+ // armPSX's option: seeks faster
+ ret /= P->cdSeekSpeed;
 
  return(ret);
 }

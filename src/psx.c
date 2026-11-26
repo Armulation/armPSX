@@ -15,6 +15,7 @@ struct Psx* psxCreate(void) {
 	p->logGpu = getenv("PSX_GPULOG") != NULL;
 	p->ttyOut = getenv("PSX_TTY") != NULL;
 	p->mode = psxMode(getenv("PSX_MODE"));
+	p->cdReadSpeed = p->cdSeekSpeed = 1;
 	const char* jit = getenv("PSX_JIT");
 	if (!jit || strcmp(jit, "0")) {
 		jitCreate(p);

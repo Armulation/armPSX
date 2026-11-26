@@ -123,6 +123,11 @@ void retro_set_environment(retro_environment_t cb) {
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) ports);
 	static const struct retro_variable options[] = {
 		{ "armpsx_mode", "Mode (restart); Fast|Balanced|Exact" },
+		{ "armpsx_cpu", "CPU (restart); Recompiler|Interpreter" },
+		{ "armpsx_region", "Region (restart); Auto|NTSC-U|NTSC-J|PAL" },
+		{ "armpsx_cd_read", "CD-ROM data reads (faster loading; restart); 1x|2x|3x|4x|6x|8x|10x" },
+		{ "armpsx_cd_seek", "CD-ROM seeks (restart); 1x|2x|4x|8x|16x" },
+		{ "armpsx_cd_audio", "CD audio (the disc's music and voices); On|Off" },
 		{ "armpsx_renderer", "Renderer (restart); Software|OpenGL|Vulkan" },
 		{ "armpsx_resolution", "Internal resolution (OpenGL); 1x|2x|3x|4x|5x|6x|7x|8x" },
 		{ "armpsx_colors", "Picture colours (restart; 24-bit for movies' full colour); 16-bit|24-bit" },
@@ -169,6 +174,17 @@ static bool loadBios(char region) {
 		}
 	}
 	return false;
+}
+
+// A core option's value, or NULL.
+static const char* option(const char* key) {
+	struct retro_variable v = { key, NULL };
+	return environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) ? v.value : NULL;
+}
+
+static void cdAudioOption(void) {
+	const char* audio = option("armpsx_cd_audio");
+	psx->cdMute = audio && !strcmp(audio, "Off");
 }
 
 static bool hasExtension(const char* path, const char* ext) {
@@ -417,8 +433,14 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 	psx = psxCreate();
 	psx->picture565 = format == RETRO_PIXEL_FORMAT_RGB565;
-	struct retro_variable mode = { "armpsx_mode", NULL };
-	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &mode) && mode.value) psx->mode = psxMode(mode.value);
+	const char* mode = option("armpsx_mode");
+	if (mode) psx->mode = psxMode(mode);
+	if (!strcmp(option("armpsx_cpu") ? option("armpsx_cpu") : "", "Interpreter")) jitFree(psx);
+	psx->cdReadSpeed = option("armpsx_cd_read") ? atoi(option("armpsx_cd_read")) : 1;
+	psx->cdSeekSpeed = option("armpsx_cd_seek") ? atoi(option("armpsx_cd_seek")) : 1;
+	if (psx->cdReadSpeed < 1) psx->cdReadSpeed = 1;
+	if (psx->cdSeekSpeed < 1) psx->cdSeekSpeed = 1;
+	cdAudioOption();
 	snprintf(gamePath, sizeof gamePath, "%s", game->path);
 	if (hasExtension(game->path, ".exe")) {
 		FILE* f = fopen(game->path, "rb");
@@ -443,6 +465,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 		}
 		psx->region = discRegion(psx->disc);
 	}
+	const char* region = option("armpsx_region");
+	if (region && strcmp(region, "Auto")) psx->region = !strcmp(region, "PAL") ? 'E' : !strcmp(region, "NTSC-J") ? 'I' : 'A';
 	psx->pal = psx->region == 'E';
 	if (!loadBios(psx->region)) {
 		log_cb(RETRO_LOG_ERROR, "armPSX: no BIOS in the system folder (scph5501.bin, scph5502.bin, scph5500.bin, ...)\n");
@@ -545,6 +569,8 @@ void retro_run(void) {
 		d->buttons = readPad(port);
 		if (d->dualShock) readDualShock(port, d);
 	}
+	bool updated = false;
+	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) cdAudioOption();
 	psxRunFrame(psx);
 	padRumble();
 	if (psx->gpuGl) {
