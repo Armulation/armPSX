@@ -590,5 +590,6 @@ int main(int argc, char** argv) {
 		}
 	}
 	gpuFree(p);
+	spuFree(p);
 	return 0;
 }

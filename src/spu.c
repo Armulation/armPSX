@@ -82,6 +82,9 @@
 
 #define SPUIRQ_DBG(format, ...) { printf("[SPUIRQDBG] " format " -- Voice 22 CA=0x%06x,LA=0x%06x\n", ## __VA_ARGS__, Voices[22].CurAddr, Voices[22].LoopAddr); }
 
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -556,8 +559,11 @@ static const int16_t FIR_Table[256][4] =
 
 
 
+static void spuSync(void);
+
 void SPU_Power(void)
 {
+ spuSync();
  clock_divider = 768;
  QuietVoices = 0;
  QuietZeroed = 0;
@@ -1273,21 +1279,9 @@ static INLINE void RunNoise(void)
  }
 }
 
-int32_t SPU_UpdateFromCDC(int32_t clocks)
-//int64_t Update(const int64_t timestamp)
+// sample_clocks samples, mixing in the CD audio cd has for them (two halves each), or CDC_GetCDAudio's
+static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
 {
- //int32_t clocks = timestamp - lastts;
- int32_t sample_clocks = 0;
- //lastts = timestamp;
-
- clock_divider -= clocks;
-
- while(clock_divider <= 0)
- {
-  clock_divider += 768;
-  sample_clocks++;
- }
-
  while(sample_clocks > 0)
  {
   // xxx[0] = left, xxx[1] = right
@@ -1533,7 +1527,13 @@ int32_t SPU_UpdateFromCDC(int32_t clocks)
    int32_t cda_raw[2];
    int32_t cdav[2];
 
-   CDC_GetCDAudio(cda_raw);	// PS_CDC::GetCDAudio() guarantees the variables passed by reference will be set to 0,
+   if(cd)
+   {
+    cda_raw[0] = (int16_t)*cd;
+    cda_raw[1] = (int16_t)(*cd++ >> 16);
+   }
+   else
+    CDC_GetCDAudio(cda_raw);	// PS_CDC::GetCDAudio() guarantees the variables passed by reference will be set to 0,
 				// and that their range shall be -32768 through 32767.
 
    WriteSPURAM(CWA | 0x000, cda_raw[0]);
@@ -1586,6 +1586,33 @@ int32_t SPU_UpdateFromCDC(int32_t clocks)
   // Clock global sweep
   for(unsigned lr = 0; lr < 2; lr++)
    Sweep_Clock(&GlobalSweep[lr]);
+ }
+}
+
+static bool spuThreaded(void);
+static void spuQueueSamples(int32_t n);
+
+int32_t SPU_UpdateFromCDC(int32_t clocks)
+//int64_t Update(const int64_t timestamp)
+{
+ //int32_t clocks = timestamp - lastts;
+ int32_t sample_clocks = 0;
+ //lastts = timestamp;
+
+ clock_divider -= clocks;
+
+ while(clock_divider <= 0)
+ {
+  clock_divider += 768;
+  sample_clocks++;
+ }
+
+ if(sample_clocks > 0)
+ {
+  if(spuThreaded())
+   spuQueueSamples(sample_clocks);
+  else
+   makeSamples(sample_clocks, NULL);
  }
 
  //assert(clock_divider < 768);
@@ -1902,12 +1929,205 @@ static void spuIrq(bool level) {
  irqLevel = level;
 }
 
+// The Fast and Balanced modes make the samples on a thread of their own while the IRQ is off
+// (PSX_SPU_THREAD=0: not). The emulation queues its writes and the samples to make, with the CD
+// audio they mix in, and waits for the thread to finish what's queued before it reads anything back
+// or arms the IRQ; the SPU's state is the thread's in between.
+enum { SPU_RING = 1 << 17, SPU_WAKE = 128, SPU_RUN = 1, SPU_WRITE, SPU_DMA, SPU_SKIP };
+
+struct SpuThread {
+ pthread_t thread;
+ pthread_mutex_t lock;
+ pthread_cond_t work, done;
+ _Atomic unsigned head;  // words done
+ atomic_bool sleeping, syncing, quit;
+ _Alignas(64) _Atomic unsigned tail;  // words queued
+ unsigned seen;  // the emulation's: words it last saw done
+ int32_t unwoken;  // samples queued since the thread was last woken
+ uint16_t control;  // SPUCNT as last written
+ uint32_t ring[SPU_RING];
+};
+
+static struct SpuThread* spuThread;
+
+static bool spuThreaded(void)
+{
+ return spuThread && !(spuThread->control & 0x40);
+}
+
+static void* spuLoop(void* arg)
+{
+ struct SpuThread* t = arg;
+ for(;;)
+ {
+  unsigned head = atomic_load(&t->head), tail = atomic_load(&t->tail);
+  for(int spin = 0; spin < 2000 && head == tail; spin++) tail = atomic_load(&t->tail);
+  if(head == tail)
+  {
+   pthread_mutex_lock(&t->lock);
+   atomic_store(&t->sleeping, true);
+   while(atomic_load(&t->tail) == head && !atomic_load(&t->quit)) pthread_cond_wait(&t->work, &t->lock);
+   atomic_store(&t->sleeping, false);
+   pthread_mutex_unlock(&t->lock);
+   if(atomic_load(&t->tail) == head) break;
+   continue;
+  }
+  while(head != tail)
+  {
+   const uint32_t* w = &t->ring[head % SPU_RING];
+   switch(*w & 15)
+   {
+    case SPU_SKIP: head += SPU_RING - head % SPU_RING; break;
+    case SPU_WRITE: SPU_Write(0, *w >> 4 & 0x3FF, *w >> 16); head++; break;
+    case SPU_DMA: SPU_WriteDMA(w[1]); head += 2; break;
+    case SPU_RUN: makeSamples(*w >> 8, w + 1); head += 1 + (*w >> 8); break;
+   }
+  }
+  atomic_store(&t->head, head);
+  if(atomic_load(&t->syncing))
+  {
+   pthread_mutex_lock(&t->lock);
+   pthread_cond_broadcast(&t->done);
+   pthread_mutex_unlock(&t->lock);
+  }
+ }
+ return NULL;
+}
+
+static void spuWake(struct SpuThread* t)
+{
+ t->unwoken = 0;
+ if(atomic_load(&t->sleeping))
+ {
+  pthread_mutex_lock(&t->lock);
+  pthread_cond_broadcast(&t->work);
+  pthread_mutex_unlock(&t->lock);
+ }
+}
+
+// Room for n words in a row (after a skip to the ring's start when they don't fit before its end),
+// waking the thread to make it.
+static uint32_t* spuReserve(unsigned n)
+{
+ struct SpuThread* t = spuThread;
+ unsigned tail = atomic_load_explicit(&t->tail, memory_order_relaxed);
+ unsigned rest = SPU_RING - tail % SPU_RING;
+ if(rest < n)
+ {
+  while(tail + rest - t->seen > SPU_RING)
+  {
+   t->seen = atomic_load(&t->head);
+   if(tail + rest - t->seen > SPU_RING)
+   {
+    spuWake(t);
+    sched_yield();
+   }
+  }
+  t->ring[tail % SPU_RING] = SPU_SKIP;
+  tail += rest;
+  atomic_store(&t->tail, tail);
+ }
+ while(tail + n - t->seen > SPU_RING)
+ {
+  t->seen = atomic_load(&t->head);
+  if(tail + n - t->seen > SPU_RING)
+  {
+   spuWake(t);
+   sched_yield();
+  }
+ }
+ return &t->ring[tail % SPU_RING];
+}
+
+// (A sleeping thread is woken for a few batches of samples, not each write.)
+static void spuPublish(unsigned n)
+{
+ struct SpuThread* t = spuThread;
+ unsigned tail = atomic_load_explicit(&t->tail, memory_order_relaxed) + n;
+ atomic_store(&t->tail, tail);
+ if(t->unwoken >= SPU_WAKE) spuWake(t);
+}
+
+static void spuQueueSamples(int32_t n)
+{
+ while(n > 0)
+ {
+  int32_t m = n < 256 ? n : 256;
+  uint32_t* w = spuReserve(1 + m);
+  w[0] = SPU_RUN | (uint32_t)m << 8;
+  spuThread->unwoken += m;
+  for(int32_t i = 0; i < m; i++)
+  {
+   int32_t cda[2];
+   CDC_GetCDAudio(cda);
+   w[1 + i] = (uint16_t)cda[0] | (uint32_t)cda[1] << 16;
+  }
+  spuPublish(1 + m);
+  n -= m;
+ }
+}
+
+// Everything queued is done.
+static void spuSync(void)
+{
+ struct SpuThread* t = spuThread;
+ if(!t) return;
+ unsigned tail = atomic_load_explicit(&t->tail, memory_order_relaxed);
+ if(atomic_load(&t->head) == tail) return;
+ spuWake(t);
+ for(int spin = 0; spin < 1000 && atomic_load(&t->head) != tail; spin++) {}
+ if(atomic_load(&t->head) == tail) return;
+ atomic_store(&t->syncing, true);
+ pthread_mutex_lock(&t->lock);
+ while(atomic_load(&t->head) != tail) pthread_cond_wait(&t->done, &t->lock);
+ pthread_mutex_unlock(&t->lock);
+ atomic_store(&t->syncing, false);
+ t->seen = tail;
+}
+
+void spuFree(struct Psx* p)
+{
+ struct SpuThread* t = spuThread;
+ (void)p;
+ if(!t) return;
+ spuSync();
+ pthread_mutex_lock(&t->lock);
+ atomic_store(&t->quit, true);
+ pthread_cond_broadcast(&t->work);
+ pthread_mutex_unlock(&t->lock);
+ pthread_join(t->thread, NULL);
+ pthread_mutex_destroy(&t->lock);
+ pthread_cond_destroy(&t->work);
+ pthread_cond_destroy(&t->done);
+ free(t);
+ spuThread = NULL;
+}
+
+static void spuStartThread(struct Psx* p)
+{
+ const char* env = getenv("PSX_SPU_THREAD");
+ if(spuThread || p->mode == MODE_EXACT || (env && !strcmp(env, "0"))) return;
+ struct SpuThread* t = calloc(1, sizeof *t);
+ if(!t) return;
+ pthread_mutex_init(&t->lock, NULL);
+ pthread_cond_init(&t->work, NULL);
+ pthread_cond_init(&t->done, NULL);
+ t->control = SPUControl;
+ if(pthread_create(&t->thread, NULL, spuLoop, t))
+ {
+  free(t);
+  return;
+ }
+ spuThread = t;
+}
+
 // Whether SPU RAM accesses can raise the SPU's IRQ (then its samples have to come on time).
 bool spuIrqArmed(void) {
- return SPUControl & 0x40;
+ return spuThread ? spuThread->control & 0x40 : SPUControl & 0x40;
 }
 
 void spuReset(struct Psx* p) {
+ spuSync();
  P = p;
  irqLevel = false;
  memset(SPURAM, 0, sizeof SPURAM);
@@ -1918,12 +2138,15 @@ void spuReset(struct Psx* p) {
   if(p->mode == MODE_FAST && !(int16_t)Voices[i].ADSR.EnvLevel && Voices[i].ADSR.Phase == ADSR_RELEASE)
    QuietVoices |= 1U << i;
  }
+ spuStartThread(p);
+ if(spuThread) spuThread->control = SPUControl;
 }
 
 uint16_t spuRead(struct Psx* p, uint32_t address) {
  // (the Fast and Balanced modes' samples made up to now for the status, which follows SPUCNT a sample later)
  if(p->mode != MODE_EXACT && (address & 0x3FF) == 0x1AE)
   cdromRun(p);
+ spuSync();
  return SPU_Read(p->cycles, address);
 }
 
@@ -1933,16 +2156,37 @@ void spuWrite(struct Psx* p, uint32_t address, uint16_t value) {
  bool arming = p->mode != MODE_EXACT && (address & 0x3FF) == 0x1AA && (value & 0x40) && !spuIrqArmed();
  if(arming)
   cdromRun(p);
- SPU_Write(p->cycles, address, value);
+ if(spuThreaded() && !arming)
+ {
+  uint32_t* w = spuReserve(1);
+  *w = SPU_WRITE | (address & 0x3FF) << 4 | (uint32_t)value << 16;
+  spuPublish(1);
+ }
+ else
+ {
+  spuSync();
+  SPU_Write(p->cycles, address, value);
+ }
+ if(spuThread && (address & 0x3FF) == 0x1AA)
+  spuThread->control = value;
  if(arming)
   cdromRun(p);
 }
 
 void spuDmaWrite(struct Psx* p, uint32_t value) {
+ if(spuThreaded())
+ {
+  uint32_t* w = spuReserve(2);
+  w[0] = SPU_DMA;
+  w[1] = value;
+  spuPublish(2);
+  return;
+ }
  SPU_WriteDMA(value);
 }
 
 uint32_t spuDmaRead(struct Psx* p) {
+ spuSync();
  return SPU_ReadDMA();
 }
 
@@ -1950,10 +2194,12 @@ void spuRun(struct Psx* p) {
 }
 
 int spuSamples(int16_t* out) {
+ spuSync();
  return SPU_EndFrame(out);
 }
 
 void spuState(struct SaveState* s) {
+ spuSync();
  STATE(s, Voices);
  STATE(s, NoiseDivider);
  STATE(s, NoiseCounter);
@@ -1987,4 +2233,5 @@ void spuState(struct SaveState* s) {
  STATE(s, SPURAM);
  STATE(s, SR);
  STATE(s, irqLevel);
+ if(spuThread) spuThread->control = SPUControl;
 }

@@ -387,6 +387,7 @@ void sioPadRumble(const struct Pad* d, uint8_t* large, uint8_t* small);
 
 // spu.c
 void spuReset(struct Psx* p);
+void spuFree(struct Psx* p);
 uint16_t spuRead(struct Psx* p, uint32_t address);
 void spuWrite(struct Psx* p, uint32_t address, uint16_t value);
 void spuDmaWrite(struct Psx* p, uint32_t value);

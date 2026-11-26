@@ -753,6 +753,7 @@ void retro_unload_game(void) {
 	free(psx->exe);
 	jitFree(psx);
 	gpuFree(psx);
+	spuFree(psx);
 	free(psx);
 	psx = NULL;
 }
