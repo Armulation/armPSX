@@ -156,6 +156,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_filter", "Texture filtering (OpenGL and Vulkan); Nearest|Bilinear" },
 		{ "armpsx_dither", "Dithering (OpenGL and Vulkan; Scaled is finer at high resolutions); Native|Scaled|Off" },
 		{ "armpsx_true_color", "True color (OpenGL and Vulkan; smooth shading, no dithering); Off|On" },
+		{ "armpsx_chroma", "Chroma smoothing for 24-bit movies; Off|On" },
 		{ "armpsx_colors", "Picture colours (restart; 24-bit for movies' full colour); 16-bit|24-bit" },
 		{ "armpsx_analog_start", "DualShock starts in analog mode (restart); Off|On" },
 		{ "armpsx_multitap", "Multitap (players 1-4 on port 1, the next on port 2; restart); Off|Port 1|Port 2|Both" },
@@ -258,8 +259,39 @@ static void glOptions(void) {
 	const char* filter = option("armpsx_filter");
 	const char* dither = option("armpsx_dither");
 	int options = (filter && !strcmp(filter, "Bilinear") ? GLR_BILINEAR : 0) | (dither && !strcmp(dither, "Scaled") ? GLR_SCALED_DITHER : 0) |
-	              (dither && !strcmp(dither, "Off") ? GLR_NO_DITHER : 0) | (isOn("armpsx_true_color") ? GLR_TRUE_COLOR | GLR_NO_DITHER : 0);
+	              (dither && !strcmp(dither, "Off") ? GLR_NO_DITHER : 0) | (isOn("armpsx_true_color") ? GLR_TRUE_COLOR | GLR_NO_DITHER : 0) |
+	              (isOn("armpsx_chroma") ? GLR_CHROMA : 0);
 	gpuGlPost(psx, glOptionsAt, (void*) (intptr_t) options);
+}
+
+// A 24-bit picture (XRGB8888) with its color smoothed: each pixel's brightness with its and its
+// neighbours' color (BT.601), as the GL renderer's picture does it.
+static const uint8_t* smoothChroma(const uint8_t* frame, int w, int h, int* pitchIo) {
+	int pitch = *pitchIo;
+	static uint32_t out[576 * 768];
+	for (int y = 0; y < h; y++) {
+		const uint32_t* row = (const uint32_t*) (frame + (size_t) y * pitch);
+		const uint32_t* up = (const uint32_t*) (frame + (size_t) (y ? y - 1 : y) * pitch);
+		const uint32_t* down = (const uint32_t*) (frame + (size_t) (y + 1 < h ? y + 1 : y) * pitch);
+		for (int x = 0; x < w; x++) {
+			uint32_t n[5] = { row[x], row[x ? x - 1 : x], row[x + 1 < w ? x + 1 : x], up[x], down[x] };
+			int sum[3] = { 0, 0, 0 }, c[3];
+			for (int k = 0; k < 3; k++) {
+				c[k] = (int) (n[0] >> (16 - 8 * k) & 255);
+				sum[k] = c[k] * 4;
+				for (int i = 1; i < 5; i++) sum[k] += (int) (n[i] >> (16 - 8 * k) & 255);
+			}
+			int luma = (299 * (c[0] - sum[0] / 8) + 587 * (c[1] - sum[1] / 8) + 114 * (c[2] - sum[2] / 8)) / 1000;
+			uint32_t p = 0;
+			for (int k = 0; k < 3; k++) {
+				int v = sum[k] / 8 + luma;
+				p |= (uint32_t) (v < 0 ? 0 : v > 255 ? 255 : v) << (16 - 8 * k);
+			}
+			out[y * 768 + x] = p;
+		}
+	}
+	*pitchIo = 768 * 4;
+	return (const uint8_t*) out;
 }
 
 // The options that take effect at once.
@@ -827,6 +859,7 @@ void retro_run(void) {
 		w -= x * 2;
 		h -= y * 2;
 	}
+	if (!psx->picture565 && (psx->gpu.displayMode & 0x10) && isOn("armpsx_chroma")) frame = smoothChroma(frame, w, h, &pitch);
 	float ratio = aspect(w, h);
 	if (w != lastW || h != lastH || ratio != lastAspect) {
 		lastAspect = ratio;

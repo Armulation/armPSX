@@ -295,6 +295,12 @@ static const char* blitFragment =
 	"	ivec4 q = ivec4(round(c * 255.0)) >> 3;\n"
 	"	return q.r | q.g << 5 | q.b << 10 | (q.a >> 4) << 15;\n"
 	"}\n"
+	// A 24-bit picture's pixel r
+	"vec3 rgb24(ivec2 r) {\n"
+	"	int byte = uRect.z * 2 + r.x * 3, y = uRect.w + r.y;\n"
+	"	int v = (word(byte >> 1, y) | word((byte >> 1) + 1, y) << 16) >> ((byte & 1) * 8);\n"
+	"	return vec3(ivec3(v, v >> 8, v >> 16) & 255) / 255.0;\n"
+	"}\n"
 	"void main() {\n"
 	"	ivec2 d = ivec2(gl_FragCoord.xy), uOrigin = uRect.xy, uSrc = uRect.zw;\n"
 	"	ivec2 size = ivec2(1024, 512) * uScale;\n"
@@ -307,11 +313,16 @@ static const char* blitFragment =
 	"		oColor = vec4(c.rgb, max(c.a, float(uMask)));\n"
 	"	} else if (uKind == 2) {\n"
 	"		oColor = vec4(texelFetch(uVram, (uSrc * uScale + d - uOrigin) % size, 0).rgb, 1.0);\n"
+	"	} else if (uKind == 3) {\n"
+	"		oColor = vec4(rgb24((d - uOrigin) / uScale), 1.0);\n"
 	"	} else {\n"
+	// Chroma smoothing: the pixel's brightness, its and its neighbours' color (BT.601)
 	"		ivec2 r = (d - uOrigin) / uScale;\n"
-	"		int byte = uSrc.x * 2 + r.x * 3, y = uSrc.y + r.y;\n"
-	"		int v = (word(byte >> 1, y) | word((byte >> 1) + 1, y) << 16) >> ((byte & 1) * 8);\n"
-	"		oColor = vec4(vec3(ivec3(v, v >> 8, v >> 16) & 255) / 255.0, 1.0);\n"
+	"		const vec3 luma = vec3(0.299, 0.587, 0.114);\n"
+	"		vec3 c = rgb24(r);\n"
+	"		vec3 sum = c * 4.0 + rgb24(r + ivec2(-1, 0)) + rgb24(r + ivec2(1, 0)) + rgb24(r + ivec2(0, -1)) + rgb24(r + ivec2(0, 1));\n"
+	"		vec3 avg = sum / 8.0;\n"
+	"		oColor = vec4(clamp(avg + dot(c - avg, luma), 0.0, 1.0), 1.0);\n"
 	"	}\n"
 	"}\n";
 
@@ -973,7 +984,7 @@ void glrPicture(struct Glr* r, int32_t x, int32_t y, int32_t width, int32_t heig
 	useBlit(r, r->pictureFb);
 	gl->BindTexture(GL_TEXTURE_2D, r->target);
 	gl->Viewport(0, 0, r->pictureW, r->pictureH);
-	gl->Uniform1i(r->blitKind, mode24 ? 3 : 2);
+	gl->Uniform1i(r->blitKind, mode24 ? (r->options & GLR_CHROMA ? 4 : 3) : 2);
 	gl->Uniform1i(r->blitMask, 0);
 	gl->Uniform4iv(r->blitRect, 1, (const GLint[4]) { 0, 0, x & 1023, y & 511 });
 	gl->DrawArrays(GL_TRIANGLES, 0, 3);
