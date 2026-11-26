@@ -65,6 +65,9 @@ struct Disc {
 	uint8_t* ppf;
 	// The image read into memory (discPreload): a .chd's hunks decoded, or each .bin file's bytes
 	uint8_t* preloaded;
+	// A .ccd's subchannel, deinterleaved, 96 bytes a sector from LBA 0
+	uint8_t* sub;
+	int32_t subSectors;
 	uint8_t* fileData[100];
 	size_t fileSize[100];
 	struct Track tracks[100];
@@ -567,6 +570,127 @@ static void loadPpf(struct Disc* d, const char* path) {
 	}
 }
 
+// .ccd (CloneCD): an .img of raw sectors from LBA 0, a .sub of their subchannel (deinterleaved, 96
+// bytes a sector) and the TOC from the .ccd's entries; one session, unscrambled (Mednafen's CDAccess_CCD).
+static struct Disc* openCcd(const char* path) {
+	FILE* f = fopen(path, "r");
+	if (!f) return NULL;
+	struct { bool seen; int session, point, control, pmin, psec, plba; } entries[128];
+	memset(entries, 0, sizeof entries);
+	int sessions = 1, scrambled = 0, entry = -1;
+	char line[512], section[64] = "";
+	while (fgets(line, sizeof line, f)) {
+		char* p = line;
+		while (isspace((unsigned char) *p)) p++;
+		char* end = p + strlen(p);
+		while (end > p && isspace((unsigned char) end[-1])) *--end = 0;
+		if (!*p) continue;
+		if (*p == '[') {
+			snprintf(section, sizeof section, "%s", p + 1);
+			section[strcspn(section, "]")] = 0;
+			for (char* c = section; *c; c++) *c = toupper((unsigned char) *c);
+			entry = !strncmp(section, "ENTRY ", 6) ? atoi(section + 6) : -1;
+			if (entry >= 128) entry = -1;
+			continue;
+		}
+		char* eq = strchr(p, '=');
+		if (!eq) continue;
+		*eq = 0;
+		char key[64];
+		snprintf(key, sizeof key, "%.63s", p);
+		for (char* c = key + strlen(key); c > key && isspace((unsigned char) c[-1]);) *--c = 0;
+		for (char* c = key; *c; c++) *c = toupper((unsigned char) *c);
+		char* value = eq + 1;
+		while (isspace((unsigned char) *value)) value++;
+		int v = (int) strtol(value, NULL, 0);
+		if (!strcmp(section, "DISC")) {
+			if (!strcmp(key, "SESSIONS")) sessions = v;
+			if (!strcmp(key, "DATATRACKSSCRAMBLED")) scrambled = v;
+		} else if (entry >= 0) {
+			entries[entry].seen = true;
+			if (!strcmp(key, "SESSION")) entries[entry].session = v;
+			if (!strcmp(key, "POINT")) entries[entry].point = v;
+			if (!strcmp(key, "CONTROL")) entries[entry].control = v;
+			if (!strcmp(key, "PMIN")) entries[entry].pmin = v;
+			if (!strcmp(key, "PSEC")) entries[entry].psec = v;
+			if (!strcmp(key, "PLBA")) entries[entry].plba = v;
+		}
+	}
+	fclose(f);
+	if (sessions != 1 || scrambled) return NULL;
+	struct Disc* d = calloc(1, sizeof *d);
+	int32_t trackLba[101];
+	bool have[101] = { false };
+	int discType = DISC_TYPE_CD_XA;
+	for (int i = 0; i < 128; i++) {
+		if (!entries[i].seen) continue;
+		int point = entries[i].point;
+		if (entries[i].session != 1) {
+			discClose(d);
+			return NULL;
+		}
+		if (point >= 1 && point <= 99) {
+			d->tracks[point].control = (uint8_t) entries[i].control;
+			trackLba[point] = entries[i].plba;
+			have[point] = true;
+		} else if (point == 0xA0) {
+			d->first = entries[i].pmin;
+			discType = entries[i].psec;
+		} else if (point == 0xA1) {
+			d->last = entries[i].pmin;
+		} else if (point == 0xA2) {
+			trackLba[100] = entries[i].plba;
+			have[100] = true;
+		}
+	}
+	char name[1024];
+	sibling(path, ".img", name, sizeof name);
+	FILE* img = fopen(name, "rb");
+	if (!img) {
+		sibling(path, ".IMG", name, sizeof name);
+		img = fopen(name, "rb");
+	}
+	if (img) d->files[d->fileCount++] = img;
+	int64_t imgSize = 0;
+	if (img) {
+		fseek(img, 0, SEEK_END);
+		imgSize = ftell(img);
+	}
+	size_t subSize = 0;
+	sibling(path, ".sub", name, sizeof name);
+	d->sub = readAll(name, &subSize);
+	if (!d->sub) {
+		sibling(path, ".SUB", name, sizeof name);
+		d->sub = readAll(name, &subSize);
+	}
+	d->subSectors = (int32_t) (imgSize / 2352);
+	bool ok = img && imgSize > 0 && imgSize % 2352 == 0 && d->sub && subSize == (size_t) d->subSectors * 96 && have[100] &&
+	          d->first >= 1 && d->first <= d->last && d->last <= 99;
+	for (int x = d->first; ok && x <= d->last; x++) ok = have[x];
+	if (!ok) {
+		discClose(d);
+		return NULL;
+	}
+	for (int x = d->first; x <= d->last; x++) {
+		struct Track* t = &d->tracks[x];
+		int32_t next = x < d->last ? trackLba[x + 1] : trackLba[100];
+		t->format = (t->control & SUBQ_CTRLF_DATA) ? FORMAT_MODE2_RAW : FORMAT_AUDIO;
+		t->lba = trackLba[x];
+		t->pregap = x == d->first ? t->lba + 150 : 0;
+		t->sectors = next - t->lba;
+		t->file = img;
+		t->fileOffset = (int64_t) t->lba * 2352;
+		t->subMode = SUB_RW;
+		for (int k = 0; k < 100; k++) t->index[k] = -1;
+		t->index[1] = 0;
+	}
+	d->total = trackLba[100];
+	finishIndexes(d);
+	makeToc(d);
+	d->toc.disc_type = (uint8_t) discType;
+	return d;
+}
+
 struct Disc* discOpenIndex(const char* path, int index) {
 	char inner[1024];
 	path = folderList(path, inner, sizeof inner);
@@ -575,7 +699,8 @@ struct Disc* discOpenIndex(const char* path, int index) {
 		if (!m3uEntry(path, index, entry, sizeof entry)) return NULL;
 		return discOpenIndex(entry, 0);
 	}
-	struct Disc* d = hasExtension(path, ".chd") ? openChd(path) : hasExtension(path, ".cue") ? openCue(path) : NULL;
+	struct Disc* d = hasExtension(path, ".chd") ? openChd(path) : hasExtension(path, ".cue") ? openCue(path) :
+	                 hasExtension(path, ".ccd") ? openCcd(path) : NULL;
 	if (d) {
 		loadSbi(d, path);
 		loadPpf(d, path);
@@ -604,6 +729,7 @@ void discClose(struct Disc* d) {
 	free(d->patches);
 	free(d->ppf);
 	free(d->preloaded);
+	free(d->sub);
 	for (int i = 0; i < d->fileCount; i++) free(d->fileData[i]);
 	for (int i = 0; i < d->fileCount; i++) fclose(d->files[i]);
 	if (d->chd) chd_close(d->chd);
@@ -804,6 +930,7 @@ static void readData(struct Disc* d, const struct Track* t, int32_t lba, uint8_t
 		return;
 	}
 	if (!readFile(d, t->file, t->fileOffset + sector * 2352, buf, 2352)) memset(buf, 0, 2352);
+	if (d->sub && lba >= 0 && lba < d->subSectors) subpwInterleave(d->sub + (size_t) lba * 96, buf + 2352);
 	if (t->format != FORMAT_AUDIO) asForm1(buf);
 }
 

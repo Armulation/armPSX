@@ -56,7 +56,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof *info);
 	info->library_name = "armPSX";
 	info->library_version = "0.1";
-	info->valid_extensions = "cue|chd|m3u|exe";
+	info->valid_extensions = "cue|chd|ccd|m3u|exe";
 	info->need_fullpath = true;
 	info->block_extract = false;
 }

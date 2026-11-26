@@ -279,7 +279,7 @@ int main(int argc, char** argv) {
 	}
 	const char* image = argc > 3 ? argv[3] : NULL;
 	size_t n = image ? strlen(image) : 0;
-	if (image && n > 4 && (!strcasecmp(image + n - 4, ".cue") || !strcasecmp(image + n - 4, ".chd") || !strcasecmp(image + n - 4, ".m3u"))) {
+	if (image && !(n > 4 && !strcasecmp(image + n - 4, ".exe"))) {
 		p->disc = discOpen(image);
 		if (!p->disc) {
 			fprintf(stderr, "can't read the disc %s\n", image);
