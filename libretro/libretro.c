@@ -160,6 +160,8 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_colors", "Picture colours (restart; 24-bit for movies' full colour); 16-bit|24-bit" },
 		{ "armpsx_analog_start", "DualShock starts in analog mode (restart); Off|On" },
 		{ "armpsx_multitap", "Multitap (players 1-4 on port 1, the next on port 2; restart); Off|Port 1|Port 2|Both" },
+		{ "armpsx_crosshair", "GunCon crosshair; On|Off" },
+		{ "armpsx_guncon_scale", "GunCon X calibration; 100%|90%|95%|105%|110%|115%|120%" },
 		{ "armpsx_analog_combo", "DualShock Analog button: hold L3+R3; On|Off" },
 		{ "armpsx_deadzone", "Analog deadzone (DualShock sticks, NeGcon twist); 0%|5%|10%|15%|20%|25%|30%" },
 		{ "armpsx_sensitivity", "Analog sensitivity; 100%|105%|110%|115%|120%|125%|130%|140%|150%" },
@@ -797,15 +799,53 @@ static void readNegcon(unsigned port, struct Pad* d) {
 
 // A GunCon from the frontend's light gun: trigger, A (aux A), B (aux B), and its reload as the
 // off-screen shot.
+// Where each player's gun points (0-1 across and down; below 0 when off the screen), for its crosshair
+static float aimX[8], aimY[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+static const uint32_t aimColors[8] = { 0xFF2020, 0x2060FF, 0x20E020, 0xFFE020, 0xFF20FF, 0x20FFFF, 0xFF8020, 0xFFFFFF };
+
 static void readGun(unsigned port, struct Pad* d) {
 	int x = input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X);
 	int y = input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y);
 	bool offscreen = input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN);
+	aimX[port] = (float) (x + 32767) / 65534.0f;
+	aimY[port] = offscreen ? -1.0f : (float) (y + 32767) / 65534.0f;
+	const char* scale = option("armpsx_guncon_scale");
+	if (scale && atoi(scale) != 100) {
+		int64_t v = (int64_t) x * atoi(scale) / 100;
+		x = (int) (v < -32767 ? -32767 : v > 32767 ? 32767 : v);
+	}
 	uint8_t buttons = (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) ? 1 : 0) |
 	                  (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_AUX_A) ? 2 : 0) |
 	                  (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_AUX_B) ? 4 : 0) |
 	                  (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD) ? 8 : 0);
 	sioGunInput(psx, d, x, y, offscreen, buttons);
+}
+
+// The guns' crosshairs, on the GL renderer's picture or into the software one's (drawn anew each frame).
+static void glCrosshairs(struct Glr* glr, void* unused) {
+	for (int i = 0; i < 8; i++) {
+		const struct Pad* d = sioPlayer(psx, i);
+		if (d && d->gun && aimY[i] >= 0) glrCrosshair(glr, aimX[i], aimY[i], aimColors[i]);
+	}
+}
+
+static void softCrosshairs(uint8_t* frame, int w, int h, int pitch) {
+	for (int i = 0; i < 8; i++) {
+		const struct Pad* d = sioPlayer(psx, i);
+		if (!d || !d->gun || aimY[i] < 0) continue;
+		int cx = (int) (aimX[i] * (float) w), cy = (int) (aimY[i] * (float) h), arm = h / 40 + 2;
+		uint32_t c = aimColors[i];
+		uint16_t c565 = (uint16_t) ((c >> 8 & 0xF800) | (c >> 5 & 0x07E0) | (c >> 3 & 0x1F));
+		for (int k = -arm; k <= arm; k++) {
+			int pts[2][2] = { { cx + k, cy }, { cx, cy + k } };
+			for (int j = 0; j < 2; j++) {
+				int x = pts[j][0], y = pts[j][1];
+				if (x < 0 || y < 0 || x >= w || y >= h) continue;
+				if (psx->picture565) ((uint16_t*) (frame + (size_t) y * pitch))[x] = c565;
+				else ((uint32_t*) (frame + (size_t) y * pitch))[x] = c;
+			}
+		}
+	}
 }
 
 // The DualShocks' motors to the frontend's rumble, when they change.
@@ -864,6 +904,7 @@ void retro_run(void) {
 			lastW = w;
 			lastH = h;
 		}
+		if (isOn("armpsx_crosshair")) gpuGlRun(psx, glCrosshairs, NULL);
 		if (shared) showShared(w, h);
 		else gpuGlRun(psx, show, &hw);
 		video_cb(RETRO_HW_FRAME_BUFFER_VALID, w, h, 0);
@@ -873,6 +914,7 @@ void retro_run(void) {
 	}
 	int w, h, pitch;
 	const uint8_t* frame = gpuPicture(psx, &w, &h, &pitch);
+	if (isOn("armpsx_crosshair")) softCrosshairs((uint8_t*) frame, w, h, pitch);
 	if (isOn("armpsx_crop")) {
 		// To the display mode's width, and the lines games mostly use (224 or 256, twice that for 480i)
 		static const int widths[4] = { 256, 320, 512, 640 };

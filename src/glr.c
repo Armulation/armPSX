@@ -990,6 +990,22 @@ void glrPicture(struct Glr* r, int32_t x, int32_t y, int32_t width, int32_t heig
 	gl->DrawArrays(GL_TRIANGLES, 0, 3);
 }
 
+void glrCrosshair(struct Glr* r, float x, float y, uint32_t color) {
+	struct Gl* gl = &r->gl;
+	if (!r->picture) return;
+	int cx = (int) (x * (float) r->pictureW), cy = (int) (y * (float) r->pictureH);
+	int arm = r->pictureH / 40 + 2, thick = r->scale > 1 ? r->scale : 1;
+	gl->BindFramebuffer(GL_FRAMEBUFFER, r->pictureFb);
+	gl->Viewport(0, 0, r->pictureW, r->pictureH);
+	gl->ClearColor((float) (color >> 16 & 255) / 255.0f, (float) (color >> 8 & 255) / 255.0f, (float) (color & 255) / 255.0f, 1);
+	gl->Enable(GL_SCISSOR_TEST);
+	gl->Scissor(cx - arm, cy - thick / 2, arm * 2 + 1, thick);
+	gl->Clear(GL_COLOR_BUFFER_BIT);
+	gl->Scissor(cx - thick / 2, cy - arm, thick, arm * 2 + 1);
+	gl->Clear(GL_COLOR_BUFFER_BIT);
+	gl->Disable(GL_SCISSOR_TEST);
+}
+
 unsigned glrPictureFramebuffer(struct Glr* r, int* width, int* height) {
 	*width = r->pictureW;
 	*height = r->pictureH;

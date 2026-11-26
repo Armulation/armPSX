@@ -63,6 +63,8 @@ void glrUpload(struct Glr*, const uint16_t* vram, int32_t x, int32_t y, int32_t 
 // Draws everything and makes the picture: VRAM's displayed area (width by height VRAM pixels from
 // x, y; for 24-bit, width is in picture pixels), or black with the display off.
 void glrPicture(struct Glr*, int32_t x, int32_t y, int32_t width, int32_t height, bool mode24, bool off);
+// A crosshair on the picture, centred at x, y (0-1 across and down), in color (0xRRGGBB).
+void glrCrosshair(struct Glr*, float x, float y, uint32_t color);
 // The picture: its GL framebuffer and size, or its pixels (0xRRGGBB, top row first).
 unsigned glrPictureFramebuffer(struct Glr*, int* width, int* height);
 void glrReadPicture(struct Glr*, uint32_t* pixels);

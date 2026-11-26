@@ -161,6 +161,9 @@ int main(int argc, char** argv) {
 	p_retro_set_audio_sample_batch(batch);
 	p_retro_set_input_poll(poll);
 	p_retro_set_input_state(input);
+	// LR_DEVICE=n: port 1's device (the libretro device id the core lists, e.g. 516 for a GunCon)
+	F(retro_set_controller_port_device);
+	if (getenv("LR_DEVICE")) p_retro_set_controller_port_device(0, (unsigned) atoi(getenv("LR_DEVICE")));
 	struct retro_game_info game = { argv[2], NULL, 0, NULL };
 	if (!p_retro_load_game(&game)) {
 		fprintf(stderr, "load failed\n");
