@@ -97,6 +97,21 @@ static int64_t nextEvent(struct Psx* p) {
 	return next;
 }
 
+// Cycles until a timer counting the system clock reaches its target or wraps, whether or not it
+// raises an IRQ then: the time between can be counted in one step.
+static int64_t dueIn(struct Psx* p) {
+	int64_t due = 1 << 20;
+	for (int i = 0; i < 3; i++) {
+		struct Timer* t = &p->timer[i];
+		if ((t->mode & 8) && t->target == 0) return 0;
+		if ((i < 2 && (t->mode & 0x100)) || t->counting <= 0 || (i == 2 && (t->mode & 1))) continue;
+		int64_t clocks = (t->counter < t->target ? t->target : 0x10000) - t->counter;
+		if (i == 2 && (t->mode & 0x200)) clocks = clocks * 8 - t->div8;
+		if (clocks < due) due = clocks;
+	}
+	return due;
+}
+
 void timersRun(struct Psx* p) {
 	uint32_t elapsed = (uint32_t) (p->cycles - p->timersAt);
 	p->timersAt = p->cycles;
@@ -105,7 +120,9 @@ void timersRun(struct Psx* p) {
 			clock(p, i, elapsed);
 		}
 	}
-	psxSchedule(p, p->cycles + nextEvent(p));
+	p->timersDue = p->cycles + dueIn(p);
+	p->timersEvent = p->cycles + nextEvent(p);
+	psxSchedule(p, p->timersEvent);
 }
 
 void timersDots(struct Psx* p, uint32_t dots) {
@@ -220,5 +237,7 @@ void timerWrite(struct Psx* p, uint32_t address, uint32_t value) {
 	if (t->counter == t->target) {
 		match(p, i);
 	}
-	psxSchedule(p, p->cycles + nextEvent(p));
+	p->timersDue = p->cycles + dueIn(p);
+	p->timersEvent = p->cycles + nextEvent(p);
+	psxSchedule(p, p->timersEvent);
 }

@@ -70,6 +70,7 @@ void psxReset(struct Psx* p) {
 	p->dma.dpcr = 0x07654321;
 	memset(p->timer, 0, sizeof p->timer);
 	p->timersAt = p->cycles;
+	p->timersDue = 0;
 	gpuReset(p);
 	spuReset(p);
 	cdromReset(p);
@@ -105,7 +106,10 @@ void psxEvents(struct Psx* p) {
 	}
 	gpuRun(p);
 	dmaRun(p);
-	timersRun(p);
+	// (the timers count the time between in one step, unless timer 1 follows the vblank, which
+	// changes whether it counts without catching up)
+	if (p->cycles >= p->timersDue || (p->timer[1].mode & 1)) timersRun(p);
+	else psxSchedule(p, p->timersEvent);
 	sioRun(p);
 	cdromRun(p);
 	spuRun(p);
@@ -209,6 +213,7 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	STATE(s, p->dma);
 	STATE(s, p->timer);
 	STATE(s, p->timersAt);
+	p->timersDue = 0;
 	STATE(s, p->vblank);
 	STATE(s, p->hretrace);
 	STATE(s, p->frames);

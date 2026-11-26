@@ -197,6 +197,8 @@ struct Psx {
 	struct Dma dma;
 	struct Timer timer[3];
 	int64_t timersAt;  // the cycle the timers have counted to
+	int64_t timersDue;  // nothing the timers do is due before this cycle
+	int64_t timersEvent;  // and their next IRQ's cycle
 	bool vblank, hretrace;
 	struct Gpu gpu;
 	struct GpuThread* gpuThread;  // draws for the GPU, unless PSX_GPU_THREAD=0
