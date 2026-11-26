@@ -589,7 +589,14 @@ static void glTriangle(struct Gpu* g, struct GpuVertex* v, bool gouraud, bool te
 			precise.rgb[i][2] = (float) v[i].b + 0.5f;
 		}
 	}
-	glrTriangle(g->glr, &s, xy, planes, textured, textured && !texMult, g->dither && (textured ? texMult : gouraud), usePrecise ? &precise : NULL);
+	int32_t uvRect[4] = { (int32_t) v[0].u, (int32_t) v[0].v, (int32_t) v[0].u, (int32_t) v[0].v };
+	for (int i = 1; i < 3; i++) {
+		if ((int32_t) v[i].u < uvRect[0]) uvRect[0] = (int32_t) v[i].u;
+		if ((int32_t) v[i].v < uvRect[1]) uvRect[1] = (int32_t) v[i].v;
+		if ((int32_t) v[i].u > uvRect[2]) uvRect[2] = (int32_t) v[i].u;
+		if ((int32_t) v[i].v > uvRect[3]) uvRect[3] = (int32_t) v[i].v;
+	}
+	glrTriangle(g->glr, &s, xy, planes, uvRect, textured, textured && !texMult, g->dither && (textured ? texMult : gouraud), usePrecise ? &precise : NULL);
 }
 
 static void commandPolygon(struct Gpu* g, const uint32_t* cb, uint32_t cc) {

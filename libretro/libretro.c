@@ -153,6 +153,9 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_crop", "Crop the overscan (software renderer); Off|On" },
 		{ "armpsx_progressive", "Interlaced games drawn and shown whole, without combing (restart); Off|On" },
 		{ "armpsx_ntsc", "PAL games at NTSC timing, 60 Hz (restart); Off|On" },
+		{ "armpsx_filter", "Texture filtering (OpenGL and Vulkan); Nearest|Bilinear" },
+		{ "armpsx_dither", "Dithering (OpenGL and Vulkan; Scaled is finer at high resolutions); Native|Scaled|Off" },
+		{ "armpsx_true_color", "True color (OpenGL and Vulkan; smooth shading, no dithering); Off|On" },
 		{ "armpsx_colors", "Picture colours (restart; 24-bit for movies' full colour); 16-bit|24-bit" },
 		{ "armpsx_analog_start", "DualShock starts in analog mode (restart); Off|On" },
 		{ "armpsx_multitap", "Multitap (players 1-4 on port 1, the next on port 2; restart); Off|Port 1|Port 2|Both" },
@@ -245,8 +248,23 @@ static float aspect(int width, int height) {
 	return 4.0f / 3.0f;
 }
 
+static void glOptionsAt(struct Glr* glr, void* options) {
+	glrOptions(glr, (int) (intptr_t) options);
+}
+
+// The GL renderer's drawing options.
+static void glOptions(void) {
+	if (!psx || !psx->gpuGl) return;
+	const char* filter = option("armpsx_filter");
+	const char* dither = option("armpsx_dither");
+	int options = (filter && !strcmp(filter, "Bilinear") ? GLR_BILINEAR : 0) | (dither && !strcmp(dither, "Scaled") ? GLR_SCALED_DITHER : 0) |
+	              (dither && !strcmp(dither, "Off") ? GLR_NO_DITHER : 0) | (isOn("armpsx_true_color") ? GLR_TRUE_COLOR | GLR_NO_DITHER : 0);
+	gpuGlPost(psx, glOptionsAt, (void*) (intptr_t) options);
+}
+
 // The options that take effect at once.
 static void liveOptions(void) {
+	glOptions();
 	const char* audio = option("armpsx_cd_audio");
 	psx->cdMute = audio && !strcmp(audio, "Off");
 	const char* clock = option("armpsx_clock");
@@ -366,6 +384,7 @@ static void hwReset(void) {
 	}
 	log_cb(RETRO_LOG_INFO, "armPSX: OpenGL renderer on %s at %dx%s\n", glesRenderer(gles), glScale,
 	       shared ? ", on a thread of its own" : "");
+	glOptions();
 }
 
 static void hwDestroy(void) {
@@ -423,6 +442,7 @@ static void vulkanReset(void) {
 		return;
 	}
 	log_cb(RETRO_LOG_INFO, "armPSX: Vulkan renderer on %s at %dx\n", glesRenderer(gles), glScale);
+	glOptions();
 }
 
 static void vulkanDestroy(void) {
@@ -773,6 +793,7 @@ void retro_run(void) {
 			if (!gpuGlStart(psx, gles, glScale, shared || hw.context_type == RETRO_HW_CONTEXT_VULKAN, error, sizeof error)) {
 				log_cb(RETRO_LOG_ERROR, "armPSX: renderer: %s\n", error);
 			}
+			glOptions();
 		}
 	}
 	struct Glr* glr = gpuGlFrame(psx);

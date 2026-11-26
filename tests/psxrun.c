@@ -263,6 +263,10 @@ static void readGlVram(struct Glr* glr, void* vram) {
 	glrReadVram(glr, vram);
 }
 
+static void glOptions(struct Glr* glr, void* options) {
+	glrOptions(glr, (int) (intptr_t) options);
+}
+
 int main(int argc, char** argv) {
 	if (argc < 3) {
 		fprintf(stderr, "usage: psxrun bios frames [exe]\n");
@@ -362,6 +366,8 @@ int main(int argc, char** argv) {
 			fprintf(stderr, "GL renderer: %s\n", error);
 			return 1;
 		}
+		// PSX_GLOPTS=n: the renderer's GLR_* options
+		if (getenv("PSX_GLOPTS")) gpuGlRun(p, glOptions, (void*) (intptr_t) atoi(getenv("PSX_GLOPTS")));
 		fprintf(stderr, "GL renderer on %s\n", glesRenderer(gles));
 	}
 	// PSXRUN_PROF=n: profiles from frame n on (1: the whole run)

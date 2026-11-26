@@ -124,7 +124,8 @@ struct Glr {
 	GLuint target, targetFb, sample, sampleFb, words, picture, pictureFb;
 	int pictureW, pictureH;
 	GLuint draw, blit, vao, buffer;
-	GLint drawScale, drawZoom, drawVram, blitWords, blitVram, blitScale, blitKind, blitMask, blitRect;
+	GLint drawScale, drawZoom, drawVram, drawOptions, blitWords, blitVram, blitScale, blitKind, blitMask, blitRect;
+	int options;  // GLR_* for the drawing
 	struct Vertex* vertices;
 	int vertexCount;
 	uint32_t* staging;  // CPU words on their way up, in VRAM's colors
@@ -179,7 +180,7 @@ static const char* drawFragment =
 	"precision highp float;\n"
 	"precision highp int;\n"
 	"uniform highp sampler2D uVram;\n"
-	"uniform int uScale;\n"
+	"uniform int uScale, uOptions;\n"
 	"flat in uvec4 vInfo;\n"
 	"flat in uvec4 vPlane0;\n"
 	"flat in uvec4 vPlane1;\n"
@@ -197,47 +198,77 @@ static const char* drawFragment =
 	"	return q.r | q.g << 5 | q.b << 10 | (q.a >> 4) << 15;\n"
 	"}\n"
 	// A plane's value at VRAM pixel p (and, scaled up, the fraction sub / uScale past it)
+	"uint plane(uint base, uint dx, uint dy, ivec2 p, ivec2 sub) {\n"
+	"	return base + dx * uint(p.x) + dy * uint(p.y) + uint(int(dx) / uScale * sub.x + int(dy) / uScale * sub.y);\n"
+	"}\n"
 	"int at(uint base, uint dx, uint dy, ivec2 p, ivec2 sub) {\n"
-	"	uint v = base + dx * uint(p.x) + dy * uint(p.y) + uint(int(dx) / uScale * sub.x + int(dy) / uScale * sub.y);\n"
-	"	return int(v >> 24);\n"
+	"	return int(plane(base, dx, dy, p, sub) >> 24);\n"
+	"}\n"
+	// The same with its fraction, for filtering
+	"float atf(uint base, uint dx, uint dy, ivec2 p, ivec2 sub) {\n"
+	"	return float(plane(base, dx, dy, p, sub) >> 8) / 65536.0;\n"
+	"}\n"
+	// The texel at uv: the window, then the page (through the CLUT for 4- and 8-bit)
+	"int texel(ivec2 uv) {\n"
+	"	int wu = int(vInfo.z), wv = int(vInfo.w);\n"
+	"	uv &= 255;\n"
+	"	uv.x = (uv.x & ~((wu & 31) << 3)) | (((wu >> 5) & wu & 31) << 3);\n"
+	"	uv.y = (uv.y & ~((wv & 31) << 3)) | (((wv >> 5) & wv & 31) << 3);\n"
+	"	int page = int(vInfo.x), clut = int(vInfo.y);\n"
+	"	int px = (page & 15) * 64, py = ((page >> 4) & 1) * 256, mode = (page >> 5) & 3;\n"
+	"	int cx = (clut & 63) * 16, cy = (clut >> 6) & 511;\n"
+	"	if (mode == 0) {\n"
+	"		int w = word(px + (uv.x >> 2), py + uv.y);\n"
+	"		return word(cx + ((w >> ((uv.x & 3) * 4)) & 15), cy);\n"
+	"	}\n"
+	"	if (mode == 1) {\n"
+	"		int w = word(px + (uv.x >> 1), py + uv.y);\n"
+	"		return word(cx + ((w >> ((uv.x & 1) * 8)) & 255), cy);\n"
+	"	}\n"
+	"	return word(px + uv.x, py + uv.y);\n"
 	"}\n"
 	"void main() {\n"
 	"	ivec2 f = ivec2(gl_FragCoord.xy), p = f / uScale, sub = f - p * uScale;\n"
 	"	int flags = int(vFlags);\n"
 	"	if ((flags & 128) != 0 && (p.y & 1) == ((flags >> 8) & 1)) discard;\n"
-	"	int d = (flags & 4) != 0 ? dither[(p.y & 3) * 4 + (p.x & 3)] : 0;\n"
+	// Options: 1 bilinear filtering, 2 the dither pattern at the scaled-up pixels, 4 no dithering, 8 true color
+	"	ivec2 dp = (uOptions & 2) != 0 ? f : p;\n"
+	"	int d = (flags & 4) != 0 && (uOptions & 4) == 0 ? dither[(dp.y & 3) * 4 + (dp.x & 3)] : 0;\n"
 	"	ivec3 c = (flags & 1024) != 0 ? ivec3(clamp(vRGB, 0.0, 255.0)) :\n"
 	"	          ivec3(at(vPlane0.z, vPlane1.w, vPlane3.x, p, sub), at(vPlane0.w, vPlane2.x, vPlane3.y, p, sub), at(vPlane1.x, vPlane2.y, vPlane3.z, p, sub));\n"
 	"	int mask = (flags >> 3) & 1;\n"
-	"	ivec3 o;\n"
+	"	bool trueColor = (uOptions & 8) != 0;\n"
+	"	vec3 o8;\n"  // the result as the target keeps it: 5-bit values times 8
 	"	if ((flags & 1) != 0) {\n"
-	"		ivec2 uv = (flags & 1024) != 0 ? ivec2(floor(clamp(vUV, vBounds.xy, vBounds.zw))) :\n"
-	"		           ivec2(at(vPlane0.x, vPlane1.y, vPlane2.z, p, sub), at(vPlane0.y, vPlane1.z, vPlane2.w, p, sub));\n"
-	"		int wu = int(vInfo.z), wv = int(vInfo.w);\n"
-	"		uv.x = (uv.x & ~((wu & 31) << 3)) | (((wu >> 5) & wu & 31) << 3);\n"
-	"		uv.y = (uv.y & ~((wv & 31) << 3)) | (((wv >> 5) & wv & 31) << 3);\n"
-	"		int page = int(vInfo.x), clut = int(vInfo.y);\n"
-	"		int px = (page & 15) * 64, py = ((page >> 4) & 1) * 256, mode = (page >> 5) & 3;\n"
-	"		int cx = (clut & 63) * 16, cy = (clut >> 6) & 511;\n"
-	"		int t;\n"
-	"		if (mode == 0) {\n"
-	"			int w = word(px + (uv.x >> 2), py + uv.y);\n"
-	"			t = word(cx + ((w >> ((uv.x & 3) * 4)) & 15), cy);\n"
-	"		} else if (mode == 1) {\n"
-	"			int w = word(px + (uv.x >> 1), py + uv.y);\n"
-	"			t = word(cx + ((w >> ((uv.x & 1) * 8)) & 255), cy);\n"
-	"		} else {\n"
-	"			t = word(px + uv.x, py + uv.y);\n"
-	"		}\n"
+	"		vec2 uvf = (flags & 1024) != 0 ? clamp(vUV, vBounds.xy, vBounds.zw) :\n"
+	"		           vec2(atf(vPlane0.x, vPlane1.y, vPlane2.z, p, sub), atf(vPlane0.y, vPlane1.z, vPlane2.w, p, sub));\n"
+	"		int t = texel(ivec2(floor(uvf)));\n"
 	"		bool semi = (t & 0x8000) != 0;\n"
-	"		if (t == 0 || ((flags & 16) != 0 && semi) || ((flags & 32) != 0 && !semi)) discard;\n"
-	"		ivec3 tc = ivec3(t, t >> 5, t >> 10) & 31;\n"
-	"		o = (flags & 2) != 0 ? tc : clamp((((tc * c) >> 4) + d) >> 3, 0, 31);\n"
+	"		if (t == 0) discard;\n"
+	"		if (((flags & 16) != 0 && semi) || ((flags & 32) != 0 && !semi)) discard;\n"
+	"		vec3 tc = vec3(ivec3(t, t >> 5, t >> 10) & 31);\n"
+	"		if ((uOptions & 1) != 0) {\n"
+	// Bilinear: the four texels around blended, the transparent ones left out (the nearest decides
+	// what's covered)
+	"			vec2 g = uvf - 0.5, w = fract(g);\n"
+	"			ivec2 b = ivec2(floor(g));\n"
+	"			vec4 sum = vec4(0.0);\n"
+	"			for (int k = 0; k < 4; k++) {\n"
+	"				ivec2 o = ivec2(k & 1, k >> 1);\n"
+	"				int s = texel(clamp(b + o, ivec2(vBounds.xy), ivec2(vBounds.zw)));\n"
+	"				float weight = (o.x == 1 ? w.x : 1.0 - w.x) * (o.y == 1 ? w.y : 1.0 - w.y);\n"
+	"				if (s != 0) sum += vec4(vec3(ivec3(s, s >> 5, s >> 10) & 31), 1.0) * weight;\n"
+	"			}\n"
+	"			tc = sum.rgb / sum.w;\n"
+	"		}\n"
+	"		if ((flags & 2) != 0) o8 = tc * 8.0;\n"
+	"		else if (trueColor) o8 = clamp(tc * vec3(c) / 16.0, 0.0, 255.0);\n"
+	"		else o8 = vec3(clamp((((ivec3(round(tc)) * c) >> 4) + d) >> 3, 0, 31)) * 8.0;\n"
 	"		mask |= t >> 15;\n"
 	"	} else {\n"
-	"		o = clamp((c + d) >> 3, 0, 31);\n"
+	"		o8 = trueColor ? vec3(c) : vec3(clamp((c + d) >> 3, 0, 31)) * 8.0;\n"
 	"	}\n"
-	"	vec3 value = (flags & 512) != 0 ? vec3(o) * 2.0 + 0.25 : vec3(o) * 8.0 + ((flags & 64) != 0 ? 2.0 : 0.25);\n"
+	"	vec3 value = (flags & 512) != 0 ? o8 / 4.0 + 0.25 : o8 + ((flags & 64) != 0 ? 2.0 : 0.25);\n"
 	"	oColor = vec4(value / 255.0, float(mask));\n"
 	"}\n";
 
@@ -401,6 +432,7 @@ struct Glr* glrCreate(struct Gles* gles, int scale, char* error, size_t errorSiz
 
 	r->drawScale = gl->GetUniformLocation(r->draw, "uScale");
 	r->drawZoom = gl->GetUniformLocation(r->draw, "uZoom");
+	r->drawOptions = gl->GetUniformLocation(r->draw, "uOptions");
 	r->drawVram = gl->GetUniformLocation(r->draw, "uVram");
 	r->blitWords = gl->GetUniformLocation(r->blit, "uWords");
 	r->blitVram = gl->GetUniformLocation(r->blit, "uVram");
@@ -554,6 +586,7 @@ static void flush(struct Glr* r) {
 	gl->Uniform1f(r->drawZoom, (float) s);
 	gl->Uniform1i(r->drawScale, s);
 	gl->Uniform1i(r->drawVram, 0);
+	gl->Uniform1i(r->drawOptions, r->options);
 	gl->ActiveTexture(GL_TEXTURE0);
 	gl->BindTexture(GL_TEXTURE_2D, r->sample);
 	gl->BindVertexArray(r->vao);
@@ -669,24 +702,14 @@ static void setPlanes(struct Vertex* v, const struct GlrPlane planes[5]) {
 	v->plane[15] = 0;
 }
 
-void glrTriangle(struct Glr* r, const struct GlrState* s, const int32_t xy[3][2], const struct GlrPlane planes[5], bool textured, bool raw,
-                 bool dither, const struct GlrPrecise* precise) {
+void glrTriangle(struct Glr* r, const struct GlrState* s, const int32_t xy[3][2], const struct GlrPlane planes[5], const int32_t uvRect[4],
+                 bool textured, bool raw, bool dither, const struct GlrPrecise* precise) {
 	if (textured) needTexture(r, s);
 	struct Vertex v[3];
 	uint16_t flags = (uint16_t) ((textured ? F_TEXTURED : 0) | (raw ? F_RAW : 0) | (dither ? F_DITHER : 0) | (s->maskSet ? F_MASK : 0) |
 	                             (precise ? F_PRECISE : 0));
 	int32_t x0 = xy[0][0], x1 = xy[0][0], y0 = xy[0][1], y1 = xy[0][1];
-	float bounds[4] = { 0, 0, 0, 0 };
-	if (precise) {
-		bounds[0] = bounds[2] = precise->u[0];
-		bounds[1] = bounds[3] = precise->v[0];
-		for (int i = 1; i < 3; i++) {
-			bounds[0] = fminf(bounds[0], precise->u[i]);
-			bounds[1] = fminf(bounds[1], precise->v[i]);
-			bounds[2] = fmaxf(bounds[2], precise->u[i]);
-			bounds[3] = fmaxf(bounds[3], precise->v[i]);
-		}
-	}
+	float bounds[4] = { (float) uvRect[0], (float) uvRect[1], (float) uvRect[2], (float) uvRect[3] };
 	for (int i = 0; i < 3; i++) {
 		int32_t px = xy[i][0], py = xy[i][1];
 		v[i].x = (int16_t) (px * 16);
@@ -730,8 +753,17 @@ void glrSprite(struct Glr* r, const struct GlrState* s, int32_t x, int32_t y, in
 	struct GlrPlane planes[5] = { { ((u0 - du * (uint32_t) x) << 24) | 1u << 23, du << 24, 0 },
 	                              { ((v - dv * (uint32_t) y) << 24) | 1u << 23, 0, dv << 24 },
 	                              flat(color & 0xFF), flat(color >> 8 & 0xFF), flat(color >> 16 & 0xFF) };
-	struct Vertex q;
+	struct Vertex q = { 0 };
 	q.flags = (uint16_t) ((textured ? F_TEXTURED : 0) | (raw ? F_RAW : 0) | (s->maskSet ? F_MASK : 0));
+	// (the texels it covers, for filtering)
+	uint32_t ue = u0 + du * (uint32_t) (w - 1), ve = v + dv * (uint32_t) (h - 1);
+	q.bounds[0] = (float) ((flipX ? ue : u0) & 255);
+	q.bounds[1] = (float) ((flipY ? ve : v) & 255);
+	q.bounds[2] = (float) ((flipX ? u0 : ue) & 255);
+	q.bounds[3] = (float) ((flipY ? v : ve) & 255);
+	if (q.bounds[2] < q.bounds[0]) q.bounds[2] = 255;
+	if (q.bounds[3] < q.bounds[1]) q.bounds[3] = 255;
+	q.uvw[2] = 1;
 	texInfo(s, &q);
 	setPlanes(&q, planes);
 	struct Vertex c[4];
@@ -763,7 +795,8 @@ void glrLine(struct Glr* r, const struct GlrState* s, const struct GlrVertex in[
 		uint32_t d = (uint32_t) dir * (step << 12);
 		planes[2 + i] = (struct GlrPlane) { (start << 12) - d * (uint32_t) origin, xMajor ? d : 0, xMajor ? 0 : d };
 	}
-	struct Vertex q;
+	struct Vertex q = { 0 };
+	q.uvw[2] = 1;
 	q.flags = (uint16_t) ((dither ? F_DITHER : 0) | (s->maskSet ? F_MASK : 0));
 	texInfo(s, &q);
 	setPlanes(&q, planes);
@@ -901,6 +934,12 @@ void glrUpload(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_
 		blitPass(r, 0, p[i][0], p[i][1], p[i][2], p[i][3], 0, 0, false);
 		markDirty(r, p[i][0], p[i][1], p[i][0] + p[i][2], p[i][1] + p[i][3]);
 	}
+}
+
+void glrOptions(struct Glr* r, int options) {
+	if (options == r->options) return;
+	flush(r);
+	r->options = options;
 }
 
 void glrStats(struct Glr* r, uint64_t stats[GLR_STATS]) {
