@@ -89,6 +89,46 @@ static int negconByte(struct Pad* d, uint8_t in) {
 	return delay;
 }
 
+static int gunByte(struct Pad* d, uint8_t in) {
+	if (d->phase == 0) {
+		if (in != 0x01) {
+			d->phase = -1;
+		} else {
+			d->tx[0] = 0x63;
+			d->txPos = 0;
+			d->txCount = 1;
+			d->phase++;
+		}
+	} else if (d->phase == 1) {
+		d->command = in;
+		d->phase++;
+		d->tx[0] = 0x5A;
+		if (in == 0x42) {
+			uint16_t x = d->gunX, y = d->gunY;
+			d->tx[1] = 0xFF ^ ((d->gunButtons & 1) << 3);
+			d->tx[2] = (uint8_t) (0xFF ^ (d->trigger << 5) ^ ((d->gunButtons & 2) << 5));
+			if (d->shotFrames) {
+				// An off-screen shot: the trigger pulled with the gun off the screen, for two of its frames
+				x = 0x01;
+				y = 0x0A;
+				d->tx[2] |= 1 << 5;
+				if (d->shotFrames == 2 || d->shotFrames == 3) d->tx[2] &= ~(1 << 5);
+			}
+			d->tx[3] = (uint8_t) x;
+			d->tx[4] = (uint8_t) (x >> 8);
+			d->tx[5] = (uint8_t) y;
+			d->tx[6] = (uint8_t) (y >> 8);
+			d->trigger = d->triggerHeld;
+			d->txPos = 0;
+			d->txCount = 7;
+		} else {
+			d->phase = -1;
+			d->txPos = d->txCount = 0;
+		}
+	}
+	return d->txCount ? 100 : 0;
+}
+
 static int padByte(struct Pad* d, uint8_t in, uint8_t* out) {
 	if (!d->dtr) return 0;
 	if (d->txCount) {
@@ -98,6 +138,7 @@ static int padByte(struct Pad* d, uint8_t in, uint8_t* out) {
 	}
 	if (d->mouse) return mouseByte(d, in);
 	if (d->negcon) return negconByte(d, in);
+	if (d->gun) return gunByte(d, in);
 	if (d->dualShock) {
 		dualShockByte(d, in);
 		return d->txCount ? 0x40 : 0;
@@ -277,6 +318,26 @@ void sioPadInput(struct Pad* d) {
 	}
 }
 
+void sioGunInput(struct Psx* p, struct Pad* d, int x, int y, bool offscreen, uint8_t buttons) {
+	const struct Gpu* g = &p->gpu;
+	d->triggerHeld = buttons & 1;
+	d->trigger |= d->triggerHeld;
+	d->gunButtons = (buttons >> 1) & 3;
+	if (d->shotFrames) d->shotFrames--;
+	if ((buttons & 8) && !d->gunReload && !d->shotFrames) d->shotFrames = 4;
+	d->gunReload = buttons & 8;
+	if (offscreen || g->hEnd <= g->hStart || g->vEnd <= g->vStart) {
+		d->gunX = 0x01;
+		d->gunY = 0x0A;
+		return;
+	}
+	// Where the beam draws that point of the display: the GPU's clocks (53.69 MHz, 53.20 PAL) from the
+	// line's start as the gun's 8 MHz ones, and lines from vsync
+	int64_t at = g->hStart + (int64_t) (x + 32767) * (g->hEnd - g->hStart) / 65534;
+	d->gunX = (uint16_t) (at * 8000000 / (p->pal ? 53203425 : 53693182));
+	d->gunY = (uint16_t) (g->vStart + (int64_t) (y + 32767) * (g->vEnd - g->vStart) / 65535);
+}
+
 void sioMouseInput(struct Pad* d, int dx, int dy, uint8_t buttons) {
 	d->mouseX += dx;
 	d->mouseY += dy;
@@ -329,6 +390,7 @@ void sioPowerPads(struct Psx* p) {
 		d->dualShock = keep.dualShock;
 		d->mouse = keep.mouse;
 		d->negcon = keep.negcon;
+		d->gun = keep.gun;
 		d->twist = keep.twist;
 		memcpy(d->analog, keep.analog, sizeof d->analog);
 		memcpy(d->axes, keep.axes, sizeof d->axes);

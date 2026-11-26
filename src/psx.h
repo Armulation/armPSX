@@ -122,10 +122,16 @@ struct Pad {
 	bool dtr;
 	// Or a mouse (Mednafen's mouse.cpp): motion gathered since it was last read, buttons (bit 0 right,
 	// bit 1 left) held or pressed since; or a NeGcon (negcon.cpp): its twist and analog I, II and L
-	bool mouse, negcon;
+	bool mouse, negcon, gun;
 	int32_t mouseX, mouseY;
 	uint8_t mouseButtons, mouseHeld, mouseIdle;
 	uint8_t twist, analog[3];
+	// Or a GunCon (Mednafen's guncon.cpp): where its sensor sees the beam (8 MHz clocks from the line's
+	// start, lines from vsync; 1, 10 off the screen), the trigger held or pulled since it was last read,
+	// buttons A and B, and its off-screen shot's frames
+	uint16_t gunX, gunY;
+	bool trigger, triggerHeld, gunReload;
+	uint8_t gunButtons, shotFrames;
 };
 
 struct Memcard {
@@ -343,6 +349,9 @@ struct Pad* sioPlayer(struct Psx* p, int n);
 void sioPadInput(struct Pad* d);
 // A mouse's motion and buttons (bit 0 right, bit 1 left) this frame.
 void sioMouseInput(struct Pad* d, int dx, int dy, uint8_t buttons);
+// A GunCon aimed at x, y across the display (-32767 to 32767 edge to edge), or off it; buttons bit 0
+// trigger, 1 A, 2 B, 3 an off-screen shot.
+void sioGunInput(struct Psx* p, struct Pad* d, int x, int y, bool offscreen, uint8_t buttons);
 // A DualShock's motors as the game drives them (0-255): the large one and the small one.
 void sioPadRumble(const struct Pad* d, uint8_t* large, uint8_t* small);
 

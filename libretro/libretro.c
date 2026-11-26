@@ -37,6 +37,7 @@ static float lastAspect;
 #define PAD_DUALSHOCK RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0)
 #define PAD_MOUSE RETRO_DEVICE_MOUSE
 #define PAD_NEGCON RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0)
+#define PAD_GUNCON RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 0)
 static unsigned padKind[8] = { PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL };
 static struct retro_rumble_interface rumble;
 // Memory card 2, in a file of its own: written a second after the game last wrote to it
@@ -126,9 +127,10 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "DualShock", PAD_DUALSHOCK },
 		{ "PlayStation Mouse", PAD_MOUSE },
 		{ "NeGcon", PAD_NEGCON },
+		{ "GunCon", PAD_GUNCON },
 	};
 	static const struct retro_controller_info ports[] = {
-		{ pads, 4 }, { pads, 4 }, { pads, 4 }, { pads, 4 }, { pads, 4 }, { pads, 4 }, { pads, 4 }, { pads, 4 }, { NULL, 0 },
+		{ pads, 5 }, { pads, 5 }, { pads, 5 }, { pads, 5 }, { pads, 5 }, { pads, 5 }, { pads, 5 }, { pads, 5 }, { NULL, 0 },
 	};
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) ports);
 	static const struct retro_variable options[] = {
@@ -166,6 +168,7 @@ static void setKind(struct Pad* d, unsigned kind) {
 	d->dualShock = kind == PAD_DUALSHOCK;
 	d->mouse = kind == PAD_MOUSE;
 	d->negcon = kind == PAD_NEGCON;
+	d->gun = kind == PAD_GUNCON;
 }
 
 // Each player's controller: the digital pad unless another is chosen.
@@ -685,6 +688,19 @@ static void readNegcon(unsigned port, struct Pad* d) {
 	d->analog[2] = input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L) ? 255 : 0;
 }
 
+// A GunCon from the frontend's light gun: trigger, A (aux A), B (aux B), and its reload as the
+// off-screen shot.
+static void readGun(unsigned port, struct Pad* d) {
+	int x = input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X);
+	int y = input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y);
+	bool offscreen = input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN);
+	uint8_t buttons = (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) ? 1 : 0) |
+	                  (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_AUX_A) ? 2 : 0) |
+	                  (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_AUX_B) ? 4 : 0) |
+	                  (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD) ? 8 : 0);
+	sioGunInput(psx, d, x, y, offscreen, buttons);
+}
+
 // The DualShocks' motors to the frontend's rumble, when they change.
 static void padRumble(void) {
 	static uint8_t was[8][2];
@@ -710,6 +726,7 @@ void retro_run(void) {
 		if (d->dualShock) readDualShock(port, d);
 		if (d->mouse) readMouse(port, d);
 		if (d->negcon) readNegcon(port, d);
+		if (d->gun) readGun(port, d);
 	}
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) liveOptions();

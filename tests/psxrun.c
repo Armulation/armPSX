@@ -307,10 +307,12 @@ int main(int argc, char** argv) {
 	int taps = getenv("PSXRUN_TAP") ? atoi(getenv("PSXRUN_TAP")) : 0;
 	p->sio.tap[0].on = taps & 1;
 	p->sio.tap[1].on = taps & 2;
-	// PSXRUN_PAD=negcon or mouse: that in port 1 (a NeGcon's twist centred)
+	// PSXRUN_PAD=negcon, mouse or gun: that in port 1 (a NeGcon's twist centred; a GunCon aimed at the
+	// display's middle, PSXRUN_PRESS's Circle its trigger, Start A, Cross B)
 	if (getenv("PSXRUN_PAD")) {
 		p->sio.pad[0].negcon = !strcmp(getenv("PSXRUN_PAD"), "negcon");
 		p->sio.pad[0].mouse = !strcmp(getenv("PSXRUN_PAD"), "mouse");
+		p->sio.pad[0].gun = !strcmp(getenv("PSXRUN_PAD"), "gun");
 		p->sio.pad[0].twist = 128;
 	}
 	// PSXRUN_DUALSHOCK=1: a DualShock in port 1 (PSXRUN_ANALOG=1: in analog mode), sticks centred
@@ -413,6 +415,10 @@ int main(int argc, char** argv) {
 	}
 	for (int i = first; i <= frames; i++) {
 		p->sio.pad[0].buttons = pressed(getenv("PSXRUN_PRESS"), i);
+		if (p->sio.pad[0].gun) {
+			uint16_t b = p->sio.pad[0].buttons;
+			sioGunInput(p, &p->sio.pad[0], 0, 0, false, (b & 0x2000 ? 1 : 0) | (b & 8 ? 2 : 0) | (b & 0x4000 ? 4 : 0));
+		}
 		if (i == profFrom) profStart();
 		if (i == traceAt) p->traceIo = getenv("PSXRUN_TRACE_N") ? atoi(getenv("PSXRUN_TRACE_N")) : 200;
 		// PSXRUN_GLLOG=file: the GL primitives of the last frame; with PSXRUN_GLCHECK=n, of the first
