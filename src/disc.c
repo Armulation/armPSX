@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <libchdr/chd.h>
+#include <miniz.h>
 #include "disc.h"
 
 // Disc images: .cue sheets with their .bin files, .chd, and .m3u lists of either. The track layout
@@ -68,6 +69,12 @@ struct Disc {
 	// A .ccd's subchannel, deinterleaved, 96 bytes a sector from LBA 0
 	uint8_t* sub;
 	int32_t subSectors;
+	// A .pbp's disc: its blocks of 16 sectors (file offset, size), the one decoded last
+	FILE* pbp;
+	int64_t* pbpOffset;
+	uint32_t* pbpSize;
+	int32_t pbpBlocks, pbpBlock;
+	uint8_t pbpRaw[16 * 2352], pbpIn[16 * 2352];
 	uint8_t* fileData[100];
 	size_t fileSize[100];
 	struct Track tracks[100];
@@ -460,9 +467,12 @@ static const char* folderList(const char* path, char* out, size_t size) {
 	return out;
 }
 
+static int pbpCount(const char* path);
+
 int discCount(const char* path) {
 	char inner[1024];
 	path = folderList(path, inner, sizeof inner);
+	if (hasExtension(path, ".pbp")) return pbpCount(path);
 	if (!hasExtension(path, ".m3u")) return 1;
 	int n = 0;
 	char entry[1024];
@@ -691,6 +701,136 @@ static struct Disc* openCcd(const char* path) {
 	return d;
 }
 
+// .pbp (a PSP eboot, unencrypted): DATA.PSAR is a PSISOIMG0000 disc, or PSTITLEIMG000000 with the
+// offsets of up to 5 of them at +0x200. A disc has its TOC at +0x800 (10-byte entries: type, 0,
+// point, the track's image position, 0, that plus 2 seconds), its table of blocks at +0x4000 (32
+// bytes each: offset from +0x100000, size; a size of 0 ends it) and blocks of 16 raw sectors, raw
+// deflate unless 16 * 2352 bytes. After Beetle PSX's CDAccess_PBP and PSXPackager's TOC: tracks start
+// at their absolute address less the lead-in, audio ones with 2 seconds of pregap before.
+static uint32_t le32(const uint8_t* b) {
+	return (uint32_t) b[0] | (uint32_t) b[1] << 8 | (uint32_t) b[2] << 16 | (uint32_t) b[3] << 24;
+}
+
+static bool pbpDiscs(FILE* f, int64_t* psar, int64_t offsets[5], int* count) {
+	uint8_t head[0x28];
+	char sig[16];
+	fseek(f, 0, SEEK_SET);
+	if (fread(head, 1, sizeof head, f) != sizeof head || memcmp(head, "\0PBP", 4)) return false;
+	*psar = le32(head + 8 + 7 * 4);
+	fseek(f, *psar, SEEK_SET);
+	if (fread(sig, 1, 16, f) != 16) return false;
+	*count = 0;
+	if (!memcmp(sig, "PSISOIMG0000", 12)) {
+		offsets[(*count)++] = *psar;
+		return true;
+	}
+	if (memcmp(sig, "PSTITLEIMG00", 12)) return false;
+	uint8_t map[20];
+	fseek(f, *psar + 0x200, SEEK_SET);
+	if (fread(map, 1, sizeof map, f) != sizeof map || !memcmp(map, "\0PGD", 4)) return false;
+	for (int i = 0; i < 5 && le32(map + i * 4); i++) offsets[(*count)++] = *psar + le32(map + i * 4);
+	return *count > 0;
+}
+
+static bool readFile(struct Disc* d, FILE* f, int64_t offset, uint8_t* buf, size_t n);
+
+static bool pbpSector(struct Disc* d, int32_t lba, uint8_t* buf) {
+	int32_t block = lba >> 4;
+	if (lba < 0 || block >= d->pbpBlocks) return false;
+	if (block != d->pbpBlock) {
+		uint32_t size = d->pbpSize[block];
+		d->pbpBlock = -1;
+		if (size > sizeof d->pbpIn) return false;
+		uint8_t* in = size == sizeof d->pbpRaw ? d->pbpRaw : d->pbpIn;
+		if (!readFile(d, d->pbp, d->pbpOffset[block], in, size)) return false;
+		if (in == d->pbpIn && tinfl_decompress_mem_to_mem(d->pbpRaw, sizeof d->pbpRaw, d->pbpIn, size, 0) != sizeof d->pbpRaw) return false;
+		d->pbpBlock = block;
+	}
+	memcpy(buf, d->pbpRaw + (lba & 15) * 2352, 2352);
+	return true;
+}
+
+static int pbpCount(const char* path) {
+	FILE* f = fopen(path, "rb");
+	if (!f) return 0;
+	int64_t psar, offsets[5];
+	int count = 0;
+	if (!pbpDiscs(f, &psar, offsets, &count)) count = 0;
+	fclose(f);
+	return count;
+}
+
+static struct Disc* openPbp(const char* path, int index) {
+	FILE* f = fopen(path, "rb");
+	if (!f) return NULL;
+	struct Disc* d = calloc(1, sizeof *d);
+	d->pbp = f;
+	d->files[d->fileCount++] = f;
+	d->pbpBlock = -1;
+	int64_t psar, offsets[5];
+	int count;
+	static uint8_t head[0x4000 + 22500 * 32];
+	if (!pbpDiscs(f, &psar, offsets, &count) || index >= count) goto fail;
+	int64_t base = offsets[index];
+	fseek(f, base, SEEK_SET);
+	size_t got = fread(head, 1, sizeof head, f);
+	if (got < 0x4000 + 32 || memcmp(head, "PSISOIMG0000", 12) || !memcmp(head + 0x400, "\0PGD", 4)) goto fail;
+	// The TOC: A0, A1 (the last track), A2 (the image's length), then the tracks
+	const uint8_t* toc = head + 0x800;
+	int tracks = BCD_to_U8(toc[10 + 7]);
+	if (tracks < 1 || tracks > 99) goto fail;
+	d->first = 1;
+	d->last = tracks;
+	int32_t length = (BCD_to_U8(toc[20 + 7]) * 60 + BCD_to_U8(toc[20 + 8])) * 75 + BCD_to_U8(toc[20 + 9]);
+	for (int i = 0; i < tracks; i++) {
+		const uint8_t* e = toc + 30 + i * 10;
+		int number = BCD_to_U8(e[2]);
+		if (number != i + 1) goto fail;
+		struct Track* t = &d->tracks[number];
+		bool audio = e[0] == 0x01;
+		t->format = audio ? FORMAT_AUDIO : FORMAT_MODE2_RAW;
+		t->control = audio ? 0 : SUBQ_CTRLF_DATA;
+		t->lba = (BCD_to_U8(e[7]) * 60 + BCD_to_U8(e[8])) * 75 + BCD_to_U8(e[9]) - 150;
+		if (t->lba < 0 || (i && t->lba <= d->tracks[number - 1].lba)) goto fail;
+		for (int k = 0; k < 100; k++) t->index[k] = -1;
+		t->index[1] = 0;
+	}
+	for (int x = 1; x <= tracks; x++) {
+		struct Track* t = &d->tracks[x];
+		int32_t next = x < tracks ? d->tracks[x + 1].lba : length;
+		t->sectors = next - t->lba;
+		if (t->sectors <= 0) goto fail;
+		if (x == 1) {
+			t->pregap = t->lba + 150;
+		} else if (t->format == FORMAT_AUDIO && d->tracks[x - 1].sectors > 150) {
+			// (its 2 seconds of pregap come off the track before)
+			t->pregapDv = 150;
+			d->tracks[x - 1].sectors -= 150;
+		}
+	}
+	d->total = length;
+	// The blocks
+	d->pbpOffset = malloc(22500 * sizeof *d->pbpOffset);
+	d->pbpSize = malloc(22500 * sizeof *d->pbpSize);
+	if (!d->pbpOffset || !d->pbpSize) goto fail;
+	for (int i = 0; i < 22500 && 0x4000 + (size_t) i * 32 + 32 <= got; i++) {
+		const uint8_t* e = head + 0x4000 + i * 32;
+		uint32_t size = (uint32_t) e[4] | (uint32_t) e[5] << 8;
+		if (!size) break;
+		d->pbpOffset[i] = base + 0x100000 + le32(e);
+		d->pbpSize[i] = size;
+		d->pbpBlocks = i + 1;
+	}
+	if (!d->pbpBlocks) goto fail;
+	finishIndexes(d);
+	makeToc(d);
+	d->toc.disc_type = DISC_TYPE_CD_XA;
+	return d;
+fail:
+	discClose(d);
+	return NULL;
+}
+
 struct Disc* discOpenIndex(const char* path, int index) {
 	char inner[1024];
 	path = folderList(path, inner, sizeof inner);
@@ -700,7 +840,7 @@ struct Disc* discOpenIndex(const char* path, int index) {
 		return discOpenIndex(entry, 0);
 	}
 	struct Disc* d = hasExtension(path, ".chd") ? openChd(path) : hasExtension(path, ".cue") ? openCue(path) :
-	                 hasExtension(path, ".ccd") ? openCcd(path) : NULL;
+	                 hasExtension(path, ".ccd") ? openCcd(path) : hasExtension(path, ".pbp") ? openPbp(path, index) : NULL;
 	if (d) {
 		loadSbi(d, path);
 		loadPpf(d, path);
@@ -730,6 +870,8 @@ void discClose(struct Disc* d) {
 	free(d->ppf);
 	free(d->preloaded);
 	free(d->sub);
+	free(d->pbpOffset);
+	free(d->pbpSize);
 	for (int i = 0; i < d->fileCount; i++) free(d->fileData[i]);
 	for (int i = 0; i < d->fileCount; i++) fclose(d->files[i]);
 	if (d->chd) chd_close(d->chd);
@@ -891,8 +1033,15 @@ static bool readFile(struct Disc* d, FILE* f, int64_t offset, uint8_t* buf, size
 }
 
 // The sector's data; for an image that records its subchannel, that too, interleaved, at buf + 2352.
+static bool pbpSector(struct Disc* d, int32_t lba, uint8_t* buf);
+
 static void readData(struct Disc* d, const struct Track* t, int32_t lba, uint8_t* buf) {
 	int64_t sector = lba - t->lba;
+	if (d->pbp) {
+		if (!pbpSector(d, lba, buf)) memset(buf, 0, 2352);
+		if (t->format != FORMAT_AUDIO) asForm1(buf);
+		return;
+	}
 	if (d->chd) {
 		int64_t frame = t->fileOffset + sector;
 		uint32_t perHunk = d->hunkBytes / 2448;

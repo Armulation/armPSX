@@ -14,14 +14,14 @@ renderer's.
 - The GPU, GTE, CD-ROM controller, SPU, MDEC, timers and the controller and memory card protocols
   are C ports of Mednafen 1.32.1's PS1 module (GPL-2.0-or-later), with its notices kept.
 - The CPU, bus, DMA, scheduler and disc reader (.cue/.bin, .chd with its recorded subchannel, CloneCD .ccd (after
-  Mednafen's), .m3u, with LibCrypt .sbi and .ppf
+  Mednafen's), unencrypted PSP .pbp (after Beetle PSX's, with PSXPackager's track addresses), .m3u, with LibCrypt .sbi and .ppf
   patches beside them) are armPSX's own. CPU timing
   follows Mednafen's model.
 - Where hardware tests ([ps1-tests](https://github.com/JaCzekanski/ps1-tests)) show Mednafen
   differs from a real console, armPSX follows the hardware.
 - PGXP (precise geometry for the GL renderer) is Beetle PSX's `pgxp/` (by iCatButler and the Beetle
   PSX team, GPL-2.0-or-later) in `src/pgxp`, with its GTE, CPU and GPU hooks ported from Beetle PSX.
-- CHD support uses libchdr (BSD-3-Clause) in `deps/libchdr`.
+- CHD support uses libchdr (BSD-3-Clause) in `deps/libchdr`, and PBP blocks its miniz (MIT).
 - The GLES context code (`src/gles.c`) and the GL done with Vulkan (`src/vkgl.c`) come from armN64.
 - The Vulkan renderer's shaders are compiled with glslang (Khronos; licenses in `deps/glslang`), and
   the Vulkan headers in `deps/vulkan` are Apache-2.0 OR MIT.

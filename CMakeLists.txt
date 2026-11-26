@@ -43,10 +43,10 @@ add_library(armpsx STATIC
 	src/timers.c
 )
 target_include_directories(armpsx PUBLIC src)
-# PGXP (Beetle PSX's pgxp/) logs through libretro's log interface
-target_include_directories(armpsx PRIVATE libretro)
+# PGXP (Beetle PSX's pgxp/) logs through libretro's log interface; PBP blocks inflate with libchdr's miniz
+target_include_directories(armpsx PRIVATE libretro deps/libchdr/deps/miniz-3.1.1)
 find_package(Threads REQUIRED)
-target_link_libraries(armpsx PUBLIC chdr-static m Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(armpsx PUBLIC chdr-static miniz m Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(armpsx PRIVATE -O2)
 # Hidden: inside the libretro core its functions call each other directly, not through the PLT
 set_target_properties(armpsx PROPERTIES C_VISIBILITY_PRESET hidden)
