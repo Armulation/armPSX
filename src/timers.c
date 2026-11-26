@@ -168,14 +168,20 @@ static void syncTo(struct Psx* p, int i, bool was, bool in) {
 	}
 }
 
+// (only a sync mode needs the timers caught up first; the rest count the time between in one step)
 void timersHretrace(struct Psx* p, bool in) {
-	timersRun(p);
-	syncTo(p, 0, p->hretrace, in);
+	if (p->timer[0].mode & 1) {
+		timersRun(p);
+		syncTo(p, 0, p->hretrace, in);
+	}
 	p->hretrace = in;
 }
 
 void timersVblank(struct Psx* p, bool in) {
-	syncTo(p, 1, p->vblank, in);
+	if (p->timer[1].mode & 1) {
+		timersRun(p);
+		syncTo(p, 1, p->vblank, in);
+	}
 	p->vblank = in;
 }
 

@@ -2211,7 +2211,6 @@ void gpuRun(struct Psx* p) {
 		timersDots(p, dots);
 		if (g->lineCounter) continue;
 		edge = true;
-		timersRun(p);
 		g->linePhase = (g->linePhase + 1) & 1;
 		if (g->linePhase) {
 			timersHretrace(p, true);
