@@ -40,9 +40,9 @@ static float lastAspect;
 #define PAD_GUNCON RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 0)
 static unsigned padKind[8] = { PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL };
 static struct retro_rumble_interface rumble;
-// Memory card 2, in a file of its own: written a second after the game last wrote to it
-static char card2Path[4096];
-static int card2Wait;
+// The memory cards kept in files of their own (an empty path: the frontend's save RAM, or none)
+static char cardPath[2][4096];
+static int cardWait[2];
 
 static void logf_(enum retro_log_level level, const char* fmt, ...) {
 }
@@ -162,6 +162,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_multitap", "Multitap (players 1-4 on port 1, the next on port 2; restart); Off|Port 1|Port 2|Both" },
 		{ "armpsx_analog_combo", "DualShock Analog button: hold L3+R3; On|Off" },
 		{ "armpsx_analog_dpad", "Left stick as the d-pad (digital pad, or DualShock in digital mode); Off|On" },
+		{ "armpsx_card1", "Memory card 1 (restart); Libretro save|Shared|Off" },
 		{ "armpsx_card2", "Memory card 2 (restart); Off|Per game|Shared" },
 		{ NULL, NULL },
 	};
@@ -313,49 +314,57 @@ static void liveOptions(void) {
 	psxPgxp(modes);
 }
 
-// Card 2's file, in the save folder: the game's name.2.mcr, or armpsx-shared.2.mcr.
-static void openCard2(const char* game) {
-	const char* setting = option("armpsx_card2");
-	card2Path[0] = 0;
-	card2Wait = 0;
-	if (!setting || !strcmp(setting, "Off")) return;
+// Cards in files of their own, in the save folder: the game's name.N.mcr, or armpsx-shared.N.mcr
+// (card 1 is the frontend's save RAM unless set otherwise). Written a second after the game last
+// wrote to them.
+static void openCard(int n, const char* game) {
+	const char* setting = option(n ? "armpsx_card2" : "armpsx_card1");
+	struct Memcard* c = &psx->sio.card[n];
+	cardPath[n][0] = 0;
+	cardWait[n] = 0;
+	if (!setting || !strcmp(setting, "Libretro save")) return;
+	if (!strcmp(setting, "Off")) {
+		c->present = false;
+		return;
+	}
 	const char* dir = NULL;
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir) || !dir) return;
 	if (!strcmp(setting, "Shared")) {
-		snprintf(card2Path, sizeof card2Path, "%s/armpsx-shared.2.mcr", dir);
+		snprintf(cardPath[n], sizeof cardPath[n], "%s/armpsx-shared.%d.mcr", dir, n + 1);
 	} else {
 		const char* name = strrchr(game, '/') ? strrchr(game, '/') + 1 : game;
 		int length = strrchr(name, '.') ? (int) (strrchr(name, '.') - name) : (int) strlen(name);
-		snprintf(card2Path, sizeof card2Path, "%s/%.*s.2.mcr", dir, length, name);
+		snprintf(cardPath[n], sizeof cardPath[n], "%s/%.*s.%d.mcr", dir, length, name, n + 1);
 	}
-	struct Memcard* c = &psx->sio.card[1];
 	sioFormatCard(c);
-	FILE* f = fopen(card2Path, "rb");
+	FILE* f = fopen(cardPath[n], "rb");
 	if (f) {
 		if (fread(c->data, 1, sizeof c->data, f) != sizeof c->data) sioFormatCard(c);
 		fclose(f);
 	}
 }
 
-static void saveCard2(void) {
-	card2Wait = 0;
-	FILE* f = fopen(card2Path, "wb");
+static void saveCard(int n) {
+	cardWait[n] = 0;
+	FILE* f = fopen(cardPath[n], "wb");
 	if (!f) {
-		log_cb(RETRO_LOG_ERROR, "armPSX: can't write %s\n", card2Path);
+		log_cb(RETRO_LOG_ERROR, "armPSX: can't write %s\n", cardPath[n]);
 		return;
 	}
-	fwrite(psx->sio.card[1].data, 1, sizeof psx->sio.card[1].data, f);
+	fwrite(psx->sio.card[n].data, 1, sizeof psx->sio.card[n].data, f);
 	fclose(f);
 }
 
-static void card2Frame(void) {
-	struct Memcard* c = &psx->sio.card[1];
-	if (!card2Path[0]) return;
-	if (c->dirty) {
-		c->dirty = false;
-		card2Wait = 60;
-	} else if (card2Wait && !--card2Wait) {
-		saveCard2();
+static void cardFrame(void) {
+	for (int n = 0; n < 2; n++) {
+		struct Memcard* c = &psx->sio.card[n];
+		if (!cardPath[n][0]) continue;
+		if (c->dirty) {
+			c->dirty = false;
+			cardWait[n] = 60;
+		} else if (cardWait[n] && !--cardWait[n]) {
+			saveCard(n);
+		}
 	}
 }
 
@@ -652,7 +661,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return false;
 	}
 	sioFormatCard(&psx->sio.card[0]);
-	openCard2(game->path);
+	openCard(0, game->path);
+	openCard(1, game->path);
 	struct retro_variable analog = { "armpsx_analog_start", NULL };
 	bool analogStart = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &analog) && analog.value && !strcmp(analog.value, "On");
 	const char* tap = option("armpsx_multitap");
@@ -688,7 +698,9 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info* info, 
 
 void retro_unload_game(void) {
 	if (!psx) return;
-	if (card2Wait || psx->sio.card[1].dirty) saveCard2();
+	for (int n = 0; n < 2; n++) {
+		if (cardPath[n][0] && (cardWait[n] || psx->sio.card[n].dirty)) saveCard(n);
+	}
 	discClose(psx->disc);
 	free(psx->exe);
 	jitFree(psx);
@@ -814,7 +826,7 @@ void retro_run(void) {
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) liveOptions();
 	psxRunFrame(psx);
-	card2Frame();
+	cardFrame();
 	padRumble();
 	if (psx->gpuGl) {
 		if (scaleOption() != glScale) {
@@ -888,7 +900,9 @@ bool retro_serialize(void* data, size_t size) {
 
 bool retro_unserialize(const void* data, size_t size) {
 	if (!psx || !psxLoadState(psx, data, size)) return false;
-	if (card2Path[0]) card2Wait = 60;
+	for (int n = 0; n < 2; n++) {
+		if (cardPath[n][0]) cardWait[n] = 60;
+	}
 	return true;
 }
 void retro_cheat_reset(void) {
@@ -902,7 +916,7 @@ void retro_cheat_set(unsigned index, bool enabled, const char* code) {
 void* retro_get_memory_data(unsigned id) {
 	if (!psx) return NULL;
 	switch (id) {
-	case RETRO_MEMORY_SAVE_RAM: return psx->sio.card[0].data;
+	case RETRO_MEMORY_SAVE_RAM: return cardPath[0][0] || !psx->sio.card[0].present ? NULL : psx->sio.card[0].data;
 	case RETRO_MEMORY_SYSTEM_RAM: return psx->ram;
 	}
 	return NULL;
@@ -910,7 +924,7 @@ void* retro_get_memory_data(unsigned id) {
 
 size_t retro_get_memory_size(unsigned id) {
 	switch (id) {
-	case RETRO_MEMORY_SAVE_RAM: return sizeof psx->sio.card[0].data;
+	case RETRO_MEMORY_SAVE_RAM: return psx && (cardPath[0][0] || !psx->sio.card[0].present) ? 0 : sizeof psx->sio.card[0].data;
 	case RETRO_MEMORY_SYSTEM_RAM: return RAM_SIZE;
 	}
 	return 0;
