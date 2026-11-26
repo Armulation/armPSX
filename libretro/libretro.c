@@ -161,6 +161,8 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_analog_start", "DualShock starts in analog mode (restart); Off|On" },
 		{ "armpsx_multitap", "Multitap (players 1-4 on port 1, the next on port 2; restart); Off|Port 1|Port 2|Both" },
 		{ "armpsx_analog_combo", "DualShock Analog button: hold L3+R3; On|Off" },
+		{ "armpsx_deadzone", "Analog deadzone (DualShock sticks, NeGcon twist); 0%|5%|10%|15%|20%|25%|30%" },
+		{ "armpsx_sensitivity", "Analog sensitivity; 100%|105%|110%|115%|120%|125%|130%|140%|150%" },
 		{ "armpsx_analog_dpad", "Left stick as the d-pad (digital pad, or DualShock in digital mode); Off|On" },
 		{ "armpsx_card1", "Memory card 1 (restart); Libretro save|Shared|Off" },
 		{ "armpsx_card2", "Memory card 2 (restart); Off|Per game|Shared" },
@@ -737,10 +739,20 @@ static uint16_t readPad(unsigned port) {
 	return buttons;
 }
 
-// A stick's axis from the frontend (-32768 to 32767) as the DualShock gives it (0-255).
+// A stick's axis from the frontend (-32768 to 32767) as the DualShock gives it (0-255): within the
+// deadzone centred, beyond it scaled to the full travel and by the sensitivity.
 static uint8_t padAxis(unsigned port, unsigned stick, unsigned axis) {
-	int32_t v = input_state_cb(port, RETRO_DEVICE_ANALOG, stick, axis) + 32768;
-	return (uint8_t) ((v * 255 + 32767) / 65535);
+	int32_t v = input_state_cb(port, RETRO_DEVICE_ANALOG, stick, axis);
+	const char* dz = option("armpsx_deadzone");
+	const char* sens = option("armpsx_sensitivity");
+	int32_t dead = dz ? atoi(dz) * 32767 / 100 : 0, scale = sens ? atoi(sens) : 100;
+	if (dead || scale != 100) {
+		int32_t m = v < 0 ? -v : v;
+		m = m <= dead ? 0 : (int32_t) ((int64_t) (m - dead) * 32767 / (32767 - dead) * scale / 100);
+		if (m > 32767) m = 32767;
+		v = v < 0 ? -m : m;
+	}
+	return (uint8_t) (((v + 32768) * 255 + 32767) / 65535);
 }
 
 // A DualShock's sticks, and its Analog button: L3 and R3 held about a second (when that's on).
