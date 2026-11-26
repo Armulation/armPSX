@@ -30,6 +30,12 @@ add_library(armpsx STATIC
 	src/gpu.c
 	src/gte.c
 	src/mdec.c
+	src/pgxp/pgxp_cpu.c
+	src/pgxp/pgxp_gpu.c
+	src/pgxp/pgxp_gte.c
+	src/pgxp/pgxp_main.c
+	src/pgxp/pgxp_mem.c
+	src/pgxp/pgxp_value.c
 	${JIT_SOURCE}
 	src/psx.c
 	src/sio.c
@@ -37,6 +43,8 @@ add_library(armpsx STATIC
 	src/timers.c
 )
 target_include_directories(armpsx PUBLIC src)
+# PGXP (Beetle PSX's pgxp/) logs through libretro's log interface
+target_include_directories(armpsx PRIVATE libretro)
 find_package(Threads REQUIRED)
 target_link_libraries(armpsx PUBLIC chdr-static m Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(armpsx PRIVATE -O2)

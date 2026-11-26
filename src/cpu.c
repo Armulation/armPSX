@@ -5,6 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "psx.h"
+#include "pgxp/pgxp_main.h"
+#include "pgxp/pgxp_cpu.h"
+#include "pgxp/pgxp_gte.h"
 
 // The R3000A interpreter, with Mednafen's cycle model (cpu.cpp, Copyright (C) 2011-2016 Mednafen Team,
 // GPL-2.0-or-later): one cycle an instruction, the instruction cache's fills, the bus's waits, and a
@@ -314,7 +317,41 @@ static void tty(struct Psx* p, char ch) {
 #define EXCEPTION(code) do { commitLoad(c); c->pc = exception(p, code, pc, instr); c->next = c->pc + 4; } while (0)
 
 // Everything an instruction does after its fetch: pc moves on, then the instruction runs.
+static void executeInstr(struct Psx* p, uint32_t pc, uint32_t instr);
+
+// With PGXP, its tracking of the CPU's arithmetic (CPU mode: Beetle PSX's PGXP_CPU_Dispatch, given the
+// sources and results), or of register moves (addu rd, rs, $0) for memory mode.
+static void executePgxp(struct Psx* p, uint32_t pc, uint32_t instr) {
+	struct Cpu* c = &p->cpu;
+	uint32_t rs = instr >> 21 & 31, rt = instr >> 16 & 31, rd = instr >> 11 & 31;
+	uint32_t s = c->r[rs], t = c->r[rt], hi = c->r[32], lo = c->r[33];
+	executeInstr(p, pc, instr);
+	uint32_t dest = (instr >> 26) ? rt : rd;
+	if (!(PGXP_GetModes() & PGXP_MODE_CPU)) {
+		PGXP_CPU_ADDU_Identity(instr, c->r[rd], s);
+		return;
+	}
+	// HI and LO: the results for the moves to them and the multiplies, else the sources
+	int fn = instr & 63;
+	bool toHiLo = !(instr >> 26) && (fn == 0x11 || fn == 0x13 || (fn >= 0x18 && fn <= 0x1B));
+	PGXP_CPU_Dispatch(instr, c->r[dest], s, t, toHiLo ? c->r[32] : hi, toHiLo ? c->r[33] : lo, 0);
+}
+
+bool cpuPgxpTracked(uint32_t instr) {
+	uint32_t modes = PGXP_GetModes();
+	if ((modes & PGXP_MODE_CPU) && (instr >> 26) < 0x20 && PGXP_CPU_Tracks(instr)) return true;
+	return (modes & PGXP_MODE_MEMORY) && !(instr >> 26) && (instr & 63) == 0x21 && !(instr >> 16 & 31);
+}
+
 void cpuExecute(struct Psx* p, uint32_t pc, uint32_t instr) {
+	if (__builtin_expect(PGXP_GetModes() != 0, 0) && cpuPgxpTracked(instr)) {
+		executePgxp(p, pc, instr);
+		return;
+	}
+	executeInstr(p, pc, instr);
+}
+
+static void executeInstr(struct Psx* p, uint32_t pc, uint32_t instr) {
 	struct Cpu* c = &p->cpu;
 	uint32_t next = c->next;
 	c->pc = next;
@@ -555,10 +592,28 @@ void cpuExecute(struct Psx* p, uint32_t pc, uint32_t instr) {
 			} else {
 				c->ldAbsorb = 0;
 			}
-			load(c, rt, rs == 0 ? GTE_ReadDR(rd) : GTE_ReadCR(rd));
+			{
+				uint32_t v = rs == 0 ? GTE_ReadDR(rd) : GTE_ReadCR(rd);
+				// PGXP follows the precise values through the moves, loads and stores (Beetle PSX's)
+				if (PGXP_GetModes() & PGXP_MODE_GTE) {
+					if (rs == 0) PGXP_GTE_MFC2(instr, v, v);
+					else PGXP_GTE_CFC2(instr, v, v);
+				}
+				load(c, rt, v);
+			}
 			break;
-		case 0x04: commitLoad(c); waitGte(p); GTE_WriteDR(rd, t); break;
-		case 0x06: commitLoad(c); waitGte(p); GTE_WriteCR(rd, t); break;
+		case 0x04:
+			commitLoad(c);
+			waitGte(p);
+			if (PGXP_GetModes() & PGXP_MODE_GTE) PGXP_GTE_MTC2(instr, t, t);
+			GTE_WriteDR(rd, t);
+			break;
+		case 0x06:
+			commitLoad(c);
+			waitGte(p);
+			if (PGXP_GetModes() & PGXP_MODE_GTE) PGXP_GTE_CTC2(instr, t, t);
+			GTE_WriteCR(rd, t);
+			break;
 		default: commitLoad(c); break;
 		}
 		break;
@@ -590,6 +645,15 @@ void cpuExecute(struct Psx* p, uint32_t pc, uint32_t instr) {
 		case 0x24: v = read8(p, a); break;
 		default: v = read16(p, a); break;
 		}
+		if (PGXP_GetModes() & PGXP_MODE_MEMORY) {
+			switch (op) {
+			case 0x20: PGXP_CPU_LB(instr, (uint8_t) v, a); break;
+			case 0x21: PGXP_CPU_LH(instr, (uint16_t) v, a); break;
+			case 0x23: PGXP_CPU_LW(instr, v, a); break;
+			case 0x24: PGXP_CPU_LBU(instr, (uint8_t) v, a); break;
+			default: PGXP_CPU_LHU(instr, (uint16_t) v, a); break;
+			}
+		}
 		load(c, rt, v);
 		break;
 	}
@@ -610,10 +674,20 @@ void cpuExecute(struct Psx* p, uint32_t pc, uint32_t instr) {
 		} else {
 			v = (v & ~(0xFFFFFFFFu >> shift)) | (w >> shift);
 		}
+		if (PGXP_GetModes() & PGXP_MODE_MEMORY) {
+			if ((instr >> 26) == 0x22) PGXP_CPU_LWL(instr, v, a);
+			else PGXP_CPU_LWR(instr, v, a);
+		}
 		load(c, rt, v);
 		break;
 	}
-	case 0x28: uses(c, rs); uses(c, rt); commitLoad(c); write8(p, s + imm, t); break;
+	case 0x28:
+		uses(c, rs);
+		uses(c, rt);
+		commitLoad(c);
+		if (PGXP_GetModes() & PGXP_MODE_MEMORY) PGXP_CPU_SB(instr, (uint8_t) t, s + imm);
+		write8(p, s + imm, t);
+		break;
 	case 0x29: {
 		uses(c, rs); uses(c, rt);
 		uint32_t a = s + imm;
@@ -623,6 +697,7 @@ void cpuExecute(struct Psx* p, uint32_t pc, uint32_t instr) {
 			break;
 		}
 		commitLoad(c);
+		if (PGXP_GetModes() & PGXP_MODE_MEMORY) PGXP_CPU_SH(instr, (uint16_t) t, a);
 		write16(p, a, t);
 		break;
 	}
@@ -630,6 +705,10 @@ void cpuExecute(struct Psx* p, uint32_t pc, uint32_t instr) {
 		uses(c, rs); uses(c, rt);
 		uint32_t a = s + imm, base = a & ~3u, k = a & 3;
 		commitLoad(c);
+		if (PGXP_GetModes() & PGXP_MODE_MEMORY) {
+			if ((instr >> 26) == 0x2A) PGXP_CPU_SWL(instr, t, a);
+			else PGXP_CPU_SWR(instr, t, a);
+		}
 		if ((instr >> 26) == 0x2A) {
 			// SWL: the word's bytes 0..k take t's top k+1 bytes
 			for (uint32_t i = 0; i <= k; i++) write8(p, base + i, t >> (8 * (3 - k + i)));
@@ -648,6 +727,7 @@ void cpuExecute(struct Psx* p, uint32_t pc, uint32_t instr) {
 			break;
 		}
 		commitLoad(c);
+		if (PGXP_GetModes() & PGXP_MODE_MEMORY) PGXP_CPU_SW(instr, t, a);
 		write32(p, a, t);
 		break;
 	}
@@ -670,6 +750,7 @@ void cpuExecute(struct Psx* p, uint32_t pc, uint32_t instr) {
 			c->ldAbsorb--;
 		}
 		waitGte(p);
+		if (PGXP_GetModes() & PGXP_MODE_GTE) PGXP_GTE_LWC2(instr, v, a);
 		GTE_WriteDR(rt, v);
 		break;
 	}
@@ -687,6 +768,7 @@ void cpuExecute(struct Psx* p, uint32_t pc, uint32_t instr) {
 		}
 		commitLoad(c);
 		waitGte(p);
+		if (PGXP_GetModes() & PGXP_MODE_GTE) PGXP_GTE_SWC2(instr, GTE_ReadDR(rt), a);
 		write32(p, a, GTE_ReadDR(rt));
 		break;
 	}

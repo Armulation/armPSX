@@ -388,6 +388,10 @@ int main(int argc, char** argv) {
 	int rewind = getenv("PSXRUN_REWIND") ? atoi(getenv("PSXRUN_REWIND")) : 0;
 	// PSXRUN_FASTBOOT=1: no BIOS intro
 	p->fastBoot = p->disc && getenv("PSXRUN_FASTBOOT") && strcmp(getenv("PSXRUN_FASTBOOT"), "0");
+	// PSX_PGXP=memory|cpu[,cache][,perspective][,culling]: PGXP for the GL renderer; PSXRUN_WIDE=q16: the
+	// widescreen hack's X scale (49152 for 16:9)
+	psxPgxp(getenv("PSX_PGXP"));
+	if (getenv("PSXRUN_WIDE")) GTE_SetWidescreen(atoi(getenv("PSXRUN_WIDE")));
 	// PSXRUN_CLOCK=percent: the recompiled CPU's clock
 	if (getenv("PSXRUN_CLOCK")) p->cpuClock = atoi(getenv("PSXRUN_CLOCK"));
 	// PSXRUN_CDREAD=n, PSXRUN_CDSEEK=n: the CD-ROM's data reads and seeks n times faster

@@ -28,6 +28,8 @@
 #include <stdbool.h>
 #include <string.h>
 #include "psx.h"
+#include "pgxp/pgxp_main.h"
+#include "pgxp/pgxp_gte.h"
 
 #define MIN_U32(a, b) ((uint32_t) (a) < (uint32_t) (b) ? (uint32_t) (a) : (uint32_t) (b))
 static inline uint32_t lzcount32(uint32_t v) { return v ? __builtin_clz(v) : 32; }
@@ -877,7 +879,8 @@ static inline void MultiplyMatrixByVector(const gtematrix *matrix, const int16_t
 }
 
 
-static inline void MultiplyMatrixByVector_PT(const gtematrix *matrix, const int16_t *v, const int32_t *crv, uint32_t sf, int lm)
+// (precise_z_acc: the Z accumulator before >> 12 and saturation, for PGXP; Beetle PSX's gte.c)
+static inline void MultiplyMatrixByVector_PT(const gtematrix *matrix, const int16_t *v, const int32_t *crv, uint32_t sf, int lm, int64_t *precise_z_acc)
 {
  int64_t tmp[3];
  unsigned i;
@@ -908,6 +911,8 @@ static inline void MultiplyMatrixByVector_PT(const gtematrix *matrix, const int1
  Z_FIFO[1] = Z_FIFO[2];
  Z_FIFO[2] = Z_FIFO[3];
  Z_FIFO[3] = Lm_D(tmp[2] >> 12, true);
+
+ *precise_z_acc = tmp[2];
 }
 
 
@@ -986,9 +991,39 @@ static inline uint32_t Divide(uint32_t dividend, uint32_t divisor)
  }
 }
 
-static inline void TransformXY(int64_t h_div_sz)
+// armPSX's widescreen hack: screen X scaled by this (Q16), 0 for off (Beetle PSX's)
+static int32_t widescreenQ16;
+
+void GTE_SetWidescreen(int32_t aspect_q16)
 {
- MAC[0] = F((int64_t)OFX + IR1 * h_div_sz) >> 16;
+ widescreenQ16 = aspect_q16;
+}
+
+static inline float float_clamp(float v, float lo, float hi)
+{
+ return v < lo ? lo : v > hi ? hi : v;
+}
+
+static inline float pgxp_precise_z(int64_t acc)
+{
+ float z = (float)((double)acc * (1.0 / 4096.0));
+ return z > H / 2.f ? z : H / 2.f;
+}
+
+static inline float pgxp_precise_h_div_sz(float precise_z)
+{
+ if (precise_z > 0.0f)
+  return (float)H / precise_z;
+ return (float)0x1FFFF / 65536.0f;
+}
+
+// With PGXP, the precise (sub-pixel) position too (Beetle PSX's gte.c)
+static inline void TransformXY(int64_t h_div_sz, int64_t precise_z_acc)
+{
+ if (widescreenQ16)
+  MAC[0] = F((int64_t)OFX + ((IR1 * h_div_sz * widescreenQ16) >> 16)) >> 16;
+ else
+  MAC[0] = F((int64_t)OFX + IR1 * h_div_sz) >> 16;
  XY_FIFO[3].X = Lm_G(0, MAC[0]);
 
  MAC[0] = F((int64_t)OFY + IR2 * h_div_sz) >> 16;
@@ -997,6 +1032,22 @@ static inline void TransformXY(int64_t h_div_sz)
  XY_FIFO[0] = XY_FIFO[1];
  XY_FIFO[1] = XY_FIFO[2];
  XY_FIFO[2] = XY_FIFO[3];
+
+ if (PGXP_GetModes())
+ {
+  float precise_z = pgxp_precise_z(precise_z_acc);
+  float precise_h_div_sz = pgxp_precise_h_div_sz(precise_z);
+  float fofx = ((float)OFX / (float)(1 << 16));
+  float fofy = ((float)OFY / (float)(1 << 16));
+  float aspect = widescreenQ16 ? (float)widescreenQ16 / 65536.0f : 1.0f;
+  float precise_x = fofx + ((float)IR1 * precise_h_div_sz) * aspect;
+  float precise_y = fofy + ((float)IR2 * precise_h_div_sz);
+  uint32_t value;
+  memcpy(&value, &XY_FIFO[3], sizeof(value));
+  precise_x = float_clamp(precise_x, -0x400, 0x3ff);
+  precise_y = float_clamp(precise_y, -0x400, 0x3ff);
+  PGXP_pushSXYZ2f(precise_x, precise_y, precise_z, value);
+ }
 }
 
 static inline void TransformDQ(int64_t h_div_sz)
@@ -1009,11 +1060,12 @@ static inline int32_t RTPS(uint32_t instr)
 {
  DECODE_FIELDS;
  int64_t h_div_sz;
+ int64_t precise_z_acc;
 
- MultiplyMatrixByVector_PT(&Matrices.Rot, Vectors[0], CRVectors.T, sf, lm);
+ MultiplyMatrixByVector_PT(&Matrices.Rot, Vectors[0], CRVectors.T, sf, lm, &precise_z_acc);
  h_div_sz = Divide(H, Z_FIFO[3]);
 
- TransformXY(h_div_sz);
+ TransformXY(h_div_sz, precise_z_acc);
  TransformDQ(h_div_sz);
 
  return(15);
@@ -1027,11 +1079,12 @@ static inline int32_t RTPT(uint32_t instr)
  for(i = 0; i < 3; i++)
  {
   int64_t h_div_sz;
+  int64_t precise_z_acc;
 
-  MultiplyMatrixByVector_PT(&Matrices.Rot, Vectors[i], CRVectors.T, sf, lm);
+  MultiplyMatrixByVector_PT(&Matrices.Rot, Vectors[i], CRVectors.T, sf, lm, &precise_z_acc);
   h_div_sz = Divide(H, Z_FIFO[3]);
 
-  TransformXY(h_div_sz);
+  TransformXY(h_div_sz, precise_z_acc);
 
   if(i == 2)
    TransformDQ(h_div_sz);
@@ -1278,6 +1331,17 @@ static inline int32_t NCLIP(uint32_t instr)
 
  MAC[0] = F( (int64_t)(XY_FIFO[0].X * (XY_FIFO[1].Y - XY_FIFO[2].Y)) + (XY_FIFO[1].X * (XY_FIFO[2].Y - XY_FIFO[0].Y)) + (XY_FIFO[2].X * (XY_FIFO[0].Y - XY_FIFO[1].Y))
 	  );
+
+ // PGXP's culling: the precise vertices' winding when they're known (Beetle PSX's gte.c)
+ if (PGXP_GetModes() & PGXP_NCLIP_IMPL)
+ {
+  uint32_t v0, v1, v2;
+  memcpy(&v0, &XY_FIFO[0], sizeof(v0));
+  memcpy(&v1, &XY_FIFO[1], sizeof(v1));
+  memcpy(&v2, &XY_FIFO[2], sizeof(v2));
+  if (PGXP_NCLIP_valid(v0, v1, v2))
+   MAC[0] = PGXP_NCLIP_preserve_magnitude(MAC[0], PGXP_NCLIP_sign());
+ }
 
  return(8);
 }

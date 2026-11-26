@@ -6,10 +6,12 @@
 #include <string.h>
 #include <strings.h>
 #include "psx.h"
+#include "pgxp/pgxp_main.h"
 
 struct Psx* psxCreate(void) {
 	struct Psx* p = calloc(1, sizeof *p);
 	GTE_Init();
+	PGXP_Init();
 	p->logCd = getenv("PSX_CDLOG") != NULL;
 	p->logDma = getenv("PSX_DMALOG") != NULL;
 	p->logGpu = getenv("PSX_GPULOG") != NULL;
@@ -17,11 +19,25 @@ struct Psx* psxCreate(void) {
 	p->mode = psxMode(getenv("PSX_MODE"));
 	p->cdReadSpeed = p->cdSeekSpeed = 1;
 	p->cpuClock = 100;
+	p->gp0Address = ~0u;
 	const char* jit = getenv("PSX_JIT");
 	if (!jit || strcmp(jit, "0")) {
 		jitCreate(p);
 	}
 	return p;
+}
+
+// PGXP's modes from a list of words: memory (the GTE's values followed through moves, loads and stores),
+// cpu (and through the CPU's arithmetic), cache (a vertex cache by screen position), perspective
+// (perspective-correct textures), culling (the precise winding for NCLIP). Without memory or cpu, off.
+void psxPgxp(const char* modes) {
+	uint32_t m = 0;
+	if (modes && strstr(modes, "memory")) m |= PGXP_MODE_MEMORY | PGXP_MODE_GTE;
+	if (modes && strstr(modes, "cpu")) m |= PGXP_MODE_MEMORY | PGXP_MODE_GTE | PGXP_MODE_CPU;
+	if (m && strstr(modes, "cache")) m |= PGXP_VERTEX_CACHE;
+	if (m && strstr(modes, "perspective")) m |= PGXP_TEXTURE_CORRECTION;
+	if (m && strstr(modes, "culling")) m |= PGXP_NCLIP_IMPL;
+	PGXP_SetModes(m);
 }
 
 int psxMode(const char* name) {

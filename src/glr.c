@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "glr.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +21,7 @@ enum {
 	GL_TEXTURE_2D = 0x0DE1, GL_TEXTURE0 = 0x84C0, GL_TEXTURE_MIN_FILTER = 0x2801, GL_TEXTURE_MAG_FILTER = 0x2800,
 	GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_NEAREST = 0x2600, GL_CLAMP_TO_EDGE = 0x812F,
 	GL_RGBA = 0x1908, GL_RGBA8 = 0x8058, GL_UNSIGNED_BYTE = 0x1401,
-	GL_UNSIGNED_SHORT = 0x1403, GL_SHORT = 0x1402, GL_UNSIGNED_INT = 0x1405, GL_FRAMEBUFFER = 0x8D40, GL_READ_FRAMEBUFFER = 0x8CA8,
+	GL_UNSIGNED_SHORT = 0x1403, GL_SHORT = 0x1402, GL_UNSIGNED_INT = 0x1405, GL_FLOAT = 0x1406, GL_FALSE = 0, GL_FRAMEBUFFER = 0x8D40, GL_READ_FRAMEBUFFER = 0x8CA8,
 	GL_DRAW_FRAMEBUFFER = 0x8CA9, GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_FRAMEBUFFER_COMPLETE = 0x8CD5,
 	GL_COLOR_BUFFER_BIT = 0x4000, GL_SCISSOR_TEST = 0x0C11, GL_BLEND = 0x0BE2, GL_FUNC_ADD = 0x8006,
 	GL_FUNC_REVERSE_SUBTRACT = 0x800B, GL_ZERO = 0, GL_ONE = 1, GL_DST_ALPHA = 0x0304, GL_ONE_MINUS_DST_ALPHA = 0x0305,
@@ -77,6 +78,7 @@ struct Gl {
 	void (*BindBuffer)(GLenum, GLuint);
 	void (*BufferData)(GLenum, GLsizeiptr, const void*, GLenum);
 	void (*VertexAttribIPointer)(GLuint, GLint, GLenum, GLsizei, const void*);
+	void (*VertexAttribPointer)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void*);
 	void (*EnableVertexAttribArray)(GLuint);
 	void (*DrawArrays)(GLenum, GLint, GLsizei);
 	void (*PixelStorei)(GLenum, GLint);
@@ -94,9 +96,12 @@ struct Vertex {
 	int16_t x, y;
 	uint16_t page, clut, winU, winV, flags;
 	uint32_t plane[16];
+	// PGXP's: texture coordinates and w at the vertex, the triangle's coordinates' bounds, its color
+	float uvw[3], bounds[4], rgb[3];
 };
 
-enum { F_TEXTURED = 1, F_RAW = 2, F_DITHER = 4, F_MASK = 8, F_OPAQUE_TEXELS = 16, F_SEMI_TEXELS = 32, F_SCALED = 64, F_SKIP = 128, F_SKIP_ODD = 256, F_QUARTER = 512 };
+enum { F_TEXTURED = 1, F_RAW = 2, F_DITHER = 4, F_MASK = 8, F_OPAQUE_TEXELS = 16, F_SEMI_TEXELS = 32, F_SCALED = 64, F_SKIP = 128, F_SKIP_ODD = 256, F_QUARTER = 512,
+       F_PRECISE = 1024 };
 // Blending: none, the four semi-transparent modes, keeping masked pixels (the mask test without
 // semi-transparency), and the modes with the mask test (BLEND_MASKED + mode; not mode 0).
 enum { BLEND_NONE = -1, BLEND_KEEP_MASKED = 4, BLEND_MASKED = 5 };
@@ -139,6 +144,9 @@ static const char* drawVertex =
 	"layout(location = 4) in uvec4 aPlane1;\n"
 	"layout(location = 5) in uvec4 aPlane2;\n"
 	"layout(location = 6) in uvec4 aPlane3;\n"
+	"layout(location = 7) in vec3 aUVW;\n"
+	"layout(location = 8) in vec4 aBounds;\n"
+	"layout(location = 9) in vec3 aRGB;\n"
 	"uniform float uZoom;\n"
 	"flat out uvec4 vInfo;\n"
 	"flat out uvec4 vPlane0;\n"
@@ -146,10 +154,18 @@ static const char* drawVertex =
 	"flat out uvec4 vPlane2;\n"
 	"flat out uvec4 vPlane3;\n"
 	"flat out uint vFlags;\n"
+	"out vec2 vUV;\n"
+	"out vec3 vRGB;\n"
+	"flat out vec4 vBounds;\n"
 	"void main() {\n"
 	// Pixels are sampled at their top-left corners, as the GPU does
 	"	vec2 p = (vec2(aPos) / 16.0 * uZoom + 0.5) / (vec2(1024.0, 512.0) * uZoom) * 2.0 - 1.0;\n"
-	"	gl_Position = vec4(p, 0.0, 1.0);\n"
+	// PGXP's w gives perspective-correct texture coordinates
+	"	float w = (aFlags & 1024u) != 0u ? aUVW.z : 1.0;\n"
+	"	gl_Position = vec4(p * w, 0.0, w);\n"
+	"	vUV = aUVW.xy;\n"
+	"	vRGB = aRGB;\n"
+	"	vBounds = aBounds;\n"
 	"	vInfo = aInfo;\n"
 	"	vFlags = aFlags;\n"
 	"	vPlane0 = aPlane0;\n"
@@ -170,6 +186,9 @@ static const char* drawFragment =
 	"flat in uvec4 vPlane2;\n"
 	"flat in uvec4 vPlane3;\n"
 	"flat in uint vFlags;\n"
+	"in vec2 vUV;\n"
+	"in vec3 vRGB;\n"
+	"flat in vec4 vBounds;\n"
 	"out vec4 oColor;\n"
 	"const int dither[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2);\n"
 	"int word(int x, int y) {\n"
@@ -187,11 +206,13 @@ static const char* drawFragment =
 	"	int flags = int(vFlags);\n"
 	"	if ((flags & 128) != 0 && (p.y & 1) == ((flags >> 8) & 1)) discard;\n"
 	"	int d = (flags & 4) != 0 ? dither[(p.y & 3) * 4 + (p.x & 3)] : 0;\n"
-	"	ivec3 c = ivec3(at(vPlane0.z, vPlane1.w, vPlane3.x, p, sub), at(vPlane0.w, vPlane2.x, vPlane3.y, p, sub), at(vPlane1.x, vPlane2.y, vPlane3.z, p, sub));\n"
+	"	ivec3 c = (flags & 1024) != 0 ? ivec3(clamp(vRGB, 0.0, 255.0)) :\n"
+	"	          ivec3(at(vPlane0.z, vPlane1.w, vPlane3.x, p, sub), at(vPlane0.w, vPlane2.x, vPlane3.y, p, sub), at(vPlane1.x, vPlane2.y, vPlane3.z, p, sub));\n"
 	"	int mask = (flags >> 3) & 1;\n"
 	"	ivec3 o;\n"
 	"	if ((flags & 1) != 0) {\n"
-	"		ivec2 uv = ivec2(at(vPlane0.x, vPlane1.y, vPlane2.z, p, sub), at(vPlane0.y, vPlane1.z, vPlane2.w, p, sub));\n"
+	"		ivec2 uv = (flags & 1024) != 0 ? ivec2(floor(clamp(vUV, vBounds.xy, vBounds.zw))) :\n"
+	"		           ivec2(at(vPlane0.x, vPlane1.y, vPlane2.z, p, sub), at(vPlane0.y, vPlane1.z, vPlane2.w, p, sub));\n"
 	"		int wu = int(vInfo.z), wv = int(vInfo.w);\n"
 	"		uv.x = (uv.x & ~((wu & 31) << 3)) | (((wu >> 5) & wu & 31) << 3);\n"
 	"		uv.y = (uv.y & ~((wv & 31) << 3)) | (((wv >> 5) & wv & 31) << 3);\n"
@@ -318,7 +339,7 @@ static bool load(struct Glr* r) {
 	       LOAD(CreateProgram) && LOAD(AttachShader) && LOAD(LinkProgram) && LOAD(GetProgramiv) && LOAD(GetProgramInfoLog) &&
 	       LOAD(UseProgram) && LOAD(DeleteProgram) && LOAD(GetUniformLocation) && LOAD(Uniform1i) && LOAD(Uniform4iv) &&
 	       LOAD(Uniform1f) && LOAD(GenVertexArrays) && LOAD(DeleteVertexArrays) && LOAD(BindVertexArray) &&
-	       LOAD(GenBuffers) && LOAD(DeleteBuffers) && LOAD(BindBuffer) && LOAD(BufferData) && LOAD(VertexAttribIPointer) &&
+	       LOAD(GenBuffers) && LOAD(DeleteBuffers) && LOAD(BindBuffer) && LOAD(BufferData) && LOAD(VertexAttribIPointer) && LOAD(VertexAttribPointer) &&
 	       LOAD(EnableVertexAttribArray) && LOAD(DrawArrays) && LOAD(PixelStorei) && LOAD(ReadPixels);
 }
 
@@ -397,7 +418,10 @@ struct Glr* glrCreate(struct Gles* gles, int scale, char* error, size_t errorSiz
 	gl->VertexAttribIPointer(1, 4, GL_UNSIGNED_SHORT, stride, (void*) offsetof(struct Vertex, page));
 	gl->VertexAttribIPointer(2, 1, GL_UNSIGNED_SHORT, stride, (void*) offsetof(struct Vertex, flags));
 	for (int i = 0; i < 4; i++) gl->VertexAttribIPointer(3 + i, 4, GL_UNSIGNED_INT, stride, (void*) (offsetof(struct Vertex, plane) + i * 16));
-	for (int i = 0; i < 7; i++) gl->EnableVertexAttribArray(i);
+	gl->VertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, stride, (void*) offsetof(struct Vertex, uvw));
+	gl->VertexAttribPointer(8, 4, GL_FLOAT, GL_FALSE, stride, (void*) offsetof(struct Vertex, bounds));
+	gl->VertexAttribPointer(9, 3, GL_FLOAT, GL_FALSE, stride, (void*) offsetof(struct Vertex, rgb));
+	for (int i = 0; i < 10; i++) gl->EnableVertexAttribArray(i);
 	return r;
 }
 
@@ -646,23 +670,50 @@ static void setPlanes(struct Vertex* v, const struct GlrPlane planes[5]) {
 }
 
 void glrTriangle(struct Glr* r, const struct GlrState* s, const int32_t xy[3][2], const struct GlrPlane planes[5], bool textured, bool raw,
-                 bool dither) {
+                 bool dither, const struct GlrPrecise* precise) {
 	if (textured) needTexture(r, s);
 	struct Vertex v[3];
-	uint16_t flags = (uint16_t) ((textured ? F_TEXTURED : 0) | (raw ? F_RAW : 0) | (dither ? F_DITHER : 0) | (s->maskSet ? F_MASK : 0));
+	uint16_t flags = (uint16_t) ((textured ? F_TEXTURED : 0) | (raw ? F_RAW : 0) | (dither ? F_DITHER : 0) | (s->maskSet ? F_MASK : 0) |
+	                             (precise ? F_PRECISE : 0));
 	int32_t x0 = xy[0][0], x1 = xy[0][0], y0 = xy[0][1], y1 = xy[0][1];
+	float bounds[4] = { 0, 0, 0, 0 };
+	if (precise) {
+		bounds[0] = bounds[2] = precise->u[0];
+		bounds[1] = bounds[3] = precise->v[0];
+		for (int i = 1; i < 3; i++) {
+			bounds[0] = fminf(bounds[0], precise->u[i]);
+			bounds[1] = fminf(bounds[1], precise->v[i]);
+			bounds[2] = fmaxf(bounds[2], precise->u[i]);
+			bounds[3] = fmaxf(bounds[3], precise->v[i]);
+		}
+	}
 	for (int i = 0; i < 3; i++) {
-		v[i].x = (int16_t) (xy[i][0] * 16);
-		v[i].y = (int16_t) (xy[i][1] * 16);
+		int32_t px = xy[i][0], py = xy[i][1];
+		v[i].x = (int16_t) (px * 16);
+		v[i].y = (int16_t) (py * 16);
+		v[i].uvw[0] = v[i].uvw[1] = 0;
+		v[i].uvw[2] = 1;
+		v[i].rgb[0] = v[i].rgb[1] = v[i].rgb[2] = 0;
+		if (precise) {
+			v[i].x = (int16_t) lroundf(precise->x[i] * 16);
+			v[i].y = (int16_t) lroundf(precise->y[i] * 16);
+			v[i].uvw[0] = precise->u[i];
+			v[i].uvw[1] = precise->v[i];
+			v[i].uvw[2] = precise->w[i];
+			memcpy(v[i].rgb, precise->rgb[i], sizeof v[i].rgb);
+			px = (int32_t) floorf(precise->x[i]);
+			py = (int32_t) floorf(precise->y[i]);
+		}
+		memcpy(v[i].bounds, bounds, sizeof bounds);
 		v[i].flags = flags;
 		texInfo(s, &v[i]);
 		setPlanes(&v[i], planes);
-		if (xy[i][0] < x0) x0 = xy[i][0];
-		if (xy[i][0] > x1) x1 = xy[i][0];
-		if (xy[i][1] < y0) y0 = xy[i][1];
-		if (xy[i][1] > y1) y1 = xy[i][1];
+		if (px < x0) x0 = px;
+		if (px > x1) x1 = px;
+		if (py < y0) y0 = py;
+		if (py > y1) y1 = py;
 	}
-	emit(r, s, v, 3, textured, x0, y0, x1 + 1, y1 + 1);
+	emit(r, s, v, 3, textured, x0, y0, x1 + 2, y1 + 2);
 }
 
 // A constant's plane.

@@ -144,6 +144,11 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_cd_audio", "CD audio (the disc's music and voices); On|Off" },
 		{ "armpsx_renderer", "Renderer (restart); Software|OpenGL|Vulkan" },
 		{ "armpsx_resolution", "Internal resolution (OpenGL); 1x|2x|3x|4x|5x|6x|7x|8x" },
+		{ "armpsx_pgxp", "PGXP: precise 3D (OpenGL and Vulkan; Memory + CPU is slower, steadier); Off|Memory|Memory + CPU" },
+		{ "armpsx_pgxp_perspective", "PGXP perspective-correct textures; On|Off" },
+		{ "armpsx_pgxp_cache", "PGXP vertex cache (finds more vertices, may misplace some); Off|On" },
+		{ "armpsx_pgxp_culling", "PGXP culling (fewer missing small triangles); Off|On" },
+		{ "armpsx_widescreen", "Widescreen hack (3D only); Off|16:9|16:10|18:9|19:9|20:9|21:9|32:9" },
 		{ "armpsx_aspect", "Aspect ratio; 4:3|16:9|Native pixels" },
 		{ "armpsx_crop", "Crop the overscan (software renderer); Off|On" },
 		{ "armpsx_progressive", "Interlaced games drawn and shown whole, without combing (restart); Off|On" },
@@ -216,8 +221,24 @@ static bool isOn(const char* key) {
 	return value && !strcmp(value, "On");
 }
 
-// The picture's aspect ratio for a width by height picture.
+// The widescreen hack's ratios, and the GTE's X scale for each (Q16, Beetle PSX's)
+static const struct { const char* name; float ratio; int32_t q16; } widescreens[] = {
+	{ "16:9", 16.0f / 9.0f, 49152 }, { "16:10", 16.0f / 10.0f, 52429 }, { "18:9", 18.0f / 9.0f, 43254 }, { "19:9", 19.0f / 9.0f, 41288 },
+	{ "20:9", 20.0f / 9.0f, 39322 }, { "21:9", 21.0f / 9.0f, 36045 }, { "32:9", 32.0f / 9.0f, 24249 },
+};
+
+static int widescreen(void) {
+	const char* value = option("armpsx_widescreen");
+	for (int i = 0; value && i < (int) (sizeof widescreens / sizeof *widescreens); i++) {
+		if (!strcmp(value, widescreens[i].name)) return i;
+	}
+	return -1;
+}
+
+// The picture's aspect ratio for a width by height picture (the widescreen hack's, when it's on).
 static float aspect(int width, int height) {
+	int wide = widescreen();
+	if (wide >= 0) return widescreens[wide].ratio;
 	const char* value = option("armpsx_aspect");
 	if (value && !strcmp(value, "16:9")) return 16.0f / 9.0f;
 	if (value && !strcmp(value, "Native pixels")) return (float) width / (float) height;
@@ -230,6 +251,16 @@ static void liveOptions(void) {
 	psx->cdMute = audio && !strcmp(audio, "Off");
 	const char* clock = option("armpsx_clock");
 	psx->cpuClock = clock && atoi(clock) >= 50 ? atoi(clock) : 100;
+	int wide = widescreen();
+	GTE_SetWidescreen(wide >= 0 ? widescreens[wide].q16 : 0);
+	char modes[64] = "";
+	const char* pgxp = option("armpsx_pgxp");
+	if (pgxp && strcmp(pgxp, "Off")) {
+		snprintf(modes, sizeof modes, "%s%s%s%s", !strcmp(pgxp, "Memory") ? "memory" : "cpu",
+		         isOn("armpsx_pgxp_cache") ? ",cache" : "", option("armpsx_pgxp_perspective") && !strcmp(option("armpsx_pgxp_perspective"), "Off") ? "" : ",perspective",
+		         isOn("armpsx_pgxp_culling") ? ",culling" : "");
+	}
+	psxPgxp(modes);
 }
 
 // Card 2's file, in the save folder: the game's name.2.mcr, or armpsx-shared.2.mcr.

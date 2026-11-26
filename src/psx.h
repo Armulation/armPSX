@@ -56,6 +56,8 @@ struct Timer {
 struct GpuVertex {
 	int32_t x, y;
 	uint32_t u, v, r, g, b;
+	float px, py, pw;  // PGXP's precise position and w, when precise (and validW)
+	bool precise, validW;
 };
 
 struct Gpu {
@@ -102,6 +104,11 @@ struct Gpu {
 	// Options, not the GPU's state: 480i drawn and shown whole each frame (no interlacing), PAL games'
 	// display modes made NTSC ones
 	bool progressive, forceNtsc;
+	// PGXP: the RAM address each FIFO word came from (~0: none), and the precise vertices of the
+	// polygon command being run, for the GL renderer
+	uint32_t fifoAddr[32];
+	struct PgxpVertex { float x, y, w; bool precise, validW; } pgxp[3];
+	int pgxpCount;
 	// The picture, as Mednafen makes it: 768 wide, up to 576 lines, with the line widths
 	uint32_t frame[576 * 768];
 	uint32_t lineWidth[576];
@@ -215,6 +222,7 @@ struct Psx {
 	char tty[256];
 	int ttyLength;
 	bool ttyOut;  // PSX_TTY: the BIOS's console output goes to stderr
+	uint32_t gp0Address;  // the RAM address of the GP0 words a DMA transfer is writing (~0: none)
 };
 
 // A save state being written (load false) or read: the parts each copy their state through stateBytes,
@@ -237,6 +245,7 @@ static inline void stateBytes(struct SaveState* s, void* v, size_t n) {
 // psx.c
 struct Psx* psxCreate(void);
 int psxMode(const char* name);
+void psxPgxp(const char* modes);
 bool psxLoadBios(struct Psx* p, const char* path);
 void psxReset(struct Psx* p);
 void psxRunFrame(struct Psx* p);
@@ -260,6 +269,8 @@ void cpuStep(struct Psx* p);
 uint32_t cpuFetch(struct Psx* p, uint32_t address);
 bool cpuIrqPending(struct Psx* p);
 void cpuExecute(struct Psx* p, uint32_t pc, uint32_t instr);
+// Whether PGXP follows this instruction through the interpreter (its CPU mode, or a register move).
+bool cpuPgxpTracked(uint32_t instr);
 int cpuJitExecute(struct Psx* p, uint32_t pc, uint32_t instr, int delay);
 void cpuJitWaitMuldiv(struct Psx* p);
 void cpuJitDivide(struct Psx* p, uint32_t s, uint32_t t, int sign);
@@ -285,6 +296,8 @@ uint32_t GTE_ReadCR(unsigned int which);
 void GTE_WriteDR(unsigned int which, uint32_t value);
 uint32_t GTE_ReadDR(unsigned int which);
 void gteState(struct SaveState* s);
+// The widescreen hack: the GTE's screen X scaled by aspect_q16 / 65536 (0: off).
+void GTE_SetWidescreen(int32_t aspect_q16);
 
 // bus.c
 uint32_t busRead32(struct Psx* p, uint32_t address);

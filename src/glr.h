@@ -41,9 +41,16 @@ struct GlrVertex {
 	uint32_t r, g, b;
 };
 
-// planes: u, v, red, green, blue.
+// PGXP's vertices: sub-pixel positions, texture coordinates and colors (0-255), with w for perspective
+// (1: affine).
+struct GlrPrecise {
+	float x[3], y[3], w[3], u[3], v[3], rgb[3][3];
+};
+
+// planes: u, v, red, green, blue. With precise, the triangle is drawn at its vertices and its texture
+// coordinates and colors interpolated from them.
 void glrTriangle(struct Glr*, const struct GlrState*, const int32_t xy[3][2], const struct GlrPlane planes[5], bool textured, bool raw,
-                 bool dither);
+                 bool dither, const struct GlrPrecise* precise);
 void glrSprite(struct Glr*, const struct GlrState*, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t u, uint32_t v,
                uint32_t color, bool flipX, bool flipY, bool textured, bool raw);
 void glrLine(struct Glr*, const struct GlrState*, const struct GlrVertex v[2], bool dither);

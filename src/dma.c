@@ -105,7 +105,9 @@ static void gpuListPump(struct Psx* p) {
 		for (uint32_t i = 0; i < n; i++) {
 			words[i] = ramRead(p, address + i * 4);
 		}
+		p->gp0Address = address;
 		gpuGp0Words(p, words, n);
+		p->gp0Address = ~0u;
 		cost += (n ? 15 : 10) + n * wordCost(GPU, d->chcr[GPU]);
 	}
 	d->listAt = p->cycles + (cost > wait ? cost : wait);
@@ -158,7 +160,9 @@ static void run(struct Psx* p, int channel) {
 		}
 		for (uint32_t i = 0; i < count; i++) {
 			if (toDevice) {
+				if (channel == GPU) p->gp0Address = address;
 				deviceWrite(p, channel, ramRead(p, address));
+				p->gp0Address = ~0u;
 			} else if (channel == MDEC_OUT) {
 				uint32_t offset;
 				uint32_t v = mdecDmaRead(p, &offset);

@@ -7,10 +7,15 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "psx.h"
+#include "pgxp/pgxp_main.h"
+#include "pgxp/pgxp_gpu.h"
+#include "pgxp/pgxp_mem.h"
+#include "pgxp/pgxp_value.h"
 #include "gles.h"
 #include "glr.h"
 
@@ -567,7 +572,24 @@ static void glTriangle(struct Gpu* g, struct GpuVertex* v, bool gouraud, bool te
 	                              { ig.g, d.dgdx, d.dgdy }, { ig.b, d.dbdx, d.dbdy } };
 	int32_t xy[3][2] = { { v[0].x, v[0].y }, { v[1].x, v[1].y }, { v[2].x, v[2].y } };
 	struct GlrState s = glState(g, blend, texMode, clut);
-	glrTriangle(g->glr, &s, xy, planes, textured, textured && !texMult, g->dither && (textured ? texMult : gouraud));
+	// PGXP: drawn at its vertices' precise positions where they're known (each its own, so neighbours
+	// sharing it meet); with every w known and texture correction on, in perspective
+	struct GlrPrecise precise;
+	bool usePrecise = v[0].precise || v[1].precise || v[2].precise;
+	if (usePrecise) {
+		bool perspective = PGXP_texture_correction_enabled() && v[0].validW && v[1].validW && v[2].validW;
+		for (int i = 0; i < 3; i++) {
+			precise.x[i] = v[i].precise ? v[i].px : (float) v[i].x;
+			precise.y[i] = v[i].precise ? v[i].py : (float) v[i].y;
+			precise.w[i] = perspective ? v[i].pw : 1.0f;
+			precise.u[i] = (float) v[i].u;
+			precise.v[i] = (float) v[i].v;
+			precise.rgb[i][0] = (float) v[i].r + 0.5f;
+			precise.rgb[i][1] = (float) v[i].g + 0.5f;
+			precise.rgb[i][2] = (float) v[i].b + 0.5f;
+		}
+	}
+	glrTriangle(g->glr, &s, xy, planes, textured, textured && !texMult, g->dither && (textured ? texMult : gouraud), usePrecise ? &precise : NULL);
 }
 
 static void commandPolygon(struct Gpu* g, const uint32_t* cb, uint32_t cc) {
@@ -590,6 +612,14 @@ static void commandPolygon(struct Gpu* g, const uint32_t* cb, uint32_t cc) {
 		sv = 2;
 	}
 	for (unsigned i = sv; i < 3; i++) {
+		const struct PgxpVertex* pv = i - sv < (unsigned) g->pgxpCount ? &g->pgxp[i - sv] : NULL;
+		v[i].precise = pv && pv->precise;
+		v[i].validW = pv && pv->validW;
+		if (pv) {
+			v[i].px = pv->x;
+			v[i].py = pv->y;
+			v[i].pw = pv->w;
+		}
 		if (i == 0 || gouraud) {
 			v[i].r = *cb & 0xFF;
 			v[i].g = (*cb >> 8) & 0xFF;
@@ -1014,6 +1044,8 @@ struct GpuJob {
 	bool fieldReadout;
 	uint32_t cc, displayMode, displayY;  // and the display as it was then, for interlaced line skipping
 	uint32_t w[16];
+	uint8_t pgxpCount;  // the GL renderer's: the polygon's precise vertices
+	struct PgxpVertex pgxp[3];
 };
 
 // One writer (the emulation) and one reader (the drawing thread): the indexes are atomic, and the lock
@@ -1165,6 +1197,8 @@ static void glRunJob(struct GpuGl* gl, const struct GpuJob* j) {
 	g->displayMode = j->displayMode;
 	g->displayY = j->displayY;
 	g->fieldReadout = j->fieldReadout;
+	g->pgxpCount = j->pgxpCount;
+	memcpy(g->pgxp, j->pgxp, sizeof g->pgxp);
 	switch (j->type) {
 	case JOB_COMMAND:
 		glUploadDone(gl);
@@ -1296,6 +1330,11 @@ static void glJob(struct Psx* p, int type, const uint32_t* w, int len, uint32_t 
 	glFlushWrites(gl);
 	struct GpuJob j = { (uint8_t) type, (uint8_t) len, p->gpu.fieldReadout, cc, p->gpu.displayMode, p->gpu.displayY, { 0 } };
 	memcpy(j.w, w, (size_t) len * 4);
+	if (type == JOB_COMMAND || type == JOB_QUAD) {
+		j.pgxpCount = (uint8_t) p->gpu.pgxpCount;
+		memcpy(j.pgxp, p->gpu.pgxp, sizeof j.pgxp);
+		p->gpu.pgxpCount = 0;
+	}
 	glPublish(gl, &j);
 }
 
@@ -1447,7 +1486,34 @@ static void executeDraw(struct Gpu* g, const uint32_t* cb, uint32_t cc) {
 	}
 }
 
-static void execute(struct Psx* p, const uint32_t* cb, int len, uint32_t cc) {
+// PGXP: a polygon command's precise vertices (or a quad's last, rest), from the shadows of the RAM
+// words it came from (Beetle PSX's PGXP_GetVertex), for the GL renderer.
+static void pgxpVertices(struct Psx* p, const uint32_t* cb, const uint32_t* addr, int len, uint32_t cc, bool rest) {
+	struct Gpu* g = &p->gpu;
+	g->pgxpCount = 0;
+	if (!p->gpuGl || !PGXP_enabled()) return;
+	static PGXP_value none;
+	for (int k = 0; k < len && k < 16; k++) PGXP_WriteCB(addr[k] != ~0u ? ReadMem(addr[k]) : &none, (uint32_t) k);
+	bool gouraud = cc & 0x10, textured = cc & 4;
+	int at = 0;
+	for (int i = rest ? 2 : 0; i < 3; i++) {
+		if (i == 0 || gouraud) at++;
+		const PGXP_value* shadow = PGXP_ReadCB((uint32_t) at);
+		bool precise = (shadow->flags & VALID_01) == VALID_01 && shadow->value == cb[at];
+		OGLVertex o = { 0 };
+		PGXP_GetVertex((uint32_t) at, &cb[at], &o, g->offX, g->offY);
+		// (from the vertex cache, a position that isn't the integer one)
+		float ix = (float) (sx11((uint32_t) (int32_t) (int16_t) (cb[at] & 0xFFFF)) + g->offX);
+		float iy = (float) (sx11((uint32_t) (int32_t) (int16_t) (cb[at] >> 16)) + g->offY);
+		precise |= o.x != ix || o.y != iy;
+		// More than a pixel from the position the game sent, it belongs to something else
+		if (fabsf(o.x - ix) > 1.0f || fabsf(o.y - iy) > 1.0f) precise = false;
+		g->pgxp[g->pgxpCount++] = (struct PgxpVertex) { o.x, o.y, o.w, precise, o.valid_w != 0 };
+		at += textured ? 2 : 1;
+	}
+}
+
+static void execute(struct Psx* p, const uint32_t* cb, const uint32_t* addr, int len, uint32_t cc) {
 	struct Gpu* g = &p->gpu;
 	if (cc >= 0xA0 && cc < 0xC0 && p->logGpu) {
 		fprintf(stderr, "gpu vram write %08x %08x %08x frame %u at %lld\n", cb[0], cb[1], cb[2], p->frames, (long long) (p->cycles - p->frameStart));
@@ -1458,6 +1524,7 @@ static void execute(struct Psx* p, const uint32_t* cb, int len, uint32_t cc) {
 		return;
 	}
 	executeDraw(g, cb, cc);
+	if (cc >= 0x20 && cc < 0x40) pgxpVertices(p, cb, addr, len, cc, false);
 	queueJob(p, JOB_COMMAND, cb, len, cc);
 }
 
@@ -1496,9 +1563,13 @@ static void processFifo(struct Psx* p) {
 			uint32_t cc = g->inCommandCode;
 			int vl = 1 + ((cc & 4) ? 1 : 0) + ((cc & 0x10) ? 1 : 0);
 			if (g->fifoCount < vl) return;
-			uint32_t cb[3];
-			for (int i = 0; i < vl; i++) cb[i] = fifoPop(g);
+			uint32_t cb[3], addr[3];
+			for (int i = 0; i < vl; i++) {
+				addr[i] = g->fifoAddr[g->fifoRead];
+				cb[i] = fifoPop(g);
+			}
 			commandPolygon(g, cb, cc);
+			pgxpVertices(p, cb, addr, vl, cc, true);
 			queueJob(p, JOB_QUAD, cb, vl, cc);
 			continue;
 		}
@@ -1526,10 +1597,13 @@ static void processFifo(struct Psx* p) {
 		commandInfo(cc, &len, &fifoLen, &ss);
 		if (g->drawTime < 0 && !ss) return;
 		if (g->fifoCount < len) return;
-		uint32_t cb[16];
-		for (int i = 0; i < len; i++) cb[i] = fifoPop(g);
+		uint32_t cb[16], addr[16];
+		for (int i = 0; i < len; i++) {
+			addr[i] = g->fifoAddr[g->fifoRead];
+			cb[i] = fifoPop(g);
+		}
 		if (!ss) g->drawTime -= 2;
-		execute(p, cb, len, cc);
+		execute(p, cb, addr, len, cc);
 	}
 }
 
@@ -1545,6 +1619,7 @@ void gpuGp0(struct Psx* p, uint32_t word) {
 		}
 	}
 	g->fifo[(g->fifoRead + g->fifoCount) & 31] = word;
+	g->fifoAddr[(g->fifoRead + g->fifoCount) & 31] = p->gp0Address;
 	g->fifoCount++;
 	processFifo(p);
 }
@@ -1555,7 +1630,7 @@ void gpuGp0(struct Psx* p, uint32_t word) {
 void gpuGp0Words(struct Psx* p, const uint32_t* w, uint32_t n) {
 	struct Gpu* g = &p->gpu;
 	bool wait = p->mode != MODE_FAST;
-	uint32_t i = 0;
+	uint32_t i = 0, base = p->gp0Address, addr[16];
 	while (i < n && !g->fifoCount) {
 		if (g->inCommand == CMD_FBWRITE) {
 			vramWrite(g, w[i], true);
@@ -1568,6 +1643,8 @@ void gpuGp0Words(struct Psx* p, const uint32_t* w, uint32_t n) {
 			uint32_t vl = 1 + ((cc & 4) ? 1 : 0) + ((cc & 0x10) ? 1 : 0);
 			if ((wait && g->drawTime < 0) || vl > n - i) break;
 			commandPolygon(g, w + i, cc);
+			for (uint32_t k = 0; k < vl; k++) addr[k] = base == ~0u ? ~0u : base + (i + k) * 4;
+			pgxpVertices(p, w + i, addr, (int) vl, cc, true);
 			queueJob(p, JOB_QUAD, w + i, (int) vl, cc);
 			i += vl;
 			continue;
@@ -1579,10 +1656,15 @@ void gpuGp0Words(struct Psx* p, const uint32_t* w, uint32_t n) {
 		commandInfo(cc, &len, &fifoLen, &ss);
 		if ((wait && g->drawTime < 0 && !ss) || (uint32_t) len > n - i) break;
 		if (!ss) g->drawTime -= 2;
-		execute(p, w + i, len, cc);
+		for (int k = 0; k < len && k < 16; k++) addr[k] = base == ~0u ? ~0u : base + (i + (uint32_t) k) * 4;
+		execute(p, w + i, addr, len, cc);
 		i += (uint32_t) len;
 	}
-	for (; i < n; i++) gpuGp0(p, w[i]);
+	for (; i < n; i++) {
+		p->gp0Address = base == ~0u ? ~0u : base + i * 4;
+		gpuGp0(p, w[i]);
+	}
+	p->gp0Address = base;
 }
 
 static bool fifoReady(struct Gpu* g) {

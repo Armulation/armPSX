@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include "psx.h"
+#include "pgxp/pgxp_main.h"
 
 // Native code for blocks of instructions the instruction cache holds. A block is compiled from the
 // cache's words and runs only while its lines are unchanged, so every fetch in it is a hit and RAM
@@ -61,6 +62,7 @@ struct Jit {
 	uint64_t stats[6];  // entries, declined, compiled, stale, uncached, flushes
 	int8_t gteCost[64];  // each GTE command's cycles
 	int clock;  // the CPU clock (percent) the blocks were compiled for
+	uint32_t pgxp;  // the PGXP modes they were compiled for
 	// Where a block last left near the limit: it goes on from there in its careful version, so the
 	// places it stops at don't each get a block of their own
 	struct Block* resumeBlock;
@@ -178,6 +180,11 @@ static bool gteInlinable(uint32_t instr) {
 static bool inlinable(struct Block* b, int i) {
 	uint32_t instr = b->words[i];
 	int op = instr >> 26;
+	// With PGXP, loads, stores and the GTE's moves go through the interpreter, which follows them
+	if (PGXP_GetModes() && ((op >= 0x20 && op <= 0x2E) || op == 0x32 || op == 0x3A || (op == 0x12 && !(instr & 0x02000000)) ||
+	                        cpuPgxpTracked(instr))) {
+		return false;
+	}
 	if (op >= 0x20 && op <= 0x25 && op != 0x22) return true;
 	if (op == 0x28 || op == 0x29 || op == 0x2B) return true;
 	if (op == 0x12) return gteInlinable(instr);
@@ -786,9 +793,10 @@ void jitFlush(struct Psx* p) {
 bool jitRun(struct Psx* p, int64_t until) {
 	struct Jit* j = p->jit;
 	struct Cpu* c = &p->cpu;
-	if (j->clock != p->cpuClock) {
+	if (j->clock != p->cpuClock || j->pgxp != PGXP_GetModes()) {
 		jitFlush(p);
 		j->clock = p->cpuClock;
+		j->pgxp = PGXP_GetModes();
 	}
 	uint32_t pc = c->pc;
 	if (p->watch || p->pcRing || !(c->biu & 0x800) || !(fetchable(pc) || romUncached(pc)) || special(p, pc)) {
