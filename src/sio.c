@@ -129,6 +129,43 @@ static int gunByte(struct Pad* d, uint8_t in) {
 	return d->txCount ? 100 : 0;
 }
 
+static int justifierByte(struct Pad* d, uint8_t in) {
+	if (d->phase == 0) {
+		if (in != 0x01) {
+			d->phase = -1;
+		} else {
+			d->tx[0] = 0x31;
+			d->txPos = 0;
+			d->txCount = 1;
+			d->phase++;
+		}
+	} else if (d->phase == 1) {
+		d->command = in;
+		d->phase++;
+		d->tx[0] = 0x5A;
+		if (in == 0x42) {
+			d->tx[1] = (uint8_t) (0xFF ^ ((d->gunButtons & 2) << 2));
+			d->tx[2] = (uint8_t) (0xFF ^ (d->trigger << 7) ^ ((d->gunButtons & 1) << 6));
+			if (d->shotFrames) {
+				d->tx[2] |= 1 << 7;
+				if (d->shotFrames == 6 || d->shotFrames == 5) d->tx[2] &= ~(1 << 7);
+			}
+			d->trigger = d->triggerHeld;
+			d->txPos = 0;
+			d->txCount = 3;
+		} else {
+			d->phase = -1;
+			d->txPos = d->txCount = 0;
+		}
+	} else if (d->phase == 2) {
+		d->phase++;
+	} else if (d->phase == 3) {
+		d->hitDetect = in & 0x10;
+		d->phase++;
+	}
+	return d->txCount ? 200 : 0;
+}
+
 static int padByte(struct Pad* d, uint8_t in, uint8_t* out) {
 	if (!d->dtr) return 0;
 	if (d->txCount) {
@@ -139,6 +176,7 @@ static int padByte(struct Pad* d, uint8_t in, uint8_t* out) {
 	if (d->mouse) return mouseByte(d, in);
 	if (d->negcon) return negconByte(d, in);
 	if (d->gun) return gunByte(d, in);
+	if (d->justifier) return justifierByte(d, in);
 	if (d->dualShock) {
 		dualShockByte(d, in);
 		return d->txCount ? 0x40 : 0;
@@ -338,6 +376,31 @@ void sioGunInput(struct Psx* p, struct Pad* d, int x, int y, bool offscreen, uin
 	d->gunY = (uint16_t) (g->vStart + (int64_t) (y + 32767) * (g->vEnd - g->vStart) / 65535);
 }
 
+void sioJustifierInput(struct Psx* p, struct Pad* d, int x, int y, bool offscreen, uint8_t buttons) {
+	const struct Gpu* g = &p->gpu;
+	d->triggerHeld = buttons & 1;
+	d->trigger |= d->triggerHeld;
+	d->gunButtons = (buttons >> 1) & 3;
+	if (d->shotFrames) d->shotFrames--;
+	if ((buttons & 8) && !d->gunReload && !d->shotFrames) d->shotFrames = 10;
+	d->gunReload = buttons & 8;
+	// The line and the GPU clocks into it (from the end of horizontal retrace) where the display shows
+	// that point
+	d->aimed = !offscreen && g->hEnd > g->hStart && g->vEnd > g->vStart;
+	d->aimLine = (int16_t) (g->vStart + (int64_t) (y + 32767) * (g->vEnd - g->vStart) / 65535);
+	d->aimClocks = (int32_t) (g->hStart + (int64_t) (x + 32767) * (g->hEnd - g->hStart) / 65534) - 200;
+	// The first Justifier with its sensor on lights the light pen
+	p->lightpenLine = -1;
+	for (int i = 0; i < 8; i++) {
+		const struct Pad* j = sioPlayer(p, i);
+		if (j && j->justifier && j->hitDetect && j->aimed && !j->shotFrames) {
+			p->lightpenLine = j->aimLine;
+			p->lightpenClocks = j->aimClocks > 0 ? j->aimClocks : 0;
+			break;
+		}
+	}
+}
+
 void sioMouseInput(struct Pad* d, int dx, int dy, uint8_t buttons) {
 	d->mouseX += dx;
 	d->mouseY += dy;
@@ -391,6 +454,7 @@ void sioPowerPads(struct Psx* p) {
 		d->mouse = keep.mouse;
 		d->negcon = keep.negcon;
 		d->gun = keep.gun;
+		d->justifier = keep.justifier;
 		d->twist = keep.twist;
 		memcpy(d->analog, keep.analog, sizeof d->analog);
 		memcpy(d->axes, keep.axes, sizeof d->axes);

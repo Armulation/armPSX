@@ -38,6 +38,7 @@ static float lastAspect;
 #define PAD_MOUSE RETRO_DEVICE_MOUSE
 #define PAD_NEGCON RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0)
 #define PAD_GUNCON RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 0)
+#define PAD_JUSTIFIER RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 1)
 static unsigned padKind[8] = { PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL };
 static struct retro_rumble_interface rumble;
 // The memory cards kept in files of their own (an empty path: the frontend's save RAM, or none)
@@ -139,9 +140,10 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "PlayStation Mouse", PAD_MOUSE },
 		{ "NeGcon", PAD_NEGCON },
 		{ "GunCon", PAD_GUNCON },
+		{ "Justifier", PAD_JUSTIFIER },
 	};
 	static const struct retro_controller_info ports[] = {
-		{ pads, 5 }, { pads, 5 }, { pads, 5 }, { pads, 5 }, { pads, 5 }, { pads, 5 }, { pads, 5 }, { pads, 5 }, { NULL, 0 },
+		{ pads, 6 }, { pads, 6 }, { pads, 6 }, { pads, 6 }, { pads, 6 }, { pads, 6 }, { pads, 6 }, { pads, 6 }, { NULL, 0 },
 	};
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) ports);
 	static const struct retro_variable options[] = {
@@ -198,6 +200,7 @@ static void setKind(struct Pad* d, unsigned kind) {
 	d->mouse = kind == PAD_MOUSE;
 	d->negcon = kind == PAD_NEGCON;
 	d->gun = kind == PAD_GUNCON;
+	d->justifier = kind == PAD_JUSTIFIER;
 }
 
 // Each player's controller: the digital pad unless another is chosen.
@@ -838,6 +841,12 @@ static void readGun(unsigned port, struct Pad* d) {
 	                  (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_AUX_A) ? 2 : 0) |
 	                  (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_AUX_B) ? 4 : 0) |
 	                  (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD) ? 8 : 0);
+	if (d->justifier) {
+		// Its trigger, its other button (aux A), Start, and the reload's off-screen shot
+		uint8_t j = (buttons & 1) | (buttons & 2) | (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_START) ? 4 : 0) | (buttons & 8);
+		sioJustifierInput(psx, d, x, y, offscreen, j);
+		return;
+	}
 	sioGunInput(psx, d, x, y, offscreen, buttons);
 }
 
@@ -845,14 +854,14 @@ static void readGun(unsigned port, struct Pad* d) {
 static void glCrosshairs(struct Glr* glr, void* unused) {
 	for (int i = 0; i < 8; i++) {
 		const struct Pad* d = sioPlayer(psx, i);
-		if (d && d->gun && aimY[i] >= 0) glrCrosshair(glr, aimX[i], aimY[i], aimColors[i]);
+		if (d && (d->gun || d->justifier) && aimY[i] >= 0) glrCrosshair(glr, aimX[i], aimY[i], aimColors[i]);
 	}
 }
 
 static void softCrosshairs(uint8_t* frame, int w, int h, int pitch) {
 	for (int i = 0; i < 8; i++) {
 		const struct Pad* d = sioPlayer(psx, i);
-		if (!d || !d->gun || aimY[i] < 0) continue;
+		if (!d || !(d->gun || d->justifier) || aimY[i] < 0) continue;
 		int cx = (int) (aimX[i] * (float) w), cy = (int) (aimY[i] * (float) h), arm = h / 40 + 2;
 		uint32_t c = aimColors[i];
 		uint16_t c565 = (uint16_t) ((c >> 8 & 0xF800) | (c >> 5 & 0x07E0) | (c >> 3 & 0x1F));
@@ -893,7 +902,7 @@ void retro_run(void) {
 		if (d->dualShock) readDualShock(port, d);
 		if (d->mouse) readMouse(port, d);
 		if (d->negcon) readNegcon(port, d);
-		if (d->gun) readGun(port, d);
+		if (d->gun || d->justifier) readGun(port, d);
 	}
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) liveOptions();

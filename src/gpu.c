@@ -2153,6 +2153,13 @@ void gpuRun(struct Psx* p) {
 		timersHretrace(p, false);
 		g->lineCounter = g->displayMode & 8 ? 3405 - 200 : 3412 + g->phaseChange - 200;
 		g->scanline = (g->scanline + 1) % g->linesPerField;
+		// A Justifier aimed at this line: the light pen IRQ when the beam reaches its dot
+		if ((int) g->scanline == p->lightpenLine) {
+			int64_t start = p->cycles - ((((int64_t) clocks) << 16) + (int64_t) g->clockCounter) / g->clockRatio;
+			p->lightpenAt = start + (((int64_t) p->lightpenClocks) << 16) / g->clockRatio;
+			if (p->lightpenAt <= p->cycles) p->lightpenAt = p->cycles + 1;
+			psxSchedule(p, p->lightpenAt);
+		}
 		g->phaseChange = !g->phaseChange;
 		if (g->scanline == g->linesPerField - 1) {
 			g->field = g->displayMode & 0x20 ? !g->field : false;
@@ -2201,8 +2208,8 @@ void gpuRun(struct Psx* p) {
 		// The Fast and Balanced modes wake for the next line where something happens (vblank, the field); the lines
 		// before it are caught up then, or when the CPU looks
 		int32_t lines = (int32_t) g->linesPerField;
-		uint32_t targets[3] = { g->vEnd, g->vStart, 0 };
-		for (int i = 0; i < 3; i++) {
+		uint32_t targets[4] = { g->vEnd, g->vStart, 0, p->lightpenLine >= 0 ? (uint32_t) p->lightpenLine : g->vEnd };
+		for (int i = 0; i < 4; i++) {
 			int32_t d = (int32_t) targets[i] - (int32_t) g->scanline;
 			if (d <= 0) d += (int32_t) g->linesPerField;
 			if (d > 0 && d < lines) lines = d;

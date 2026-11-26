@@ -129,7 +129,7 @@ struct Pad {
 	bool dtr;
 	// Or a mouse (Mednafen's mouse.cpp): motion gathered since it was last read, buttons (bit 0 right,
 	// bit 1 left) held or pressed since; or a NeGcon (negcon.cpp): its twist and analog I, II and L
-	bool mouse, negcon, gun;
+	bool mouse, negcon, gun, justifier;
 	int32_t mouseX, mouseY;
 	uint8_t mouseButtons, mouseHeld, mouseIdle;
 	uint8_t twist, analog[3];
@@ -139,6 +139,11 @@ struct Pad {
 	uint16_t gunX, gunY;
 	bool trigger, triggerHeld, gunReload;
 	uint8_t gunButtons, shotFrames;
+	// A Justifier (Mednafen's justifier.cpp) shares those; the game turns its sensor on for each read,
+	// and the light pen IRQ comes when the beam passes the line and dot it's aimed at
+	bool hitDetect, aimed;
+	int16_t aimLine;
+	int32_t aimClocks;  // GPU clocks into the line
 };
 
 struct Memcard {
@@ -223,6 +228,11 @@ struct Psx {
 	int ttyLength;
 	bool ttyOut;  // PSX_TTY: the BIOS's console output goes to stderr
 	uint32_t gp0Address;  // the RAM address of the GP0 words a DMA transfer is writing (~0: none)
+	// A Justifier's light pen: the line (-1: none) and GPU clocks into it the beam lights its sensor,
+	// and the cycle that IRQ is due (0: none)
+	int lightpenLine;
+	int32_t lightpenClocks;
+	int64_t lightpenAt;
 };
 
 // A save state being written (load false) or read: the parts each copy their state through stateBytes,
@@ -367,6 +377,8 @@ void sioMouseInput(struct Pad* d, int dx, int dy, uint8_t buttons);
 // A GunCon aimed at x, y across the display (-32767 to 32767 edge to edge), or off it; buttons bit 0
 // trigger, 1 A, 2 B, 3 an off-screen shot.
 void sioGunInput(struct Psx* p, struct Pad* d, int x, int y, bool offscreen, uint8_t buttons);
+// The same for a Justifier: buttons bit 0 trigger, 1 its other button, 2 Start, 3 an off-screen shot.
+void sioJustifierInput(struct Psx* p, struct Pad* d, int x, int y, bool offscreen, uint8_t buttons);
 // A DualShock's motors as the game drives them (0-255): the large one and the small one.
 void sioPadRumble(const struct Pad* d, uint8_t* large, uint8_t* small);
 

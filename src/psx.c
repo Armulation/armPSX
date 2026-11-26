@@ -20,6 +20,7 @@ struct Psx* psxCreate(void) {
 	p->cdReadSpeed = p->cdSeekSpeed = 1;
 	p->cpuClock = 100;
 	p->gp0Address = ~0u;
+	p->lightpenLine = -1;
 	const char* jit = getenv("PSX_JIT");
 	if (!jit || strcmp(jit, "0")) {
 		jitCreate(p);
@@ -94,6 +95,14 @@ void psxIrq(struct Psx* p, int irq) {
 // Brings everything besides the CPU up to the CPU's cycle; each part schedules its next event.
 void psxEvents(struct Psx* p) {
 	p->nextEvent = p->cycles + 4096;
+	if (p->lightpenAt) {
+		if (p->cycles >= p->lightpenAt) {
+			p->lightpenAt = 0;
+			psxIrq(p, IRQ_LIGHTPEN);
+		} else {
+			psxSchedule(p, p->lightpenAt);
+		}
+	}
 	gpuRun(p);
 	dmaRun(p);
 	timersRun(p);
@@ -204,9 +213,10 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	STATE(s, p->hretrace);
 	STATE(s, p->frames);
 	STATE(s, p->frameStart);
+	STATE(s, p->lightpenAt);
 	// The pads' kinds, and which cards and multitaps are in, stay as they are plugged in
 	struct Pad* pads[8];
-	bool kinds[8][4], card[2], tap[2];
+	bool kinds[8][5], card[2], tap[2];
 	for (int i = 0; i < 2; i++) {
 		pads[i * 4] = &p->sio.pad[i];
 		for (int k = 0; k < 3; k++) pads[i * 4 + k + 1] = &p->sio.tap[i].pad[k];
@@ -218,6 +228,7 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 		kinds[i][1] = pads[i]->mouse;
 		kinds[i][2] = pads[i]->negcon;
 		kinds[i][3] = pads[i]->gun;
+		kinds[i][4] = pads[i]->justifier;
 	}
 	STATE(s, p->sio);
 	for (int i = 0; i < 8; i++) {
@@ -225,6 +236,7 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 		pads[i]->mouse = kinds[i][1];
 		pads[i]->negcon = kinds[i][2];
 		pads[i]->gun = kinds[i][3];
+		pads[i]->justifier = kinds[i][4];
 	}
 	for (int i = 0; i < 2; i++) {
 		p->sio.card[i].present = card[i];

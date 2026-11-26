@@ -311,12 +311,13 @@ int main(int argc, char** argv) {
 	int taps = getenv("PSXRUN_TAP") ? atoi(getenv("PSXRUN_TAP")) : 0;
 	p->sio.tap[0].on = taps & 1;
 	p->sio.tap[1].on = taps & 2;
-	// PSXRUN_PAD=negcon, mouse or gun: that in port 1 (a NeGcon's twist centred; a GunCon aimed at the
+	// PSXRUN_PAD=negcon, mouse, gun or justifier: that in port 1 (a NeGcon's twist centred; a gun aimed at the
 	// display's middle, PSXRUN_PRESS's Circle its trigger, Start A, Cross B)
 	if (getenv("PSXRUN_PAD")) {
 		p->sio.pad[0].negcon = !strcmp(getenv("PSXRUN_PAD"), "negcon");
 		p->sio.pad[0].mouse = !strcmp(getenv("PSXRUN_PAD"), "mouse");
 		p->sio.pad[0].gun = !strcmp(getenv("PSXRUN_PAD"), "gun");
+		p->sio.pad[0].justifier = !strcmp(getenv("PSXRUN_PAD"), "justifier");
 		p->sio.pad[0].twist = 128;
 	}
 	// PSXRUN_DUALSHOCK=1: a DualShock in port 1 (PSXRUN_ANALOG=1: in analog mode), sticks centred
@@ -412,6 +413,9 @@ int main(int argc, char** argv) {
 			if (!cheatSet(n, true, code)) fprintf(stderr, "can't read the cheat %s\n", code);
 		}
 	}
+	// PSXRUN_AIM=x,y: where a gun points (-32767 to 32767 across the display; default its middle)
+	int aimX = 0, aimY = 0;
+	if (getenv("PSXRUN_AIM")) sscanf(getenv("PSXRUN_AIM"), "%d,%d", &aimX, &aimY);
 	int first = 1;
 	if (getenv("PSXRUN_LOAD")) {
 		FILE* f = fopen(getenv("PSXRUN_LOAD"), "rb");
@@ -427,7 +431,11 @@ int main(int argc, char** argv) {
 		p->sio.pad[0].buttons = pressed(getenv("PSXRUN_PRESS"), i);
 		if (p->sio.pad[0].gun) {
 			uint16_t b = p->sio.pad[0].buttons;
-			sioGunInput(p, &p->sio.pad[0], 0, 0, false, (b & 0x2000 ? 1 : 0) | (b & 8 ? 2 : 0) | (b & 0x4000 ? 4 : 0));
+			sioGunInput(p, &p->sio.pad[0], aimX, aimY, false, (b & 0x2000 ? 1 : 0) | (b & 8 ? 2 : 0) | (b & 0x4000 ? 4 : 0));
+		}
+		if (p->sio.pad[0].justifier) {
+			uint16_t b = p->sio.pad[0].buttons;
+			sioJustifierInput(p, &p->sio.pad[0], aimX, aimY, false, (b & 0x2000 ? 1 : 0) | (b & 0x4000 ? 2 : 0) | (b & 8 ? 4 : 0));
 		}
 		if (i == profFrom) profStart();
 		if (i == traceAt) p->traceIo = getenv("PSXRUN_TRACE_N") ? atoi(getenv("PSXRUN_TRACE_N")) : 200;
