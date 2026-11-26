@@ -199,7 +199,7 @@ struct Psx {
 	bool softPicture;  // the software renderer's picture made too, with the GL renderer on
 	bool picture565;   // the picture's pixels are RGB565 (rows of FB_WIDTH of them), not XRGB8888
 	int mode;  // MODE_*, from PSX_MODE (fast, balanced or exact) or the frontend
-	int cpuClock;  // the Fast and Balanced modes' recompiled CPU's clock, percent of the hardware's
+	int cpuClock;  // the recompiled CPU's clock, percent of the hardware's
 	int cdReadSpeed, cdSeekSpeed;  // the CD-ROM's data reads and seeks this many times faster (1: as the hardware)
 	bool cdMute;  // the CD's own audio (CD-DA and XA) silent
 	uint8_t codePage[RAM_SIZE >> CODE_SHIFT];  // 64-byte pieces of RAM the Fast mode's recompiled code came from

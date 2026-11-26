@@ -382,8 +382,8 @@ static void stAfterWait(struct Compile* k) {
 static void stFlushCycles(struct Compile* k) {
 	if (k->st.cycles) {
 		int cycles = k->st.cycles;
-		// The Fast and Balanced modes' CPU clock option: the core's cycles at its clock, at least one
-		if (k->fast && k->j->clock != 100) {
+		// The CPU clock option: the core's cycles at its clock, at least one (the bus's waits as they are)
+		if (k->j->clock != 100) {
 			cycles = (cycles * 100 + k->j->clock / 2) / k->j->clock;
 			if (cycles < 1) cycles = 1;
 		}

@@ -147,7 +147,7 @@ void retro_set_environment(retro_environment_t cb) {
 	static const struct retro_variable options[] = {
 		{ "armpsx_mode", "Mode (restart); Fast|Balanced|Exact" },
 		{ "armpsx_cpu", "CPU (restart); Recompiler|Interpreter" },
-		{ "armpsx_clock", "CPU clock (Fast and Balanced modes, recompiler); 100%|50%|75%|125%|150%|175%|200%|250%|300%|350%|400%" },
+		{ "armpsx_clock", "CPU clock (recompiler); 100%|50%|75%|125%|150%|175%|200%|250%|300%|350%|400%" },
 		{ "armpsx_region", "Region (restart); Auto|NTSC-U|NTSC-J|PAL" },
 		{ "armpsx_fast_boot", "Fast boot (skip the BIOS intro); Off|On" },
 		{ "armpsx_cd_read", "CD-ROM data reads (faster loading; restart); 1x|2x|3x|4x|6x|8x|10x" },
