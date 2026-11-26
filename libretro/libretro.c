@@ -149,6 +149,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_cpu", "CPU (restart); Recompiler|Interpreter" },
 		{ "armpsx_clock", "CPU clock (recompiler); 100%|50%|75%|125%|150%|175%|200%|250%|300%|350%|400%" },
 		{ "armpsx_region", "Region (restart); Auto|NTSC-U|NTSC-J|PAL" },
+		{ "armpsx_bios", "BIOS (restart; Auto picks the region's); Auto|scph5501.bin|scph5502.bin|scph5500.bin|scph7001.bin|scph7002.bin|scph7000.bin|scph1001.bin|scph1002.bin|scph1000.bin|scph101.bin|scph102.bin|scph100.bin|psxonpsp660.bin" },
 		{ "armpsx_fast_boot", "Fast boot (skip the BIOS intro); Off|On" },
 		{ "armpsx_cd_read", "CD-ROM data reads (faster loading; restart); 1x|2x|3x|4x|6x|8x|10x" },
 		{ "armpsx_cd_seek", "CD-ROM seeks (restart); 1x|2x|4x|8x|16x" },
@@ -219,8 +220,10 @@ static bool loadBios(char region) {
 	static const char* const any[] = { "psxonpsp660.bin", "PSXONPSP660.BIN", "scph5501.bin", "scph5502.bin", "scph5500.bin", NULL };
 	const char* dir = NULL;
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir) return false;
-	const char* const* lists[2] = { region == 'E' ? europe : region == 'I' ? japan : america, any };
-	for (int l = 0; l < 2; l++) {
+	const char* chosen[2] = { option("armpsx_bios"), NULL };
+	if (chosen[0] && !strcmp(chosen[0], "Auto")) chosen[0] = NULL;
+	const char* const* lists[3] = { chosen, region == 'E' ? europe : region == 'I' ? japan : america, any };
+	for (int l = 0; l < 3; l++) {
 		for (int i = 0; lists[l][i]; i++) {
 			char path[4096];
 			snprintf(path, sizeof path, "%s/%s", dir, lists[l][i]);
