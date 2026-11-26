@@ -1049,6 +1049,139 @@ fail:
 	return NULL;
 }
 
+// .mds (Alcohol 120%, version 1) and its .mdf, after libmirage's MDS parser (GPL-2.0-or-later): a
+// header, session blocks of 24 bytes, track blocks of 80 (mode, subchannel, adr/ctl, tno, point,
+// MSF, 0, PMSF, extra block offset, sector size, ..., start sector, start offset, file count, footer
+// offset), extra blocks of pregap and length, and footers naming the .mdf ("*.mdf": the .mds's name).
+// A track's pregap is read from the .mdf when the file holds it before the track (as Aaru reads
+// them), and made up when it doesn't (as libmirage does).
+static uint16_t le16(const uint8_t* b) {
+	return (uint16_t) (b[0] | b[1] << 8);
+}
+
+static struct Disc* openMds(const char* path) {
+	size_t size;
+	uint8_t* mds = readAll(path, &size);
+	struct Disc* d = calloc(1, sizeof *d);
+	if (!mds || size < 0x58 || memcmp(mds, "MEDIA DESCRIPTOR\x01", 17) || le16(mds + 0x12) > 2 || le16(mds + 0x14) != 1) goto fail;
+	uint32_t session = le32(mds + 0x50);
+	if (session > size || size - session < 24) goto fail;
+	const uint8_t* sb = mds + session;
+	int blocks = sb[10];
+	uint32_t tracksAt = le32(sb + 20);
+	d->first = le16(sb + 12);
+	d->last = le16(sb + 14);
+	if (d->first < 1 || d->first > d->last || d->last > 99 || tracksAt > size || (size - tracksAt) / 80 < (size_t) blocks) goto fail;
+	int64_t offset[100], length[100];
+	uint32_t pregap[100];
+	bool have[100] = { false };
+	int discType = -1;
+	char name[1024] = "";
+	for (int i = 0; i < blocks; i++) {
+		const uint8_t* b = mds + tracksAt + i * 80;
+		int point = b[4];
+		if (point == 0xA0) discType = b[10];
+		if (point < d->first || point > d->last) continue;
+		uint32_t extra = le32(b + 12), footer = le32(b + 52);
+		int mode = b[0] & 7, sub = b[1], sectorSize = le16(b + 16);
+		if (have[point] || mode == 6 || !(sub == 0 ? sectorSize == 2352 : sub == 8 && sectorSize == 2448) || le32(b + 48) != 1 ||
+		    !extra || extra > size - 8 || !footer || footer > size - 16)
+			goto fail;
+		struct Track* t = &d->tracks[point];
+		t->format = mode == 1 ? FORMAT_AUDIO : mode == 2 ? FORMAT_MODE1_RAW : FORMAT_MODE2_RAW;
+		t->control = b[2] & 0x0F;
+		t->lba = (int32_t) le32(b + 36);
+		t->sectorSize = sectorSize;
+		t->subMode = sub ? SUB_RW_RAW : SUB_NONE;
+		for (int k = 0; k < 100; k++) t->index[k] = -1;
+		t->index[1] = 0;
+		offset[point] = (int64_t) (le32(b + 40) | (uint64_t) le32(b + 44) << 32);
+		pregap[point] = le32(mds + extra);
+		length[point] = le32(mds + extra + 4);
+		have[point] = true;
+		// The file's name, from the first track's footer (8-bit, or UTF-16 as UTF-8)
+		uint32_t at = le32(mds + footer);
+		if (name[0] || at >= size) continue;
+		size_t n = 0;
+		if (le32(mds + footer + 4)) {
+			for (; at + 1 < size && le16(mds + at) && n + 4 < sizeof name; at += 2) {
+				uint32_t c = le16(mds + at);
+				if (c >= 0xD800 && c < 0xDC00 && at + 3 < size && le16(mds + at + 2) >= 0xDC00 && le16(mds + at + 2) < 0xE000) {
+					c = 0x10000 + ((c - 0xD800) << 10) + (le16(mds + at + 2) - 0xDC00);
+					at += 2;
+				}
+				if (c < 0x80) {
+					name[n++] = (char) c;
+				} else if (c < 0x800) {
+					name[n++] = (char) (0xC0 | c >> 6);
+					name[n++] = (char) (0x80 | (c & 0x3F));
+				} else if (c < 0x10000) {
+					name[n++] = (char) (0xE0 | c >> 12);
+					name[n++] = (char) (0x80 | ((c >> 6) & 0x3F));
+					name[n++] = (char) (0x80 | (c & 0x3F));
+				} else {
+					name[n++] = (char) (0xF0 | c >> 18);
+					name[n++] = (char) (0x80 | ((c >> 12) & 0x3F));
+					name[n++] = (char) (0x80 | ((c >> 6) & 0x3F));
+					name[n++] = (char) (0x80 | (c & 0x3F));
+				}
+			}
+		} else {
+			for (; at < size && mds[at] && n + 1 < sizeof name; at++) name[n++] = (char) mds[at];
+		}
+		name[n] = 0;
+	}
+	for (int x = d->first; x <= d->last; x++) {
+		if (!have[x]) goto fail;
+	}
+	if (!name[0]) goto fail;
+	char full[1024];
+	int64_t fileSize;
+	FILE* f;
+	if (name[0] == '*' && name[1] == '.') {
+		sibling(path, name + 1, full, sizeof full);
+		f = openImage(d, full, &fileSize);
+		if (!f) {
+			for (char* c = name + 2; *c; c++) *c = (char) toupper((unsigned char) *c);
+			sibling(path, name + 1, full, sizeof full);
+			f = openImage(d, full, &fileSize);
+		}
+	} else {
+		pathNextTo(full, sizeof full, path, name);
+		f = openImage(d, full, &fileSize);
+	}
+	if (!f) goto fail;
+	for (int x = d->first; x <= d->last; x++) {
+		struct Track* t = &d->tracks[x];
+		t->file = f;
+		t->fileOffset = offset[x];
+		if (x == d->first) {
+			t->pregap = t->lba + 150;
+		} else {
+			struct Track* prev = &d->tracks[x - 1];
+			prev->sectors = t->lba - (int32_t) pregap[x] - prev->lba;
+			if (pregap[x] > 150 * 75 || prev->sectors < 1) goto fail;
+			if (offset[x] - (int64_t) pregap[x] * t->sectorSize == offset[x - 1] + (int64_t) prev->sectors * prev->sectorSize) {
+				t->pregapDv = (int32_t) pregap[x];
+			} else {
+				t->pregap = (int32_t) pregap[x];
+			}
+		}
+	}
+	d->tracks[d->last].sectors = (int32_t) length[d->last];
+	if (d->tracks[d->last].sectors < 1) goto fail;
+	d->total = d->tracks[d->last].lba + d->tracks[d->last].sectors;
+	free(mds);
+	finishIndexes(d);
+	makeToc(d);
+	if (discType >= 0) d->toc.disc_type = (uint8_t) discType;
+	return d;
+fail:
+	free(mds);
+	discClose(d);
+	return NULL;
+}
+
 // A .ecm by itself: one data track.
 static struct Disc* openEcm(const char* path) {
 	struct Disc* d = calloc(1, sizeof *d);
@@ -1084,7 +1217,8 @@ struct Disc* discOpenIndex(const char* path, int index) {
 		return discOpenIndex(entry, 0);
 	}
 	struct Disc* d = hasExtension(path, ".chd") ? openChd(path) : hasExtension(path, ".cue") ? openCue(path) :
-	                 hasExtension(path, ".ccd") ? openCcd(path) : hasExtension(path, ".pbp") ? openPbp(path, index) : hasExtension(path, ".ecm") ? openEcm(path) : NULL;
+	                 hasExtension(path, ".ccd") ? openCcd(path) : hasExtension(path, ".pbp") ? openPbp(path, index) : hasExtension(path, ".ecm") ? openEcm(path) :
+	                 hasExtension(path, ".mds") ? openMds(path) : NULL;
 	if (d) {
 		// (game.bin.ecm's are game.sbi and game.ppf)
 		char base[1024];
@@ -1333,7 +1467,8 @@ static void readData(struct Disc* d, const struct Track* t, int32_t lba, uint8_t
 		asForm1(buf);
 		return;
 	}
-	if (!readFile(d, t->file, t->fileOffset + sector * 2352, buf, 2352)) memset(buf, 0, 2352);
+	size_t bytes = t->subMode == SUB_RW_RAW ? 2448 : 2352;
+	if (!readFile(d, t->file, t->fileOffset + sector * (int64_t) bytes, buf, bytes)) memset(buf, 0, bytes);
 	if (d->sub && lba >= 0 && lba < d->subSectors) subpwInterleave(d->sub + (size_t) lba * 96, buf + 2352);
 	if (t->format != FORMAT_AUDIO) asForm1(buf);
 }
