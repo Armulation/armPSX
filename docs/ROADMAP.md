@@ -25,4 +25,4 @@ option list was read, never its code. armPSX's core has no options yet.
 | Audio | Per-frame audio batching | batched per frame already | nothing to expose |
 | MDEC | Old MDEC routines | Mednafen's MDEC | nothing to expose |
 
-Missing outside the option list: cheats. Save states and disc control are in.
+Outside the option list, save states, GameShark cheats and disc control are in.

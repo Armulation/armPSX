@@ -357,6 +357,15 @@ int main(int argc, char** argv) {
 	uint8_t* state = malloc(stateSize);
 	uint8_t* saved = malloc(stateSize);
 	int rewind = getenv("PSXRUN_REWIND") ? atoi(getenv("PSXRUN_REWIND")) : 0;
+	// PSXRUN_CHEAT=code;code...: GameShark codes on
+	if (getenv("PSXRUN_CHEAT")) {
+		char codes[4096];
+		snprintf(codes, sizeof codes, "%s", getenv("PSXRUN_CHEAT"));
+		unsigned n = 0;
+		for (char* code = strtok(codes, ";"); code; code = strtok(NULL, ";"), n++) {
+			if (!cheatSet(n, true, code)) fprintf(stderr, "can't read the cheat %s\n", code);
+		}
+	}
 	int first = 1;
 	if (getenv("PSXRUN_LOAD")) {
 		FILE* f = fopen(getenv("PSXRUN_LOAD"), "rb");

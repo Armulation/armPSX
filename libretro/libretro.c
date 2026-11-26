@@ -603,8 +603,13 @@ bool retro_serialize(void* data, size_t size) {
 bool retro_unserialize(const void* data, size_t size) {
 	return psx && psxLoadState(psx, data, size);
 }
-void retro_cheat_reset(void) {}
-void retro_cheat_set(unsigned index, bool enabled, const char* code) {}
+void retro_cheat_reset(void) {
+	cheatReset();
+}
+
+void retro_cheat_set(unsigned index, bool enabled, const char* code) {
+	if (!cheatSet(index, enabled, code)) log_cb(RETRO_LOG_WARN, "armPSX: cheat %u (%s) isn't a GameShark code it can read\n", index, code);
+}
 
 void* retro_get_memory_data(unsigned id) {
 	if (!psx) return NULL;

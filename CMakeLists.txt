@@ -21,6 +21,7 @@ add_subdirectory(deps/libchdr EXCLUDE_FROM_ALL)
 add_library(armpsx STATIC
 	src/bus.c
 	src/cdrom.c
+	src/cheat.c
 	src/cpu.c
 	src/disc.c
 	src/dma.c

@@ -219,6 +219,11 @@ size_t psxStateSize(struct Psx* p);
 bool psxSaveState(struct Psx* p, void* data, size_t size);
 bool psxLoadState(struct Psx* p, const void* data, size_t size);
 
+// cheat.c: GameShark codes, run at the start of each frame. cheatSet is false for a code it can't read.
+void cheatReset(void);
+bool cheatSet(unsigned index, bool enabled, const char* code);
+void cheatApply(struct Psx* p);
+
 // cpu.c
 void cpuReset(struct Psx* p);
 void cpuRun(struct Psx* p, int64_t until);

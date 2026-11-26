@@ -85,6 +85,7 @@ void psxEvents(struct Psx* p) {
 }
 
 void psxRunFrame(struct Psx* p) {
+	cheatApply(p);
 	p->gpu.frameDone = false;
 	p->frameStart = p->cycles;
 	int64_t limit = p->cycles + CPU_HZ / 10;
