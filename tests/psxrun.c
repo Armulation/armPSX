@@ -348,7 +348,27 @@ int main(int argc, char** argv) {
 		}
 	}
 	int traceAt = getenv("PSXRUN_TRACE_AT") ? atoi(getenv("PSXRUN_TRACE_AT")) : -1;
-	for (int i = 1; i <= frames; i++) {
+	// PSXRUN_SAVE=frame:file saves a state after that frame; PSXRUN_LOAD=file starts from one, at the
+	// frame after it; PSXRUN_RELOAD=1 saves and loads one after every frame; PSXRUN_REWIND=frame goes
+	// back to PSXRUN_SAVE's state after that frame, once
+	const char* saveAt = getenv("PSXRUN_SAVE");
+	const char* reload = getenv("PSXRUN_RELOAD");
+	size_t stateSize = psxStateSize(p);
+	uint8_t* state = malloc(stateSize);
+	uint8_t* saved = malloc(stateSize);
+	int rewind = getenv("PSXRUN_REWIND") ? atoi(getenv("PSXRUN_REWIND")) : 0;
+	int first = 1;
+	if (getenv("PSXRUN_LOAD")) {
+		FILE* f = fopen(getenv("PSXRUN_LOAD"), "rb");
+		if (!f || fread(state, 1, stateSize, f) != stateSize || !psxLoadState(p, state, stateSize)) {
+			fprintf(stderr, "can't load the state %s\n", getenv("PSXRUN_LOAD"));
+			return 1;
+		}
+		fclose(f);
+		p->exe = NULL;
+		first = (int) p->frames + 1;
+	}
+	for (int i = first; i <= frames; i++) {
 		p->sio.pad[0].buttons = pressed(getenv("PSXRUN_PRESS"), i);
 		if (i == profFrom) profStart();
 		if (i == traceAt) p->traceIo = getenv("PSXRUN_TRACE_N") ? atoi(getenv("PSXRUN_TRACE_N")) : 200;
@@ -395,6 +415,25 @@ int main(int argc, char** argv) {
 					gpuGlRun(p, saveGlPicture, path);
 				}
 			}
+		}
+		if (saveAt && atoi(saveAt) == i && strchr(saveAt, ':')) {
+			FILE* f = fopen(strchr(saveAt, ':') + 1, "wb");
+			if (!f || !psxSaveState(p, state, stateSize) || fwrite(state, 1, stateSize, f) != stateSize) {
+				fprintf(stderr, "can't save the state\n");
+				return 1;
+			}
+			fclose(f);
+			memcpy(saved, state, stateSize);
+		}
+		if (i == rewind) {
+			rewind = 0;
+			if (!psxLoadState(p, saved, stateSize)) return 1;
+			i = (int) p->frames;
+			continue;
+		}
+		if (reload && strcmp(reload, "0") && (!psxSaveState(p, state, stateSize) || !psxLoadState(p, state, stateSize))) {
+			fprintf(stderr, "frame %d: the state didn't load\n", i);
+			return 1;
 		}
 		const char* ram = getenv("PSXRUN_RAM");
 		int every = getenv("PSXRUN_RAM_EVERY") ? atoi(getenv("PSXRUN_RAM_EVERY")) : 0;

@@ -1633,3 +1633,29 @@ int32_t GTE_Instruction(uint32_t instr)
 }
 
 
+
+void gteState(struct SaveState* s)
+{
+ STATE(s, CR);
+ STATE(s, FLAGS);
+ STATE(s, Matrices);
+ STATE(s, CRVectors);
+ STATE(s, OFX);
+ STATE(s, OFY);
+ STATE(s, H);
+ STATE(s, DQA);
+ STATE(s, DQB);
+ STATE(s, ZSF3);
+ STATE(s, ZSF4);
+ STATE(s, Vectors);
+ STATE(s, RGB);
+ STATE(s, OTZ);
+ STATE(s, IR);
+ STATE(s, XY_FIFO);
+ STATE(s, Z_FIFO);
+ STATE(s, RGB_FIFO);
+ STATE(s, MAC);
+ STATE(s, LZCS);
+ STATE(s, LZCR);
+ STATE(s, Reg23);
+}

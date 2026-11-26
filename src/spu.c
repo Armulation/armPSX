@@ -1949,3 +1949,39 @@ void spuRun(struct Psx* p) {
 int spuSamples(int16_t* out) {
  return SPU_EndFrame(out);
 }
+
+void spuState(struct SaveState* s) {
+ STATE(s, Voices);
+ STATE(s, NoiseDivider);
+ STATE(s, NoiseCounter);
+ STATE(s, LFSR);
+ STATE(s, FM_Mode);
+ STATE(s, Noise_Mode);
+ STATE(s, Reverb_Mode);
+ STATE(s, ReverbWA);
+ STATE(s, GlobalSweep);
+ STATE(s, ReverbVol);
+ STATE(s, CDVol);
+ STATE(s, ExternVol);
+ STATE(s, IRQAddr);
+ STATE(s, RWAddr);
+ STATE(s, SPUControl);
+ STATE(s, VoiceOn);
+ STATE(s, QuietVoices);
+ STATE(s, QuietZeroed);
+ STATE(s, VoiceOff);
+ STATE(s, BlockEnd);
+ STATE(s, CWA);
+ STATE(s, AuxRegs);
+ STATE(s, RDSB);
+ STATE(s, RUSB);
+ STATE(s, RvbResPos);
+ STATE(s, ReverbCur);
+ STATE(s, IRQAsserted);
+ STATE(s, clock_divider);
+ STATE(s, IntermediateBufferPos);
+ STATE(s, IntermediateBuffer);
+ STATE(s, SPURAM);
+ STATE(s, SR);
+ STATE(s, irqLevel);
+}

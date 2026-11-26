@@ -592,9 +592,17 @@ void retro_reset(void) {
 	psxReset(psx);
 }
 
-size_t retro_serialize_size(void) { return 0; }
-bool retro_serialize(void* data, size_t size) { return false; }
-bool retro_unserialize(const void* data, size_t size) { return false; }
+size_t retro_serialize_size(void) {
+	return psx ? psxStateSize(psx) : 0;
+}
+
+bool retro_serialize(void* data, size_t size) {
+	return psx && psxSaveState(psx, data, size);
+}
+
+bool retro_unserialize(const void* data, size_t size) {
+	return psx && psxLoadState(psx, data, size);
+}
 void retro_cheat_reset(void) {}
 void retro_cheat_set(unsigned index, bool enabled, const char* code) {}
 

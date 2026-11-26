@@ -153,7 +153,7 @@ int main(int argc, char** argv) {
 #define F(name) __typeof__(&name) p_##name = dlsym(core, #name)
 	F(retro_set_environment); F(retro_set_video_refresh); F(retro_set_audio_sample); F(retro_set_audio_sample_batch);
 	F(retro_set_input_poll); F(retro_set_input_state); F(retro_init); F(retro_load_game); F(retro_run);
-	F(retro_get_memory_data); F(retro_get_memory_size);
+	F(retro_get_memory_data); F(retro_get_memory_size); F(retro_serialize_size); F(retro_serialize); F(retro_unserialize);
 	p_retro_set_environment(env);
 	p_retro_init();
 	p_retro_set_video_refresh(video);
@@ -173,11 +173,20 @@ int main(int argc, char** argv) {
 	snprintf(list, sizeof list, ",%s,", getenv("LR_AT") ? getenv("LR_AT") : "");
 	// LR_FROM=n: the speed counts from frame n on
 	int from = getenv("LR_FROM") ? atoi(getenv("LR_FROM")) : 1;
+	// LR_RUNAHEAD=1: each frame is run, taken back with a save state and run again, as run-ahead does
+	bool runAhead = getenv("LR_RUNAHEAD") && strcmp(getenv("LR_RUNAHEAD"), "0");
+	size_t stateSize = p_retro_serialize_size();
+	void* state = malloc(stateSize);
 	struct timespec start, end;
 	clock_gettime(CLOCK_MONOTONIC, &start);
 	for (frame = 1; frame <= (unsigned) frames; frame++) {
 		if ((int) frame == from) clock_gettime(CLOCK_MONOTONIC, &start);
 		held = pressed(getenv("LR_PRESS"), frame);
+		if (runAhead) {
+			if (!p_retro_serialize(state, stateSize)) return 1;
+			p_retro_run();
+			if (!p_retro_unserialize(state, stateSize)) return 1;
+		}
 		p_retro_run();
 		char key[16];
 		snprintf(key, sizeof key, ",%u,", frame);

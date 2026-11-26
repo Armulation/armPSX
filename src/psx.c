@@ -123,3 +123,99 @@ bool psxLoadExe(struct Psx* p, const uint8_t* data, size_t size) {
 	p->exe = NULL;
 	return true;
 }
+
+// A save state: "APSX", the version, then each part's state.
+enum { STATE_VERSION = 1 };
+
+// Loading keeps the recompiled code that still holds: the instruction cache's lines the state changes
+// count as changed, and code from RAM it changes goes.
+static void cpuState(struct Psx* p, struct SaveState* s) {
+	struct Cpu* c = &p->cpu;
+	if (!s->load || !s->data) {
+		STATE(s, *c);
+		return;
+	}
+	const uint8_t* icache = s->data + s->pos + offsetof(struct Cpu, icache);
+	uint32_t gen[256];
+	memcpy(gen, c->icacheGen, sizeof gen);
+	for (int line = 0; line < 256; line++) {
+		size_t at = (size_t) line * sizeof c->icache[0] * 4;
+		if (memcmp((const uint8_t*) c->icache + at, icache + at, sizeof c->icache[0] * 4)) gen[line]++;
+	}
+	uint32_t changes = c->icacheChanges + 1;
+	STATE(s, *c);
+	memcpy(c->icacheGen, gen, sizeof gen);
+	c->icacheChanges = changes;
+}
+
+static void ramState(struct Psx* p, struct SaveState* s) {
+	enum { PIECE = 1 << CODE_SHIFT };
+	if (s->load && s->data) {
+		const uint8_t* ram = s->data + s->pos;
+		for (uint32_t at = 0; at < RAM_SIZE; at += PIECE) {
+			if (!p->codePage[at / PIECE] || !memcmp(p->ram + at, ram + at, PIECE)) continue;
+			for (uint32_t w = at; w < at + PIECE; w += 4) {
+				if (memcmp(p->ram + w, ram + w, 4)) psxCodeWrite(p, w);
+			}
+		}
+	}
+	STATE(s, p->ram);
+}
+
+static void psxState(struct Psx* p, struct SaveState* s) {
+	char magic[4] = "APSX";
+	uint32_t version = STATE_VERSION;
+	STATE(s, magic);
+	STATE(s, version);
+	cpuState(p, s);
+	STATE(s, p->cycles);
+	STATE(s, p->dmaSteal);
+	STATE(s, p->nextEvent);
+	ramState(p, s);
+	STATE(s, p->scratch);
+	STATE(s, p->memControl);
+	STATE(s, p->ramSize);
+	STATE(s, p->cacheControl);
+	STATE(s, p->iStat);
+	STATE(s, p->iMask);
+	STATE(s, p->dma);
+	STATE(s, p->timer);
+	STATE(s, p->timersAt);
+	STATE(s, p->vblank);
+	STATE(s, p->hretrace);
+	STATE(s, p->frames);
+	STATE(s, p->frameStart);
+	// The pads' kinds stay as they are plugged in
+	bool dualShock[2] = { p->sio.pad[0].dualShock, p->sio.pad[1].dualShock };
+	STATE(s, p->sio);
+	p->sio.pad[0].dualShock = dualShock[0];
+	p->sio.pad[1].dualShock = dualShock[1];
+	gteState(s);
+	gpuState(p, s);
+	spuState(s);
+	cdromState(s);
+	mdecState(s);
+}
+
+size_t psxStateSize(struct Psx* p) {
+	struct SaveState s = { NULL, 0, false };
+	psxState(p, &s);
+	return s.pos;
+}
+
+bool psxSaveState(struct Psx* p, void* data, size_t size) {
+	if (size < psxStateSize(p)) return false;
+	struct SaveState s = { data, 0, false };
+	psxState(p, &s);
+	return true;
+}
+
+bool psxLoadState(struct Psx* p, const void* data, size_t size) {
+	uint32_t version;
+	if (size != psxStateSize(p) || memcmp(data, "APSX", 4)) return false;
+	memcpy(&version, (const uint8_t*) data + 4, 4);
+	if (version != STATE_VERSION) return false;
+	struct SaveState s = { (uint8_t*) data, 0, true };
+	psxState(p, &s);
+	return true;
+}

@@ -1126,6 +1126,7 @@ enum { JOB_FRAME = 16, JOB_CALL, GL_JOBS = 4096 };
 
 struct GpuGl {
 	struct Gpu g;
+	bool reload;  // a state was loaded: all of VRAM goes up again before the next job
 	bool uploading;
 	int32_t ux, uy, uw, uh;
 	uint32_t writes[16];  // VRAM write words not passed on yet
@@ -1250,7 +1251,16 @@ static void glWait(struct GpuGl* gl) {
 	pthread_mutex_unlock(&gl->lock);
 }
 
+static void glUploadAll(struct Glr* glr, void* arg);
+
 static void glPublish(struct GpuGl* gl, const struct GpuJob* j) {
+	if (gl->reload) {
+		gl->reload = false;
+		struct GpuJob c = { JOB_CALL, 0, false, 0, 0, 0, { 0 } };
+		struct GlCall call = { glUploadAll, gl->g.vram };
+		memcpy(c.w, &call, sizeof call);
+		glPublish(gl, &c);
+	}
 	if (!gl->threaded) {
 		glRunJob(gl, j);
 		return;
@@ -2161,5 +2171,56 @@ static void runJob(struct GpuThread* t, int id, const struct GpuJob* j) {
 		else if (j->cc == 0x01) g->inCommand = CMD_NONE;
 		else g->texDisableAllowChange = w[0] & 1;
 		break;
+	}
+}
+
+static void glUploadAll(struct Glr* glr, void* arg) {
+	glrUpload(glr, arg, 0, 0, 1024, 512);
+}
+
+#define GPU_STATE offsetof(struct Gpu, clut)
+#define GPU_STATE_SIZE (offsetof(struct Gpu, ditherLut) - GPU_STATE)
+
+// Another GPU drawing for this one (with its own VRAM, drawn lines and renderer) as this one is now.
+static void gpuPartner(struct Gpu* to, const struct Gpu* from) {
+	bool drawPixels = to->drawPixels;
+	int8_t drawParity = to->drawParity;
+	struct Glr* glr = to->glr;
+	memcpy((char*) to + GPU_STATE, (const char*) from + GPU_STATE, GPU_STATE_SIZE);
+	memcpy(to->vram, from->vram, sizeof to->vramStore);
+	to->drawPixels = drawPixels;
+	to->drawParity = drawParity;
+	to->glr = glr;
+}
+
+// The GPU and VRAM. Loaded, the drawing thread's and the GL renderer's GPUs start again from them.
+void gpuState(struct Psx* p, struct SaveState* s) {
+	struct Gpu* g = &p->gpu;
+	struct GpuThread* t = p->gpuThread;
+	struct GpuGl* gl = p->gpuGl;
+	if (gl) {
+		glFlushWrites(gl);
+		glWait(gl);
+	}
+	stateBytes(s, s->load ? g->vramStore : (uint16_t*) gpuVram(p), sizeof g->vramStore);
+	bool drawPixels = g->drawPixels, roughTime = g->roughTime;
+	int8_t drawParity = g->drawParity;
+	struct Glr* glr = g->glr;
+	stateBytes(s, (char*) g + GPU_STATE, GPU_STATE_SIZE);
+	if (!s->load || !s->data) return;
+	g->vram = g->vramStore;
+	g->drawPixels = drawPixels;
+	g->roughTime = roughTime;
+	g->drawParity = drawParity;
+	g->glr = glr;
+	if (t) {
+		gpuSync(p);
+		gpuPartner(&t->g, g);
+		if (t->two) gpuPartner(&t->g1, g);
+	}
+	if (gl) {
+		gpuPartner(&gl->g, g);
+		gl->uploading = false;
+		gl->reload = true;
 	}
 }

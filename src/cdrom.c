@@ -2668,3 +2668,75 @@ bool cdromDmaCanRead(struct Psx* p) {
 void cdromSetDisc(struct Psx* p, struct Disc* disc, bool trayOpen) {
  CDC_SetDisc(trayOpen, disc, p->region == 'E' ? "SCEE" : p->region == 'I' ? "SCEI" : "SCEA");
 }
+
+// The disc itself (its TOC, ID and whether it's a PlayStation one) stays the one in the drive.
+void cdromState(struct SaveState* s) {
+ STATE(s, DiscChanged);
+ STATE(s, DiscStartupDelay);
+ STATE(s, AudioBuffer);
+ STATE(s, Pending_DecodeVolume);
+ STATE(s, DecodeVolume);
+ STATE(s, ADPCM_ResampBuf);
+ STATE(s, ADPCM_ResampCurPos);
+ STATE(s, ADPCM_ResampCurPhase);
+ STATE(s, RegSelector);
+ STATE(s, ArgsBuf);
+ STATE(s, ArgsWP);
+ STATE(s, ArgsRP);
+ STATE(s, ArgsReceiveLatch);
+ STATE(s, ArgsReceiveBuf);
+ STATE(s, ArgsReceiveIn);
+ STATE(s, ResultsBuffer);
+ STATE(s, ResultsIn);
+ STATE(s, ResultsWP);
+ STATE(s, ResultsRP);
+ STATE(s, DMABuffer);
+ STATE(s, SB);
+ STATE(s, SB_In);
+ STATE(s, SectorPipe);
+ STATE(s, SectorPipe_Pos);
+ STATE(s, SectorPipe_In);
+ STATE(s, SubQBuf);
+ STATE(s, SubQBuf_Safe);
+ STATE(s, SubQChecksumOK);
+ STATE(s, HeaderBufValid);
+ STATE(s, HeaderBuf);
+ STATE(s, IRQBuffer);
+ STATE(s, IRQOutTestMask);
+ STATE(s, CDCReadyReceiveCounter);
+ STATE(s, FilterFile);
+ STATE(s, FilterChan);
+ STATE(s, PendingCommand);
+ STATE(s, PendingCommandPhase);
+ STATE(s, PendingCommandCounter);
+ STATE(s, SPUCounter);
+ STATE(s, Mode);
+ STATE(s, DriveStatus);
+ STATE(s, StatusAfterSeek);
+ STATE(s, Forward);
+ STATE(s, Backward);
+ STATE(s, Muted);
+ STATE(s, PlayTrackMatch);
+ STATE(s, PSRCounter);
+ STATE(s, HoldLogicalPos);
+ STATE(s, CurSector);
+ STATE(s, SectorsRead);
+ STATE(s, AsyncIRQPending);
+ STATE(s, AsyncResultsPending);
+ STATE(s, AsyncResultsPendingCount);
+ STATE(s, SeekTarget);
+ STATE(s, SeekRetryCounter);
+ STATE(s, SeekFinished);
+ STATE(s, lastts);
+ STATE(s, CommandLoc);
+ STATE(s, CommandLoc_Dirty);
+ STATE(s, xa_previous);
+ STATE(s, ReportLastF);
+ STATE(s, ReportStartupDelay);
+ STATE(s, irqLevel);
+ STATE(s, rx);
+ STATE(s, ry);
+ STATE(s, rz);
+ STATE(s, rc);
+ STATE(s, rlcgo);
+}

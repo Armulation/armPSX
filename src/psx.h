@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 // Clocks: the CPU runs at 33.8688 MHz (44100 * 768); everything is timed in CPU cycles.
 #define CPU_HZ 33868800
@@ -187,6 +188,23 @@ struct Psx {
 	bool ttyOut;  // PSX_TTY: the BIOS's console output goes to stderr
 };
 
+// A save state being written (load false) or read: the parts each copy their state through stateBytes,
+// in the same order both ways. With data NULL only pos counts, for the size.
+struct SaveState {
+	uint8_t* data;
+	size_t pos;
+	bool load;
+};
+
+static inline void stateBytes(struct SaveState* s, void* v, size_t n) {
+	if (s->data) {
+		if (s->load) memcpy(v, s->data + s->pos, n);
+		else memcpy(s->data + s->pos, v, n);
+	}
+	s->pos += n;
+}
+#define STATE(s, v) stateBytes(s, &(v), sizeof(v))
+
 // psx.c
 struct Psx* psxCreate(void);
 int psxMode(const char* name);
@@ -197,6 +215,9 @@ void psxEvents(struct Psx* p);
 void psxSchedule(struct Psx* p, int64_t at);
 void psxIrq(struct Psx* p, int irq);
 bool psxLoadExe(struct Psx* p, const uint8_t* data, size_t size);
+size_t psxStateSize(struct Psx* p);
+bool psxSaveState(struct Psx* p, void* data, size_t size);
+bool psxLoadState(struct Psx* p, const void* data, size_t size);
 
 // cpu.c
 void cpuReset(struct Psx* p);
@@ -229,6 +250,7 @@ void GTE_WriteCR(unsigned int which, uint32_t value);
 uint32_t GTE_ReadCR(unsigned int which);
 void GTE_WriteDR(unsigned int which, uint32_t value);
 uint32_t GTE_ReadDR(unsigned int which);
+void gteState(struct SaveState* s);
 
 // bus.c
 uint32_t busRead32(struct Psx* p, uint32_t address);
@@ -276,6 +298,7 @@ int gpuDisplay(struct Psx* p, uint32_t* out, int* width, int* height);
 // The picture in place, until the next frame runs: pitch bytes a row, its pixels as picture565 says.
 const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch);
 int64_t gpuNextEvent(struct Psx* p);
+void gpuState(struct Psx* p, struct SaveState* s);
 uint32_t gpuDotClock(struct Psx* p);
 
 // sio.c
@@ -301,6 +324,7 @@ void SPU_Power(void);
 int32_t SPU_UpdateFromCDC(int32_t clocks);
 bool spuIrqArmed(void);
 int spuSamples(int16_t* out);
+void spuState(struct SaveState* s);
 
 // cdrom.c
 void cdromReset(struct Psx* p);
@@ -311,6 +335,7 @@ bool cdromDmaCanRead(struct Psx* p);
 void CDC_GetCDAudio(int32_t samples[2]);
 void cdromRun(struct Psx* p);
 void cdromSetDisc(struct Psx* p, struct Disc* disc, bool trayOpen);
+void cdromState(struct SaveState* s);
 
 // mdec.c
 uint32_t mdecRead(struct Psx* p, uint32_t address);
@@ -323,6 +348,7 @@ bool mdecCanRead(struct Psx* p);
 void mdecClock(struct Psx* p, void (*step)(struct Psx*));
 bool mdecBusy(struct Psx* p);
 void mdecDmaWrite(struct Psx* p, uint32_t value);
+void mdecState(struct SaveState* s);
 
 #endif
 

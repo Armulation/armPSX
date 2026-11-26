@@ -805,3 +805,32 @@ bool mdecCanWrite(struct Psx* p) {
 bool mdecCanRead(struct Psx* p) {
  return (Control & (1U << 29)) && OutFIFO.count > 0;
 }
+
+void mdecState(struct SaveState* s) {
+ STATE(s, ClockCounter);
+ STATE(s, MDRPhase);
+ STATE(s, InFIFO);
+ STATE(s, OutFIFO);
+ STATE(s, block_y);
+ STATE(s, block_cb);
+ STATE(s, block_cr);
+ STATE(s, Control);
+ STATE(s, Command);
+ STATE(s, InCommand);
+ STATE(s, QMatrix);
+ STATE(s, QMIndex);
+ STATE(s, IDCTMatrix);
+ STATE(s, IDCTMIndex);
+ STATE(s, QScale);
+ STATE(s, Coeff);
+ STATE(s, CoeffIndex);
+ STATE(s, DecodeWB);
+ STATE(s, PixelBuffer);
+ STATE(s, PixelBufferReadOffset);
+ STATE(s, PixelBufferCount32);
+ STATE(s, InCounter);
+ STATE(s, RAMOffsetY);
+ STATE(s, RAMOffsetCounter);
+ STATE(s, RAMOffsetWWS);
+ STATE(s, mdecLast);
+}
