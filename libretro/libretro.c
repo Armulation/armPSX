@@ -169,6 +169,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_filter", "Texture filtering (OpenGL and Vulkan); Nearest|Bilinear" },
 		{ "armpsx_dither", "Dithering (OpenGL and Vulkan; Scaled is finer at high resolutions); Native|Scaled|Off" },
 		{ "armpsx_true_color", "True color (OpenGL and Vulkan; smooth shading, no dithering); Off|On" },
+		{ "armpsx_downsample", "Downsample to native resolution (supersampling anti-aliasing; OpenGL and Vulkan); Off|On" },
 		{ "armpsx_chroma", "Chroma smoothing for 24-bit movies; Off|On" },
 		{ "armpsx_colors", "Picture colours (restart; 24-bit for movies' full colour); 16-bit|24-bit" },
 		{ "armpsx_analog_start", "DualShock starts in analog mode (restart); Off|On" },
@@ -280,7 +281,7 @@ static void glOptions(void) {
 	const char* dither = option("armpsx_dither");
 	int options = (filter && !strcmp(filter, "Bilinear") ? GLR_BILINEAR : 0) | (dither && !strcmp(dither, "Scaled") ? GLR_SCALED_DITHER : 0) |
 	              (dither && !strcmp(dither, "Off") ? GLR_NO_DITHER : 0) | (isOn("armpsx_true_color") ? GLR_TRUE_COLOR | GLR_NO_DITHER : 0) |
-	              (isOn("armpsx_chroma") ? GLR_CHROMA : 0);
+	              (isOn("armpsx_chroma") ? GLR_CHROMA : 0) | (isOn("armpsx_downsample") ? GLR_DOWNSAMPLE : 0);
 	gpuGlPost(psx, glOptionsAt, (void*) (intptr_t) options);
 }
 

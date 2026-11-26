@@ -123,6 +123,8 @@ struct Glr {
 	int scale;
 	GLuint target, targetFb, sample, sampleFb, words, picture, pictureFb;
 	int pictureW, pictureH;
+	GLuint full, fullFb;  // downsampling: the picture at scale, before it's averaged down
+	int fullW, fullH;
 	GLuint draw, blit, vao, buffer;
 	GLint drawScale, drawZoom, drawVram, drawOptions, blitWords, blitVram, blitScale, blitKind, blitMask, blitRect;
 	int options;  // GLR_* for the drawing
@@ -313,6 +315,12 @@ static const char* blitFragment =
 	"		oColor = vec4(c.rgb, max(c.a, float(uMask)));\n"
 	"	} else if (uKind == 2) {\n"
 	"		oColor = vec4(texelFetch(uVram, (uSrc * uScale + d - uOrigin) % size, 0).rgb, 1.0);\n"
+	"	} else if (uKind == 5) {\n"
+	// Downsampling: the average of the scale-by-scale pixels the picture at scale has for this one
+	"		vec4 sum = vec4(0.0);\n"
+	"		for (int j = 0; j < uScale; j++)\n"
+	"			for (int i = 0; i < uScale; i++) sum += texelFetch(uVram, d * uScale + ivec2(i, j), 0);\n"
+	"		oColor = vec4(sum.rgb / float(uScale * uScale), 1.0);\n"
 	"	} else if (uKind == 3) {\n"
 	"		oColor = vec4(rgb24((d - uOrigin) / uScale), 1.0);\n"
 	"	} else {\n"
@@ -472,10 +480,10 @@ void glrDestroy(struct Glr* r) {
 	if (!r) return;
 	struct Gl* gl = &r->gl;
 	if (gl->DeleteProgram) {
-		GLuint textures[] = { r->target, r->sample, r->words, r->picture };
-		GLuint framebuffers[] = { r->targetFb, r->sampleFb, r->pictureFb };
-		gl->DeleteTextures(4, textures);
-		gl->DeleteFramebuffers(3, framebuffers);
+		GLuint textures[] = { r->target, r->sample, r->words, r->picture, r->full };
+		GLuint framebuffers[] = { r->targetFb, r->sampleFb, r->pictureFb, r->fullFb };
+		gl->DeleteTextures(5, textures);
+		gl->DeleteFramebuffers(4, framebuffers);
 		if (r->buffer) gl->DeleteBuffers(1, &r->buffer);
 		if (r->vao) gl->DeleteVertexArrays(1, &r->vao);
 		if (r->draw) gl->DeleteProgram(r->draw);
@@ -964,15 +972,28 @@ void glrPicture(struct Glr* r, int32_t x, int32_t y, int32_t width, int32_t heig
 	int s = r->scale;
 	if (width < 1) width = 1;
 	if (height < 1) height = 1;
-	if (width * s != r->pictureW || height * s != r->pictureH) {
+	// Downsampled, the picture is made at scale and averaged down to the GPU's own size
+	bool down = (r->options & GLR_DOWNSAMPLE) && s > 1;
+	int ps = down ? 1 : s;
+	if (width * ps != r->pictureW || height * ps != r->pictureH) {
 		if (r->picture) {
 			gl->DeleteTextures(1, &r->picture);
 			gl->DeleteFramebuffers(1, &r->pictureFb);
 		}
-		r->pictureW = width * s;
-		r->pictureH = height * s;
+		r->pictureW = width * ps;
+		r->pictureH = height * ps;
 		r->picture = texture(gl, GL_RGBA8, r->pictureW, r->pictureH, GL_RGBA, GL_UNSIGNED_BYTE);
 		r->pictureFb = framebuffer(gl, r->picture);
+	}
+	if (down && (width * s != r->fullW || height * s != r->fullH)) {
+		if (r->full) {
+			gl->DeleteTextures(1, &r->full);
+			gl->DeleteFramebuffers(1, &r->fullFb);
+		}
+		r->fullW = width * s;
+		r->fullH = height * s;
+		r->full = texture(gl, GL_RGBA8, r->fullW, r->fullH, GL_RGBA, GL_UNSIGNED_BYTE);
+		r->fullFb = framebuffer(gl, r->full);
 	}
 	if (off) {
 		gl->BindFramebuffer(GL_FRAMEBUFFER, r->pictureFb);
@@ -981,13 +1002,20 @@ void glrPicture(struct Glr* r, int32_t x, int32_t y, int32_t width, int32_t heig
 		return;
 	}
 	// The picture reads VRAM's image itself
-	useBlit(r, r->pictureFb);
+	useBlit(r, down ? r->fullFb : r->pictureFb);
 	gl->BindTexture(GL_TEXTURE_2D, r->target);
-	gl->Viewport(0, 0, r->pictureW, r->pictureH);
+	gl->Viewport(0, 0, width * s, height * s);
 	gl->Uniform1i(r->blitKind, mode24 ? (r->options & GLR_CHROMA ? 4 : 3) : 2);
 	gl->Uniform1i(r->blitMask, 0);
 	gl->Uniform4iv(r->blitRect, 1, (const GLint[4]) { 0, 0, x & 1023, y & 511 });
 	gl->DrawArrays(GL_TRIANGLES, 0, 3);
+	if (down) {
+		gl->BindFramebuffer(GL_FRAMEBUFFER, r->pictureFb);
+		gl->BindTexture(GL_TEXTURE_2D, r->full);
+		gl->Viewport(0, 0, r->pictureW, r->pictureH);
+		gl->Uniform1i(r->blitKind, 5);
+		gl->DrawArrays(GL_TRIANGLES, 0, 3);
+	}
 }
 
 void glrCrosshair(struct Glr* r, float x, float y, uint32_t color) {
