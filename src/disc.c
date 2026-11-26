@@ -77,6 +77,7 @@ struct Disc {
 	uint8_t pbpRaw[16 * 2352], pbpIn[16 * 2352];
 	uint8_t* fileData[100];
 	size_t fileSize[100];
+	struct Ecm* ecm[100];
 	struct Track tracks[100];
 	int first, last;
 	int32_t total;
@@ -314,6 +315,226 @@ static void pathNextTo(char* out, size_t size, const char* base, const char* nam
 	}
 }
 
+// .ecm (Neill Corlett's Error Code Modeler): an image with the sync, EDC and ECC of its sectors left
+// out where they can be made again. After "ECM\0", records: a byte with the type in bits 0-1 and the
+// count less one from bit 2 (7 more bits a byte while bit 7 is set); type 0 = that many bytes as
+// they are, 1 = mode 1 sectors (address, 2048 bytes), 2 = mode 2 form 1 (subheader, 2048 bytes), 3 =
+// form 2 (subheader, 2324 bytes), the last two without sync and header; 0xFFFFFFFF ends them. Read
+// a sector at a time, after unecm.c (GPL-2.0-or-later).
+struct EcmRecord {
+	int64_t out, in;
+	uint32_t count;
+	uint8_t type;
+};
+
+struct Ecm {
+	FILE* f;
+	struct EcmRecord* records;
+	int count;
+	int64_t size;
+};
+
+static const uint32_t ecmIn[4] = { 1, 0x803, 0x804, 0x918 }, ecmOut[4] = { 1, 2352, 2336, 2336 };
+static uint8_t eccF[256], eccB[256];
+static uint32_t edcLut[256];
+
+static void eccedcInit(void) {
+	for (uint32_t i = 0; i < 256; i++) {
+		uint32_t j = (i << 1) ^ (i & 0x80 ? 0x11D : 0);
+		eccF[i] = (uint8_t) j;
+		eccB[i ^ j] = (uint8_t) i;
+		uint32_t edc = i;
+		for (j = 0; j < 8; j++) edc = (edc >> 1) ^ (edc & 1 ? 0xD8018001 : 0);
+		edcLut[i] = edc;
+	}
+}
+
+static void edcBlock(const uint8_t* src, size_t size, uint8_t* dest) {
+	uint32_t edc = 0;
+	while (size--) edc = (edc >> 8) ^ edcLut[(edc ^ *src++) & 0xFF];
+	for (int i = 0; i < 4; i++) dest[i] = (uint8_t) (edc >> (8 * i));
+}
+
+static void eccBlock(const uint8_t* src, uint32_t majorCount, uint32_t minorCount, uint32_t majorMult, uint32_t minorInc, uint8_t* dest) {
+	uint32_t size = majorCount * minorCount;
+	for (uint32_t major = 0; major < majorCount; major++) {
+		uint32_t index = (major >> 1) * majorMult + (major & 1);
+		uint8_t a = 0, b = 0;
+		for (uint32_t minor = 0; minor < minorCount; minor++) {
+			uint8_t temp = src[index];
+			index += minorInc;
+			if (index >= size) index -= size;
+			a ^= temp;
+			b ^= temp;
+			a = eccF[a];
+		}
+		a = eccB[eccF[a] ^ b];
+		dest[major] = a;
+		dest[major + majorCount] = a ^ b;
+	}
+}
+
+static void eccMake(uint8_t* sector, bool zeroAddress) {
+	uint8_t address[4];
+	memcpy(address, sector + 12, 4);
+	if (zeroAddress) memset(sector + 12, 0, 4);
+	eccBlock(sector + 0xC, 86, 24, 2, 86, sector + 0x81C);
+	eccBlock(sector + 0xC, 52, 43, 86, 88, sector + 0x8C8);
+	memcpy(sector + 12, address, 4);
+}
+
+struct Reader {
+	FILE* f;
+	uint8_t buf[65536];
+	size_t len, pos;
+	int64_t at;  // the file offset of buf[pos]
+};
+
+static int readerByte(struct Reader* r) {
+	if (r->pos == r->len) {
+		r->len = fread(r->buf, 1, sizeof r->buf, r->f);
+		r->pos = 0;
+		if (!r->len) return -1;
+	}
+	r->at++;
+	return r->buf[r->pos++];
+}
+
+static void readerSkip(struct Reader* r, int64_t n) {
+	int64_t here = (int64_t) (r->len - r->pos);
+	if (n <= here) {
+		r->pos += (size_t) n;
+	} else {
+		fseek(r->f, r->at + n, SEEK_SET);
+		r->len = r->pos = 0;
+	}
+	r->at += n;
+}
+
+static struct Ecm* ecmIndex(FILE* f) {
+	if (!edcLut[1]) eccedcInit();
+	struct Ecm* e = calloc(1, sizeof *e);
+	struct Reader* r = malloc(sizeof *r);
+	if (!e || !r) goto fail;
+	e->f = f;
+	fseek(f, 4, SEEK_SET);
+	r->f = f;
+	r->len = r->pos = 0;
+	r->at = 4;
+	int capacity = 0;
+	for (;;) {
+		int c = readerByte(r);
+		if (c < 0) goto fail;
+		uint8_t type = c & 3;
+		uint64_t num = (c >> 2) & 0x1F;
+		int bits = 5;
+		while (c & 0x80) {
+			if (bits > 26 || (c = readerByte(r)) < 0) goto fail;
+			num |= (uint64_t) (c & 0x7F) << bits;
+			bits += 7;
+		}
+		num &= 0xFFFFFFFF;
+		if (num == 0xFFFFFFFF) break;
+		if (++num >= 0x80000000) goto fail;
+		if (e->count == capacity) {
+			capacity = capacity ? capacity * 2 : 4096;
+			struct EcmRecord* more = realloc(e->records, (size_t) capacity * sizeof *more);
+			if (!more) goto fail;
+			e->records = more;
+		}
+		e->records[e->count++] = (struct EcmRecord) { e->size, r->at, (uint32_t) num, type };
+		readerSkip(r, (int64_t) num * ecmIn[type]);
+		e->size += (int64_t) num * ecmOut[type];
+	}
+	// (then the EDC of all of it, 4 bytes)
+	fseek(f, 0, SEEK_END);
+	if (!e->count || ftell(f) < r->at + 4) goto fail;
+	free(r);
+	return e;
+fail:
+	free(r);
+	if (e) free(e->records);
+	free(e);
+	return NULL;
+}
+
+// A whole sector of a record of sectors, with its sync, header, EDC and ECC.
+static bool ecmSector(const struct Ecm* e, const struct EcmRecord* r, int64_t index, uint8_t* sector) {
+	memset(sector, 0, 2352);
+	memset(sector + 1, 0xFF, 10);
+	if (fseek(e->f, r->in + index * ecmIn[r->type], SEEK_SET)) return false;
+	if (r->type == 1) {
+		sector[0x0F] = 1;
+		if (fread(sector + 0x0C, 1, 3, e->f) != 3 || fread(sector + 0x10, 1, 0x800, e->f) != 0x800) return false;
+		edcBlock(sector, 0x810, sector + 0x810);
+		eccMake(sector, false);
+		return true;
+	}
+	sector[0x0F] = 2;
+	if (fread(sector + 0x14, 1, ecmIn[r->type], e->f) != ecmIn[r->type]) return false;
+	memcpy(sector + 0x10, sector + 0x14, 4);
+	if (r->type == 2) {
+		edcBlock(sector + 0x10, 0x808, sector + 0x818);
+		eccMake(sector, true);
+	} else {
+		edcBlock(sector + 0x10, 0x91C, sector + 0x92C);
+	}
+	return true;
+}
+
+// n bytes of the image from offset.
+static bool ecmRead(const struct Ecm* e, int64_t offset, uint8_t* buf, size_t n) {
+	if (offset < 0 || offset + (int64_t) n > e->size) return false;
+	while (n) {
+		int lo = 0, hi = e->count - 1;
+		while (lo < hi) {
+			int mid = (lo + hi + 1) / 2;
+			if (e->records[mid].out <= offset) lo = mid;
+			else hi = mid - 1;
+		}
+		const struct EcmRecord* r = &e->records[lo];
+		int64_t within = offset - r->out;
+		size_t take;
+		if (!r->type) {
+			take = (size_t) (r->count - within) < n ? (size_t) (r->count - within) : n;
+			if (fseek(e->f, r->in + within, SEEK_SET) || fread(buf, 1, take, e->f) != take) return false;
+		} else {
+			uint8_t sector[2352];
+			int64_t skip = within % ecmOut[r->type];
+			if (!ecmSector(e, r, within / ecmOut[r->type], sector)) return false;
+			take = (size_t) (ecmOut[r->type] - skip) < n ? (size_t) (ecmOut[r->type] - skip) : n;
+			memcpy(buf, sector + (r->type == 1 ? 0 : 0x10) + skip, take);
+		}
+		buf += take;
+		offset += (int64_t) take;
+		n -= take;
+	}
+	return true;
+}
+
+// An image file: name, or name.ecm when that's all there is; its size is the image's.
+static FILE* openImage(struct Disc* d, const char* name, int64_t* size) {
+	FILE* f = fopen(name, "rb");
+	if (!f) {
+		char ecm[1040];
+		snprintf(ecm, sizeof ecm, "%s.ecm", name);
+		f = fopen(ecm, "rb");
+	}
+	if (!f) return NULL;
+	int i = d->fileCount++;
+	d->files[i] = f;
+	uint8_t head[4];
+	if (fread(head, 1, 4, f) == 4 && !memcmp(head, "ECM", 4)) {
+		d->ecm[i] = ecmIndex(f);
+		if (!d->ecm[i]) return NULL;
+		*size = d->ecm[i]->size;
+	} else {
+		fseek(f, 0, SEEK_END);
+		*size = ftell(f);
+	}
+	return f;
+}
+
 static struct Disc* openCue(const char* path) {
 	FILE* f = fopen(path, "r");
 	if (!f) return NULL;
@@ -334,15 +555,12 @@ static struct Disc* openCue(const char* path) {
 			if (!name) continue;
 			char full[1024];
 			pathNextTo(full, sizeof full, path, name);
-			current = fopen(full, "rb");
+			current = openImage(d, full, &currentSize);
 			if (!current) {
 				fclose(f);
 				discClose(d);
 				return NULL;
 			}
-			d->files[d->fileCount++] = current;
-			fseek(current, 0, SEEK_END);
-			currentSize = ftell(current);
 		} else if (!strcmp(key, "TRACK")) {
 			char* number = nextToken(&p);
 			char* type = nextToken(&p);
@@ -831,6 +1049,32 @@ fail:
 	return NULL;
 }
 
+// A .ecm by itself: one data track.
+static struct Disc* openEcm(const char* path) {
+	struct Disc* d = calloc(1, sizeof *d);
+	int64_t size;
+	uint8_t head[16];
+	FILE* f = openImage(d, path, &size);
+	if (!f || !d->ecm[0] || size < 2352 || size % 2352 || !readFile(d, f, 0, head, 16)) {
+		discClose(d);
+		return NULL;
+	}
+	d->first = d->last = 1;
+	struct Track* t = &d->tracks[1];
+	t->format = head[15] == 1 ? FORMAT_MODE1_RAW : FORMAT_MODE2_RAW;
+	t->control = SUBQ_CTRLF_DATA;
+	t->sectorSize = 2352;
+	t->pregap = 150;
+	t->sectors = (int32_t) (size / 2352);
+	t->file = f;
+	for (int k = 0; k < 100; k++) t->index[k] = -1;
+	t->index[1] = 0;
+	d->total = t->sectors;
+	finishIndexes(d);
+	makeToc(d);
+	return d;
+}
+
 struct Disc* discOpenIndex(const char* path, int index) {
 	char inner[1024];
 	path = folderList(path, inner, sizeof inner);
@@ -840,10 +1084,13 @@ struct Disc* discOpenIndex(const char* path, int index) {
 		return discOpenIndex(entry, 0);
 	}
 	struct Disc* d = hasExtension(path, ".chd") ? openChd(path) : hasExtension(path, ".cue") ? openCue(path) :
-	                 hasExtension(path, ".ccd") ? openCcd(path) : hasExtension(path, ".pbp") ? openPbp(path, index) : NULL;
+	                 hasExtension(path, ".ccd") ? openCcd(path) : hasExtension(path, ".pbp") ? openPbp(path, index) : hasExtension(path, ".ecm") ? openEcm(path) : NULL;
 	if (d) {
-		loadSbi(d, path);
-		loadPpf(d, path);
+		// (game.bin.ecm's are game.sbi and game.ppf)
+		char base[1024];
+		snprintf(base, sizeof base, "%.*s", hasExtension(path, ".ecm") ? (int) strlen(path) - 4 : (int) strlen(path), path);
+		loadSbi(d, base);
+		loadPpf(d, base);
 	}
 	return d;
 }
@@ -872,8 +1119,12 @@ void discClose(struct Disc* d) {
 	free(d->sub);
 	free(d->pbpOffset);
 	free(d->pbpSize);
-	for (int i = 0; i < d->fileCount; i++) free(d->fileData[i]);
-	for (int i = 0; i < d->fileCount; i++) fclose(d->files[i]);
+	for (int i = 0; i < d->fileCount; i++) {
+		free(d->fileData[i]);
+		if (d->ecm[i]) free(d->ecm[i]->records);
+		free(d->ecm[i]);
+		fclose(d->files[i]);
+	}
 	if (d->chd) chd_close(d->chd);
 	if (d->chd) {
 		for (int i = 0; i < HUNK_SLOTS; i++) free(d->slots[i]);
@@ -904,10 +1155,10 @@ bool discPreload(struct Disc* d) {
 		if (d->fileData[i]) continue;
 		FILE* f = d->files[i];
 		fseek(f, 0, SEEK_END);
-		long n = ftell(f);
+		long n = d->ecm[i] ? (long) d->ecm[i]->size : ftell(f);
 		uint8_t* data = n > 0 ? malloc((size_t) n) : NULL;
 		fseek(f, 0, SEEK_SET);
-		if (!data || fread(data, 1, (size_t) n, f) != (size_t) n) {
+		if (!data || !(d->ecm[i] ? ecmRead(d->ecm[i], 0, data, (size_t) n) : fread(data, 1, (size_t) n, f) == (size_t) n)) {
 			free(data);
 			return false;
 		}
@@ -1020,13 +1271,17 @@ static void asForm1(uint8_t* buf) {
 	memset(buf + 24 + 2048, 0, 2352 - 24 - 2048);
 }
 
-// A .bin file's bytes at offset, from memory when it's preloaded (false past its end).
+// A .bin file's bytes at offset, from memory when it's preloaded, from its .ecm records (false past its end).
 static bool readFile(struct Disc* d, FILE* f, int64_t offset, uint8_t* buf, size_t n) {
 	for (int i = 0; i < d->fileCount; i++) {
-		if (d->files[i] != f || !d->fileData[i]) continue;
-		if (offset < 0 || (size_t) offset + n > d->fileSize[i]) return false;
-		memcpy(buf, d->fileData[i] + offset, n);
-		return true;
+		if (d->files[i] != f) continue;
+		if (d->fileData[i]) {
+			if (offset < 0 || (size_t) offset + n > d->fileSize[i]) return false;
+			memcpy(buf, d->fileData[i] + offset, n);
+			return true;
+		}
+		if (d->ecm[i]) return ecmRead(d->ecm[i], offset, buf, n);
+		break;
 	}
 	fseek(f, offset, SEEK_SET);
 	return fread(buf, 1, n, f) == n;

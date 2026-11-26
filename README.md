@@ -14,7 +14,7 @@ renderer's.
 - The GPU, GTE, CD-ROM controller, SPU, MDEC, timers and the controller and memory card protocols
   are C ports of Mednafen 1.32.1's PS1 module (GPL-2.0-or-later), with its notices kept.
 - The CPU, bus, DMA, scheduler and disc reader (.cue/.bin, .chd with its recorded subchannel, CloneCD .ccd (after
-  Mednafen's), unencrypted PSP .pbp (after Beetle PSX's, with PSXPackager's track addresses), .m3u, with LibCrypt .sbi and .ppf
+  Mednafen's), unencrypted PSP .pbp (after Beetle PSX's, with PSXPackager's track addresses), .ecm (after unecm), .m3u, with LibCrypt .sbi and .ppf
   patches beside them) are armPSX's own. CPU timing
   follows Mednafen's model.
 - Where hardware tests ([ps1-tests](https://github.com/JaCzekanski/ps1-tests)) show Mednafen
