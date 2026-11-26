@@ -510,6 +510,12 @@ void GTE_WriteDR(unsigned int which, uint32_t value)
  }
 }
 
+// V0-V2 (data registers 0-5), for the recompiler's moves to and from them
+int16_t* GTE_Vectors(void)
+{
+ return &Vectors[0][0];
+}
+
 uint32_t GTE_ReadDR(unsigned int which)
 {
  uint32_t ret = 0;
