@@ -98,7 +98,8 @@ static void ioWrite(struct Psx* p, uint32_t a, uint32_t v, int size) {
 		return;
 	}
 	if (a >= 0x1F801800 && a < 0x1F801810) {
-		cdromWrite(p, a & 3, v);
+		// (an 8-bit port: wider stores reach it as bytes, all at the same address)
+		for (int i = 0; i < size; i++) cdromWrite(p, a & 3, v >> i * 8);
 		return;
 	}
 	uint32_t shift = (a & 3) * 8;

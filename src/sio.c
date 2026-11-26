@@ -785,7 +785,7 @@ void sioRun(struct Psx* p) {
 uint32_t sioRead(struct Psx* p, uint32_t address, int size) {
 	struct Sio* s = &p->sio;
 	if (address >= 0x1F801050) {
-		// SIO1 (the serial port) has nothing on it: its registers just keep what's written.
+		// SIO1 (the serial port) has nothing on it: its registers just keep what's written, until a reset.
 		switch (address & 0xE) {
 		case 0x4: return 5;
 		case 0x8: return p->sio.sio1[0] >> (address & 1) * 8;
@@ -821,7 +821,10 @@ void sioWrite(struct Psx* p, uint32_t address, uint32_t value, int size) {
 	if (address >= 0x1F801050) {
 		switch (address & 0xE) {
 		case 0x8: p->sio.sio1[0] = value & 0xFF; break;
-		case 0xA: p->sio.sio1[1] = value & 0xFFFF; break;
+		case 0xA:
+			p->sio.sio1[1] = value & 0xFFFF;
+			if (value & 0x40) memset(p->sio.sio1, 0, sizeof p->sio.sio1);
+			break;
 		case 0xE: p->sio.sio1[2] = value & 0xFFFF; break;
 		}
 		return;
