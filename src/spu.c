@@ -1921,6 +1921,9 @@ void spuReset(struct Psx* p) {
 }
 
 uint16_t spuRead(struct Psx* p, uint32_t address) {
+ // (the Fast and Balanced modes' samples made up to now for the status, which follows SPUCNT a sample later)
+ if(p->mode != MODE_EXACT && (address & 0x3FF) == 0x1AE)
+  cdromRun(p);
  return SPU_Read(p->cycles, address);
 }
 
