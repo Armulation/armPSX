@@ -187,11 +187,14 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	STATE(s, p->hretrace);
 	STATE(s, p->frames);
 	STATE(s, p->frameStart);
-	// The pads' kinds stay as they are plugged in
+	// The pads' kinds, and which cards are in, stay as they are plugged in
 	bool dualShock[2] = { p->sio.pad[0].dualShock, p->sio.pad[1].dualShock };
+	bool card[2] = { p->sio.card[0].present, p->sio.card[1].present };
 	STATE(s, p->sio);
-	p->sio.pad[0].dualShock = dualShock[0];
-	p->sio.pad[1].dualShock = dualShock[1];
+	for (int i = 0; i < 2; i++) {
+		p->sio.pad[i].dualShock = dualShock[i];
+		p->sio.card[i].present = card[i];
+	}
 	gteState(s);
 	gpuState(p, s);
 	spuState(s);

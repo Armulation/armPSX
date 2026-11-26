@@ -36,6 +36,9 @@ static int lastW, lastH;
 #define PAD_DUALSHOCK RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0)
 static bool padDualShock[2];
 static struct retro_rumble_interface rumble;
+// Memory card 2, in a file of its own: written a second after the game last wrote to it
+static char card2Path[4096];
+static int card2Wait;
 
 static void logf_(enum retro_log_level level, const char* fmt, ...) {
 }
@@ -133,6 +136,8 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_colors", "Picture colours (restart; 24-bit for movies' full colour); 16-bit|24-bit" },
 		{ "armpsx_analog_start", "DualShock starts in analog mode (restart); Off|On" },
 		{ "armpsx_analog_combo", "DualShock Analog button: hold L3+R3; On|Off" },
+		{ "armpsx_analog_dpad", "Left stick as the d-pad (digital pad, or DualShock in digital mode); Off|On" },
+		{ "armpsx_card2", "Memory card 2 (restart); Off|Per game|Shared" },
 		{ NULL, NULL },
 	};
 	cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*) options);
@@ -185,6 +190,52 @@ static const char* option(const char* key) {
 static void cdAudioOption(void) {
 	const char* audio = option("armpsx_cd_audio");
 	psx->cdMute = audio && !strcmp(audio, "Off");
+}
+
+// Card 2's file, in the save folder: the game's name.2.mcr, or armpsx-shared.2.mcr.
+static void openCard2(const char* game) {
+	const char* setting = option("armpsx_card2");
+	card2Path[0] = 0;
+	card2Wait = 0;
+	if (!setting || !strcmp(setting, "Off")) return;
+	const char* dir = NULL;
+	if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir) || !dir) return;
+	if (!strcmp(setting, "Shared")) {
+		snprintf(card2Path, sizeof card2Path, "%s/armpsx-shared.2.mcr", dir);
+	} else {
+		const char* name = strrchr(game, '/') ? strrchr(game, '/') + 1 : game;
+		int length = strrchr(name, '.') ? (int) (strrchr(name, '.') - name) : (int) strlen(name);
+		snprintf(card2Path, sizeof card2Path, "%s/%.*s.2.mcr", dir, length, name);
+	}
+	struct Memcard* c = &psx->sio.card[1];
+	sioFormatCard(c);
+	FILE* f = fopen(card2Path, "rb");
+	if (f) {
+		if (fread(c->data, 1, sizeof c->data, f) != sizeof c->data) sioFormatCard(c);
+		fclose(f);
+	}
+}
+
+static void saveCard2(void) {
+	card2Wait = 0;
+	FILE* f = fopen(card2Path, "wb");
+	if (!f) {
+		log_cb(RETRO_LOG_ERROR, "armPSX: can't write %s\n", card2Path);
+		return;
+	}
+	fwrite(psx->sio.card[1].data, 1, sizeof psx->sio.card[1].data, f);
+	fclose(f);
+}
+
+static void card2Frame(void) {
+	struct Memcard* c = &psx->sio.card[1];
+	if (!card2Path[0]) return;
+	if (c->dirty) {
+		c->dirty = false;
+		card2Wait = 60;
+	} else if (card2Wait && !--card2Wait) {
+		saveCard2();
+	}
 }
 
 static bool hasExtension(const char* path, const char* ext) {
@@ -473,6 +524,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return false;
 	}
 	sioFormatCard(&psx->sio.card[0]);
+	openCard2(game->path);
 	struct retro_variable analog = { "armpsx_analog_start", NULL };
 	bool analogStart = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &analog) && analog.value && !strcmp(analog.value, "On");
 	for (int i = 0; i < 2; i++) {
@@ -502,6 +554,7 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info* info, 
 
 void retro_unload_game(void) {
 	if (!psx) return;
+	if (card2Wait || psx->sio.card[1].dirty) saveCard2();
 	discClose(psx->disc);
 	free(psx->exe);
 	jitFree(psx);
@@ -524,6 +577,15 @@ static uint16_t readPad(unsigned port) {
 	uint16_t buttons = 0;
 	for (int i = 0; i < 16; i++) {
 		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, ids[i])) buttons |= 1 << i;
+	}
+	const char* dpad = option("armpsx_analog_dpad");
+	if (dpad && !strcmp(dpad, "On") && !(psx->sio.pad[port].dualShock && psx->sio.pad[port].analogMode)) {
+		int x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+		int y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+		if (y < -16384) buttons |= 1 << 4;
+		if (x > 16384) buttons |= 1 << 5;
+		if (y > 16384) buttons |= 1 << 6;
+		if (x < -16384) buttons |= 1 << 7;
 	}
 	return buttons;
 }
@@ -572,6 +634,7 @@ void retro_run(void) {
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) cdAudioOption();
 	psxRunFrame(psx);
+	card2Frame();
 	padRumble();
 	if (psx->gpuGl) {
 		if (scaleOption() != glScale) {
@@ -627,7 +690,9 @@ bool retro_serialize(void* data, size_t size) {
 }
 
 bool retro_unserialize(const void* data, size_t size) {
-	return psx && psxLoadState(psx, data, size);
+	if (!psx || !psxLoadState(psx, data, size)) return false;
+	if (card2Path[0]) card2Wait = 60;
+	return true;
 }
 void retro_cheat_reset(void) {
 	cheatReset();

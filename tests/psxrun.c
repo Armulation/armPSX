@@ -286,6 +286,16 @@ int main(int argc, char** argv) {
 		image = NULL;
 	}
 	sioFormatCard(&p->sio.card[0]);
+	// PSXRUN_CARD1=file, PSXRUN_CARD2=file: the cards from those files (card 2 is in only then),
+	// written back to file.out at the end when the game wrote to them
+	const char* cardFiles[2] = { getenv("PSXRUN_CARD1"), getenv("PSXRUN_CARD2") };
+	for (int i = 0; i < 2; i++) {
+		if (!cardFiles[i]) continue;
+		sioFormatCard(&p->sio.card[i]);
+		FILE* f = fopen(cardFiles[i], "rb");
+		if (f && fread(p->sio.card[i].data, 1, sizeof p->sio.card[i].data, f) != sizeof p->sio.card[i].data) sioFormatCard(&p->sio.card[i]);
+		if (f) fclose(f);
+	}
 	// PSXRUN_DUALSHOCK=1: a DualShock in port 1 (PSXRUN_ANALOG=1: in analog mode), sticks centred
 	p->sio.pad[0].dualShock = getenv("PSXRUN_DUALSHOCK") && strcmp(getenv("PSXRUN_DUALSHOCK"), "0");
 	p->sio.pad[0].analogMode = getenv("PSXRUN_ANALOG") && strcmp(getenv("PSXRUN_ANALOG"), "0");
@@ -509,6 +519,16 @@ int main(int argc, char** argv) {
 		char path[512];
 		snprintf(path, sizeof path, "%s-%05d.ppm", shots, frames);
 		savePpm(p, path);
+	}
+	for (int i = 0; i < 2; i++) {
+		if (!cardFiles[i] || !p->sio.card[i].dirty) continue;
+		char path[512];
+		snprintf(path, sizeof path, "%s.out", cardFiles[i]);
+		FILE* f = fopen(path, "wb");
+		if (f) {
+			fwrite(p->sio.card[i].data, 1, sizeof p->sio.card[i].data, f);
+			fclose(f);
+		}
 	}
 	gpuFree(p);
 	return 0;
