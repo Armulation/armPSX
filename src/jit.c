@@ -422,6 +422,7 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 	for (int i = 0; i < b->count; i++) {
 		inl[i] = inlinable(b, i);
 	}
+	bCacheBegin(&k, b);
 	stUnknown(&k.st);
 	if (version == CLEAN) {
 		memset(k.st.absorb, 0, sizeof k.st.absorb);

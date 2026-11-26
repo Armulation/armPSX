@@ -6,11 +6,11 @@
 // Registers: x19 = p, x20 = the frame's limit, x21 = p->cycles, x22 = the limit (the next event or
 // the frame's limit, whichever is first), x23 = RAM, x24 = the block table, x25 = the scratchpad,
 // x26 = cpu.absorb. w0-w13 are scratch (the state's primitives use w0-w2 only); calls into C keep
-// x19-x28.
+// x19-x28. The Fast and Balanced modes' blocks keep guest registers in x27, x28, w14, w15 and w17.
 
 #include "a64/emit.h"
 
-enum { X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X16 = 16, X19 = 19, X20, X21, X22, X23, X24, X25, X26, X29 = 29, X30 };
+enum { X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15, X16, X17, X19 = 19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29, X30 };
 
 #define OFF(f) ((unsigned) offsetof(struct Psx, f))
 #define GPR_OFF(i) (OFF(cpu.r) + 4 * (unsigned) (i))
@@ -102,7 +102,61 @@ struct Compile {
 	struct Cold cold;
 	struct { uint8_t* site; uint8_t* cont; int i, k; struct State st; } lines[BLOCK_MAX / 4 + 2];
 	int lineCount;
+	int8_t cache[32];  // the host register each guest register is kept in too, 0 for none
 };
+
+// The Fast and Balanced modes' blocks keep their most used guest registers in host registers as
+// well as memory, which always has them: every write goes to both, and after a call into C (which
+// may change them in memory, and needn't keep w14-w17) they're loaded again.
+static const int cacheHosts[] = { X27, X28, X14, X15, X17 };
+
+static void cacheReload(struct Compile* k) {
+	for (int r = 1; r < 32; r++) {
+		if (k->cache[r]) aLdr(&k->e, k->cache[r], X19, GPR_OFF(r));
+	}
+}
+
+static void bCacheBegin(struct Compile* k, const struct Block* b) {
+	memset(k->cache, 0, sizeof k->cache);
+	if (!k->fast) return;
+	int uses[32] = { 0 };
+	for (int i = 0; i < b->count; i++) {
+		uint32_t w = b->words[i];
+		int op = w >> 26;
+		if (op != 0x02 && op != 0x03 && op != 0x0F) uses[w >> 21 & 31]++;
+		if (op == 0x00 || op == 0x04 || op == 0x05 || op >= 0x28) uses[w >> 16 & 31]++;
+	}
+	uses[0] = 0;
+	for (int h = 0; h < (int) (sizeof cacheHosts / sizeof *cacheHosts); h++) {
+		int best = 0;
+		for (int r = 1; r < 32; r++) {
+			if (!k->cache[r] && uses[r] > uses[best]) best = r;
+		}
+		if (uses[best] < 2) break;
+		k->cache[best] = (int8_t) cacheHosts[h];
+	}
+	cacheReload(k);
+}
+
+// The register holding guest register reg to read (scratch, loaded from memory, when it isn't kept
+// in one): one a load in flight is about to change is read from memory, which still has its old value.
+static int gprIn(struct Compile* k, int scratch, int reg, int pending) {
+	int c = k->cache[reg];
+	if (c && pending != reg && pending != DYNAMIC) return c;
+	loadGpr(&k->e, scratch, reg);
+	return scratch;
+}
+
+// Guest register reg = the host register value.
+static void setGpr(struct Compile* k, int value, int reg) {
+	aStr(&k->e, value, X19, GPR_OFF(reg));
+	if (k->cache[reg]) aMov(&k->e, k->cache[reg], value);
+}
+
+static void setGprI(struct Compile* k, int reg, uint32_t v) {
+	movI(&k->e, X0, v);
+	setGpr(k, X0, reg);
+}
 
 // The primitives jit.c's state uses (w0-w2 only).
 
@@ -179,7 +233,7 @@ static void bCommitLoadFast(struct Compile* k, int reg) {
 	struct Emitter* e = &k->e;
 	if (reg) {
 		aLdr(e, X0, X19, OFF(cpu.ldValue));
-		aStr(e, X0, X19, GPR_OFF(reg));
+		setGpr(k, X0, reg);
 	}
 	storeWordI(e, OFF(cpu.ldReg), NO_LOAD);
 }
@@ -193,6 +247,7 @@ static void bCommitDynamicFast(struct Compile* k) {
 	aLdst(e, L_STR, X1, X19, X0, L_UXTW | SCALED);
 	storeWordI(e, OFF(cpu.ldReg), NO_LOAD);
 	aStr(e, ZR, X19, GPR_OFF(0));
+	cacheReload(k);
 	patchHere(e, none);
 }
 
@@ -303,6 +358,7 @@ static void bHelper(struct Compile* k, uint32_t pc, uint32_t instr, bool delay) 
 	uint8_t* stay = aCbz(e, X0, NULL);
 	aB(e, k->j->leave);
 	patchHere(e, stay);
+	cacheReload(k);
 	loadLimit(e);
 }
 
@@ -543,12 +599,13 @@ static void scratchOffset(struct Compile* k) {
 	aLogicImm(e, A_AND_IMM, X9, X10, 0x3FF);
 }
 
-static void address(struct Compile* k, uint32_t instr, int width) {
+static void address(struct Compile* k, uint32_t instr, int width, int pending) {
 	struct Emitter* e = &k->e;
 	int rs = instr >> 21 & 31;
 	int32_t imm = (int16_t) instr;
-	loadGpr(e, X10, rs);
-	if (imm) aAddImm(e, X10, X10, imm, X3);
+	int base = gprIn(k, X10, rs, pending);
+	if (imm) aAddImm(e, X10, base, imm, X3);
+	else if (base != X10) aMov(e, X10, base);
 	if (width > 1) {
 		aLogicImm(e, A_ANDS_IMM, ZR, X10, width - 1);
 		slowAt(k, aBcond(e, C_NE, NULL));
@@ -594,7 +651,7 @@ static void loadPass(struct Compile* k, uint32_t instr, int pending, int pass) {
 	stCommit(k, cancelSame(k, pending, rt));
 	if (k->immediate) {
 		if (k->balanced && pass == 0) aDpImm(e, A_ADD_IMM | W64, X21, X21, 5);
-		if (rt) aStr(e, X5, X19, GPR_OFF(rt));
+		if (rt) setGpr(k, X5, rt);
 		return;
 	}
 	int surcharge = stBeginRead(k);
@@ -633,7 +690,7 @@ static void lwc2Pass(struct Compile* k, uint32_t instr, int pending, int pass) {
 static void emitLoad(struct Compile* k, uint32_t instr, int pending) {
 	int op = instr >> 26;
 	int width = op == 0x23 ? 4 : (op == 0x21 || op == 0x25) ? 2 : 1;
-	address(k, instr, width);
+	address(k, instr, width, pending);
 	uint8_t* otherSite;
 	ramOffset(k, &otherSite);
 	struct State start = k->st;
@@ -645,7 +702,7 @@ static void emitStore(struct Compile* k, uint32_t instr, int pending) {
 	struct Emitter* e = &k->e;
 	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
 	int width = op == 0x2B ? 4 : op == 0x29 ? 2 : 1;
-	address(k, instr, width);
+	address(k, instr, width, pending);
 	aLdr(e, X0, X19, OFF(cpu.sr));
 	slowAt(k, aTbnz(e, X0, 16, NULL));
 	uint8_t* otherSite;
@@ -653,13 +710,13 @@ static void emitStore(struct Compile* k, uint32_t instr, int pending) {
 	codePageCheck(k);
 	aDp(e, A_ADD | W64, X11, X23, X9, S_LSL, 0);
 	coldHere(k, COLD_STORE, otherSite, instr, pending, k->st);
-	loadGpr(e, X5, rt);
+	int v = gprIn(k, X5, rt, pending);
 	stUses(k, rs);
 	stUses(k, rt);
 	stCommit(k, pending);
-	if (width == 4) aStr(e, X5, X11, 0);
-	else if (width == 2) aStrh(e, X5, X11, 0);
-	else aStrb(e, X5, X11, 0);
+	if (width == 4) aStr(e, v, X11, 0);
+	else if (width == 2) aStrh(e, v, X11, 0);
+	else aStrb(e, v, X11, 0);
 }
 
 // The scratchpad's way: the address in x9 and x11 (or the slow path), then back.
@@ -685,26 +742,26 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 	if (op == 0) {
 		dst = rd;
 		switch (fn) {
-		case 0x00: case 0x02: case 0x03:
-			loadGpr(e, X7, rt);
-			if (!sa) aMov(e, X5, X7);
-			else if (fn == 0) aLslImm(e, X5, X7, sa);
-			else if (fn == 2) aLsrImm(e, X5, X7, sa);
-			else aAsrImm(e, X5, X7, sa);
+		case 0x00: case 0x02: case 0x03: {
+			int t = gprIn(k, X7, rt, pending);
+			if (!sa) aMov(e, X5, t);
+			else if (fn == 0) aLslImm(e, X5, t, sa);
+			else if (fn == 2) aLsrImm(e, X5, t, sa);
+			else aAsrImm(e, X5, t, sa);
 			stUses(k, rt); stUses(k, rd);
 			break;
+		}
 		case 0x04: case 0x06: case 0x07:
-			loadGpr(e, X7, rt);
-			loadGpr(e, X6, rs);
-			aDp(e, fn == 4 ? A_LSLV : fn == 6 ? A_LSRV : A_ASRV, X5, X7, X6, S_LSL, 0);
+			aDp(e, fn == 4 ? A_LSLV : fn == 6 ? A_LSRV : A_ASRV, X5, gprIn(k, X7, rt, pending), gprIn(k, X6, rs, pending), S_LSL, 0);
 			stUses(k, rs); stUses(k, rt); stUses(k, rd);
 			break;
-		case 0x11: case 0x13:
-			loadGpr(e, X5, rs);
+		case 0x11: case 0x13: {
+			int v = gprIn(k, X5, rs, pending);
 			stUses(k, rs);
 			stCommit(k, pending);
-			aStr(e, X5, X19, GPR_OFF(fn == 0x11 ? 32 : 33));
+			aStr(e, v, X19, GPR_OFF(fn == 0x11 ? 32 : 33));
 			return;
+		}
 		case 0x10: case 0x12:
 			stUses(k, rd);
 			stCommit(k, pending);
@@ -713,22 +770,22 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 				aStrX(e, X21, X19, OFF(cycles));
 				aMovX(e, X0, X19);
 				callC(e, (const void*) cpuJitWaitMuldiv);
+				cacheReload(k);
 				aLdrX(e, X21, X19, OFF(cycles));
 				stAfterWait(k);
 			}
 			if (rd) {
 				aLdr(e, X0, X19, GPR_OFF(fn == 0x10 ? 32 : 33));
-				aStr(e, X0, X19, GPR_OFF(rd));
+				setGpr(k, X0, rd);
 			}
 			return;
-		case 0x18: case 0x19:
-			loadGpr(e, X6, rs);
-			loadGpr(e, X7, rt);
+		case 0x18: case 0x19: {
+			int a = gprIn(k, X6, rs, pending), b = gprIn(k, X7, rt, pending);
 			if (fn == 0x18) {
-				aAsrImm(e, X8, X6, 31);
-				aDp(e, A_EOR, X8, X6, X8, S_LSL, 0);
+				aAsrImm(e, X8, a, 31);
+				aDp(e, A_EOR, X8, a, X8, S_LSL, 0);
 			} else {
-				aMov(e, X8, X6);
+				aMov(e, X8, a);
 			}
 			aLogicImm(e, A_ORR_IMM, X8, X8, 0x400);
 			aClz(e, X8, X8);
@@ -743,37 +800,35 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 			aDp(e, A_ADD, X9, X9, X10, S_LSL, 2);
 			aDp(e, A_ADD | W64, X9, X21, X9, S_LSL, 0);
 			aStrX(e, X9, X19, OFF(cpu.muldivDone));
-			if (fn == 0x18) aSmull(e, X5, X6, X7);
-			else aUmull(e, X5, X6, X7);
+			if (fn == 0x18) aSmull(e, X5, a, b);
+			else aUmull(e, X5, a, b);
 			aStr(e, X5, X19, GPR_OFF(33));
 			aLsrImmX(e, X5, X5, 32);
 			aStr(e, X5, X19, GPR_OFF(32));
 			stUses(k, rs); stUses(k, rt);
 			stCommit(k, pending);
 			return;
+		}
 		case 0x1A: case 0x1B:
 			loadGpr(e, X1, rs);
 			loadGpr(e, X2, rt);
 			aMovX(e, X0, X19);
 			movI(e, X3, fn == 0x1A);
 			callC(e, (const void*) cpuJitDivide);
+			cacheReload(k);
 			aDpImm(e, A_ADD_IMM | W64, X0, X21, 37);
 			aStrX(e, X0, X19, OFF(cpu.muldivDone));
 			stUses(k, rs); stUses(k, rt);
 			stCommit(k, pending);
 			return;
 		case 0x2A: case 0x2B:
-			loadGpr(e, X6, rs);
-			loadGpr(e, X7, rt);
-			aCmp(e, X6, X7);
+			aCmp(e, gprIn(k, X6, rs, pending), gprIn(k, X7, rt, pending));
 			aCset(e, X5, fn == 0x2A ? C_LT : C_LO);
 			stUses(k, rs); stUses(k, rt); stUses(k, rd);
 			break;
 		default: {
-			loadGpr(e, X6, rs);
-			loadGpr(e, X7, rt);
 			static const uint32_t alu[8] = { A_ADDS, A_ADD, A_SUBS, A_SUB, A_AND, A_ORR, A_EOR, A_ORR };
-			aDp(e, alu[fn & 7], X5, X6, X7, S_LSL, 0);
+			aDp(e, alu[fn & 7], X5, gprIn(k, X6, rs, pending), gprIn(k, X7, rt, pending), S_LSL, 0);
 			if (fn == 0x20 || fn == 0x22) slowAt(k, aBcond(e, C_VS, NULL));
 			if (fn == 0x27) aMvn(e, X5, X5);
 			stUses(k, rs); stUses(k, rt); stUses(k, rd);
@@ -784,31 +839,29 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 		dst = rt;
 		switch (op) {
 		case 0x08:
-			loadGpr(e, X6, rs);
 			movI(e, X7, imm);
-			aDp(e, A_ADDS, X5, X6, X7, S_LSL, 0);
+			aDp(e, A_ADDS, X5, gprIn(k, X6, rs, pending), X7, S_LSL, 0);
 			slowAt(k, aBcond(e, C_VS, NULL));
 			break;
 		case 0x09:
-			loadGpr(e, X6, rs);
-			aAddImm(e, X5, X6, (int32_t) imm, X7);
+			aAddImm(e, X5, gprIn(k, X6, rs, pending), (int32_t) imm, X7);
 			break;
 		case 0x0A: case 0x0B:
-			loadGpr(e, X6, rs);
 			movI(e, X7, imm);
-			aCmp(e, X6, X7);
+			aCmp(e, gprIn(k, X6, rs, pending), X7);
 			aCset(e, X5, op == 0x0A ? C_LT : C_LO);
 			break;
-		case 0x0C: case 0x0D: case 0x0E:
-			loadGpr(e, X6, rs);
+		case 0x0C: case 0x0D: case 0x0E: {
+			int a = gprIn(k, X6, rs, pending);
 			if (!immu) {
 				if (op == 0x0C) aMov(e, X5, ZR);
-				else aMov(e, X5, X6);
+				else aMov(e, X5, a);
 			} else {
 				static const uint32_t imms[3] = { A_AND_IMM, A_ORR_IMM, A_EOR_IMM }, regs[3] = { A_AND, A_ORR, A_EOR };
-				logicImm(e, imms[op - 0x0C], regs[op - 0x0C], X5, X6, immu, X7);
+				logicImm(e, imms[op - 0x0C], regs[op - 0x0C], X5, a, immu, X7);
 			}
 			break;
+		}
 		default:
 			movI(e, X5, immu << 16);
 			stUses(k, rt);
@@ -818,7 +871,7 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 	}
 result:
 	stCommit(k, pending);
-	if (dst) aStr(e, X5, X19, GPR_OFF(dst));
+	if (dst) setGpr(k, X5, dst);
 }
 
 static void emitBranch(struct Compile* k, uint32_t pc, uint32_t instr, int pending) {
@@ -829,7 +882,7 @@ static void emitBranch(struct Compile* k, uint32_t pc, uint32_t instr, int pendi
 	if (op == 0x02 || op == 0x03) {
 		if (op == 0x03) stUses(k, 31);
 		stCommit(k, pending);
-		if (op == 0x03) storeWordI(e, GPR_OFF(31), after);
+		if (op == 0x03) setGprI(k, 31, after);
 		storeWordI(e, OFF(cpu.next), jump);
 		return;
 	}
@@ -838,24 +891,26 @@ static void emitBranch(struct Compile* k, uint32_t pc, uint32_t instr, int pendi
 		stUses(k, rs);
 		stUses(k, rd);
 		stCommit(k, pending);
-		if ((instr & 63) == 0x09 && rd) storeWordI(e, GPR_OFF(rd), after);
+		if ((instr & 63) == 0x09 && rd) setGprI(k, rd, after);
 		aStr(e, X5, X19, OFF(cpu.next));
 		return;
 	}
-	loadGpr(e, X6, rs);
-	if (op == 0x04 || op == 0x05) loadGpr(e, X7, rt);
-	stUses(k, rs);
 	bool link = op == 0x01 && (rt & 0x1E) == 0x10;
+	// (a link's write to r31 comes before the compare, which wants rs as it was)
+	int a = link ? X6 : gprIn(k, X6, rs, pending), b = X7;
+	if (link) loadGpr(e, X6, rs);
+	if (op == 0x04 || op == 0x05) b = gprIn(k, X7, rt, pending);
+	stUses(k, rs);
 	if (op == 0x04 || op == 0x05) stUses(k, rt);
 	if (link) stUses(k, 31);
 	stCommit(k, pending);
-	if (link) storeWordI(e, GPR_OFF(31), after);
+	if (link) setGprI(k, 31, after);
 	int cc;
 	if (op == 0x04 || op == 0x05) {
-		aCmp(e, X6, X7);
+		aCmp(e, a, b);
 		cc = op == 0x04 ? C_EQ : C_NE;
 	} else {
-		aCmp(e, X6, ZR);
+		aCmp(e, a, ZR);
 		cc = op == 0x06 ? C_LE : op == 0x07 ? C_GT : (rt & 1) ? C_PL : C_MI;
 	}
 	movI(e, X0, after);
@@ -877,7 +932,7 @@ static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
 	aLdr(e, X0, X19, OFF(cpu.sr));
 	slowAt(k, aTbz(e, X0, 30, NULL));
-	address(k, instr, 4);
+	address(k, instr, 4, pending);
 	if (op == 0x3A) {
 		aLdr(e, X0, X19, OFF(cpu.sr));
 		slowAt(k, aTbnz(e, X0, 16, NULL));
@@ -895,6 +950,7 @@ static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 		movI(e, X0, rt);
 		callC(e, (const void*) GTE_ReadDR);
 		aPop(e, X11, X30, 16);
+		cacheReload(k);
 		aStr(e, X0, X11, 0);
 		return;
 	}
@@ -905,6 +961,7 @@ static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 	movI(e, X0, rt);
 	aMov(e, X1, X5);
 	callC(e, (const void*) GTE_WriteDR);
+	cacheReload(k);
 }
 
 static void emitGte(struct Compile* k, uint32_t instr, int pending) {
@@ -919,6 +976,7 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 		aCselX(e, X21, X0, X21, C_LT);
 		movI(e, X0, instr);
 		callC(e, (const void*) GTE_Instruction);
+		cacheReload(k);
 		aSxtw(e, X0, X0);
 		aDp(e, A_ADD | W64, X0, X0, X21, S_LSL, 0);
 		aStrX(e, X0, X19, OFF(cpu.gteDone));
@@ -933,6 +991,7 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 		aDp(e, A_ADD | W64, X21, X21, X0, S_LSL, 0);
 		movI(e, X0, rd);
 		callC(e, (const void*) (rs == 0 ? GTE_ReadDR : GTE_ReadCR));
+		cacheReload(k);
 		aStr(e, X0, X19, OFF(cpu.ldValue));
 		storeWordI(e, OFF(cpu.ldReg), rt);
 		return;
@@ -945,17 +1004,19 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 	movI(e, X0, rd);
 	aMov(e, X1, X5);
 	callC(e, (const void*) (rs == 4 ? GTE_WriteDR : GTE_WriteCR));
+	cacheReload(k);
 }
 
 // The way in, the way out and the dispatcher, as jit_x64.h has them.
 static void emitShared(struct Psx* p, struct Jit* j) {
 	struct Emitter e = { j->arena, j->arena, j->arena + ARENA_SIZE };
 	j->enter = (void (*)(struct Psx*, int64_t, uint8_t*)) (void*) e.p;
-	aPush(&e, X29, X30, 80);
+	aPush(&e, X29, X30, 96);
 	aStp(&e, X19, X20, 16);
 	aStp(&e, X21, X22, 32);
 	aStp(&e, X23, X24, 48);
 	aStp(&e, X25, X26, 64);
+	aStp(&e, X27, X28, 80);
 	aMovX(&e, X19, X0);
 	aMovX(&e, X20, X1);
 	aLdrX(&e, X21, X19, OFF(cycles));
@@ -971,7 +1032,8 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	aLdp(&e, X21, X22, 32);
 	aLdp(&e, X23, X24, 48);
 	aLdp(&e, X25, X26, 64);
-	aPop(&e, X29, X30, 80);
+	aLdp(&e, X27, X28, 80);
+	aPop(&e, X29, X30, 96);
 	aRet(&e);
 	j->dispatch = e.p;
 	aCmpX(&e, X21, X22);

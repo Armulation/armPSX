@@ -57,6 +57,12 @@ static void loadGpr(struct Emitter* e, int host, int reg) {
 	}
 }
 
+// (Guest registers stay in memory here.)
+static void bCacheBegin(struct Compile* k, const struct Block* b) {
+	(void) k;
+	(void) b;
+}
+
 // The primitives jit.c's state uses.
 
 static void bAddCycles(struct Compile* k, int n) {
