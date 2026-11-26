@@ -435,7 +435,13 @@ int main(int argc, char** argv) {
 		p->exe = NULL;
 		first = (int) p->frames + 1;
 	}
+	// PSXRUN_FROM=n: the fps and CPU time count from frame n on (as lrshot's LR_FROM)
+	int from = getenv("PSXRUN_FROM") ? atoi(getenv("PSXRUN_FROM")) : 0;
 	for (int i = first; i <= frames; i++) {
+		if (i == from) {
+			start = clock();
+			clock_gettime(CLOCK_MONOTONIC, &wallStart);
+		}
 		p->sio.pad[0].buttons = pressed(getenv("PSXRUN_PRESS"), i);
 		if (p->sio.pad[0].gun) {
 			uint16_t b = p->sio.pad[0].buttons;
@@ -557,7 +563,7 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "jit: %llu entries, %llu declined, %llu compiled, %llu stale, %llu uncached, %llu flushes\n",
 			(unsigned long long) s[0], (unsigned long long) s[1], (unsigned long long) s[2], (unsigned long long) s[3], (unsigned long long) s[4], (unsigned long long) s[5]);
 	}
-	fprintf(stderr, "%d frames in %.2f s (%.1f fps), %.2f s CPU, pc %08x\n", frames, secs, frames / secs, cpu, p->cpu.pc);
+	fprintf(stderr, "%d frames in %.2f s (%.1f fps), %.2f s CPU, pc %08x\n", frames, secs, (from > first ? frames - from + 1 : frames) / secs, cpu, p->cpu.pc);
 	if (getenv("PSXRUN_STATE")) {
 		fprintf(stderr, "sr %08x cause %08x epc %08x istat %03x imask %03x dicr %08x\n", p->cpu.sr, p->cpu.cause, p->cpu.epc, p->iStat, p->iMask, p->dma.dicr);
 		fprintf(stderr, "gpu inCommand %d code %08x fifo %d drawTime %d dmaControl %u fifo0 %08x rw %u,%u %ux%u cur %u,%u\n", p->gpu.inCommand, p->gpu.inCommandCode, p->gpu.fifoCount, p->gpu.drawTime, p->gpu.dmaControl, p->gpu.fifo[p->gpu.fifoRead & 31], p->gpu.rwX, p->gpu.rwY, p->gpu.rwW, p->gpu.rwH, p->gpu.rwCurX, p->gpu.rwCurY);
