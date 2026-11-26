@@ -1064,8 +1064,10 @@ struct GpuThread {
 	pthread_t thread, thread1;
 	pthread_mutex_t lock;
 	pthread_cond_t work, done;
-	_Atomic unsigned head, head1, tail;  // jobs done by each drawing thread (by the batch), jobs queued
+	_Atomic unsigned head, head1;  // jobs done by each drawing thread (by the batch)
 	atomic_bool sleeping, sleeping1, syncing, quit;
+	_Alignas(64) _Atomic unsigned tail;  // jobs queued
+	unsigned seen;  // the emulation's: jobs it last saw done (they can only be more by now)
 	bool two;
 	// Each drawing thread's jobs done, job by job for the other, on lines of their own
 	_Alignas(64) _Atomic unsigned progress0;
@@ -1103,22 +1105,37 @@ static void wake(struct GpuThread* t) {
 	}
 }
 
-static void publish(struct GpuThread* t, const struct GpuJob* j) {
-	unsigned tail = atomic_load(&t->tail);
-	while (tail - consumed(t) == JOBS) sched_yield();
-	t->jobs[tail % JOBS] = *j;
-	atomic_store(&t->tail, tail + 1);
+// The next job's place in the ring, once there's room; publish passes it on.
+static struct GpuJob* reserve(struct GpuThread* t) {
+	unsigned tail = atomic_load_explicit(&t->tail, memory_order_relaxed);
+	while (tail - t->seen == JOBS) {
+		t->seen = consumed(t);
+		if (tail - t->seen == JOBS) sched_yield();
+	}
+	return &t->jobs[tail % JOBS];
+}
+
+static void publish(struct GpuThread* t) {
+	unsigned tail = atomic_load_explicit(&t->tail, memory_order_relaxed) + 1;
+	atomic_store(&t->tail, tail);
 	// A sleeping drawing thread is woken for a batch, not each job
-	if (tail + 1 - consumed(t) >= 64) wake(t);
+	if (tail - t->seen >= 64) {
+		t->seen = consumed(t);
+		if (tail - t->seen >= 64) wake(t);
+	}
 }
 
 static void flushWrites(struct Psx* p) {
 	struct GpuThread* t = p->gpuThread;
 	if (!t->writeCount) return;
-	struct GpuJob j = { JOB_VRAM_WRITE, (uint8_t) t->writeCount, false, 0, 0, 0, { 0 } };
-	memcpy(j.w, t->writes, (size_t) t->writeCount * 4);
+	struct GpuJob* j = reserve(t);
+	j->type = JOB_VRAM_WRITE;
+	j->len = (uint8_t) t->writeCount;
+	j->fieldReadout = false;
+	j->cc = j->displayMode = j->displayY = 0;
+	memcpy(j->w, t->writes, (size_t) t->writeCount * 4);
 	t->writeCount = 0;
-	publish(t, &j);
+	publish(t);
 }
 
 static void glJob(struct Psx* p, int type, const uint32_t* w, int len, uint32_t cc);
@@ -1133,9 +1150,15 @@ static void queueJob(struct Psx* p, int type, const uint32_t* w, int len, uint32
 		return;
 	}
 	flushWrites(p);
-	struct GpuJob j = { (uint8_t) type, (uint8_t) len, p->gpu.fieldReadout, cc, p->gpu.displayMode, p->gpu.displayY, { 0 } };
-	memcpy(j.w, w, (size_t) len * 4);
-	publish(t, &j);
+	struct GpuJob* j = reserve(t);
+	j->type = (uint8_t) type;
+	j->len = (uint8_t) len;
+	j->fieldReadout = p->gpu.fieldReadout;
+	j->cc = cc;
+	j->displayMode = p->gpu.displayMode;
+	j->displayY = p->gpu.displayY;
+	memcpy(j->w, w, (size_t) len * 4);
+	publish(t);
 }
 
 // Everything queued is drawn.
