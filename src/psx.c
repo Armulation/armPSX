@@ -189,17 +189,26 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	STATE(s, p->frames);
 	STATE(s, p->frameStart);
 	// The pads' kinds, and which cards and multitaps are in, stay as they are plugged in
-	bool dualShock[2][4], card[2], tap[2];
+	struct Pad* pads[8];
+	bool kinds[8][3], card[2], tap[2];
 	for (int i = 0; i < 2; i++) {
-		dualShock[i][0] = p->sio.pad[i].dualShock;
-		for (int k = 0; k < 3; k++) dualShock[i][k + 1] = p->sio.tap[i].pad[k].dualShock;
+		pads[i * 4] = &p->sio.pad[i];
+		for (int k = 0; k < 3; k++) pads[i * 4 + k + 1] = &p->sio.tap[i].pad[k];
 		card[i] = p->sio.card[i].present;
 		tap[i] = p->sio.tap[i].on;
 	}
+	for (int i = 0; i < 8; i++) {
+		kinds[i][0] = pads[i]->dualShock;
+		kinds[i][1] = pads[i]->mouse;
+		kinds[i][2] = pads[i]->negcon;
+	}
 	STATE(s, p->sio);
+	for (int i = 0; i < 8; i++) {
+		pads[i]->dualShock = kinds[i][0];
+		pads[i]->mouse = kinds[i][1];
+		pads[i]->negcon = kinds[i][2];
+	}
 	for (int i = 0; i < 2; i++) {
-		p->sio.pad[i].dualShock = dualShock[i][0];
-		for (int k = 0; k < 3; k++) p->sio.tap[i].pad[k].dualShock = dualShock[i][k + 1];
 		p->sio.card[i].present = card[i];
 		p->sio.tap[i].on = tap[i];
 	}

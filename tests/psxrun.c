@@ -307,6 +307,12 @@ int main(int argc, char** argv) {
 	int taps = getenv("PSXRUN_TAP") ? atoi(getenv("PSXRUN_TAP")) : 0;
 	p->sio.tap[0].on = taps & 1;
 	p->sio.tap[1].on = taps & 2;
+	// PSXRUN_PAD=negcon or mouse: that in port 1 (a NeGcon's twist centred)
+	if (getenv("PSXRUN_PAD")) {
+		p->sio.pad[0].negcon = !strcmp(getenv("PSXRUN_PAD"), "negcon");
+		p->sio.pad[0].mouse = !strcmp(getenv("PSXRUN_PAD"), "mouse");
+		p->sio.pad[0].twist = 128;
+	}
 	// PSXRUN_DUALSHOCK=1: a DualShock in port 1 (PSXRUN_ANALOG=1: in analog mode), sticks centred
 	p->sio.pad[0].dualShock = getenv("PSXRUN_DUALSHOCK") && strcmp(getenv("PSXRUN_DUALSHOCK"), "0");
 	p->sio.pad[0].analogMode = getenv("PSXRUN_ANALOG") && strcmp(getenv("PSXRUN_ANALOG"), "0");

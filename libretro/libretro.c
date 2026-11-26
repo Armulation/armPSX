@@ -35,7 +35,9 @@ static float lastAspect;
 // The controllers: the digital pad (the default) or a DualShock, and the frontend's rumble
 #define PAD_DIGITAL RETRO_DEVICE_JOYPAD
 #define PAD_DUALSHOCK RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0)
-static bool padDualShock[8];
+#define PAD_MOUSE RETRO_DEVICE_MOUSE
+#define PAD_NEGCON RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0)
+static unsigned padKind[8] = { PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL };
 static struct retro_rumble_interface rumble;
 // Memory card 2, in a file of its own: written a second after the game last wrote to it
 static char card2Path[4096];
@@ -122,9 +124,11 @@ void retro_set_environment(retro_environment_t cb) {
 	static const struct retro_controller_description pads[] = {
 		{ "PlayStation Controller", PAD_DIGITAL },
 		{ "DualShock", PAD_DUALSHOCK },
+		{ "PlayStation Mouse", PAD_MOUSE },
+		{ "NeGcon", PAD_NEGCON },
 	};
 	static const struct retro_controller_info ports[] = {
-		{ pads, 2 }, { pads, 2 }, { pads, 2 }, { pads, 2 }, { pads, 2 }, { pads, 2 }, { pads, 2 }, { pads, 2 }, { NULL, 0 },
+		{ pads, 4 }, { pads, 4 }, { pads, 4 }, { pads, 4 }, { pads, 4 }, { pads, 4 }, { pads, 4 }, { pads, 4 }, { NULL, 0 },
 	};
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) ports);
 	static const struct retro_variable options[] = {
@@ -158,12 +162,18 @@ void retro_set_audio_sample(retro_audio_sample_t cb) {}
 void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { audio_batch_cb = cb; }
 void retro_set_input_poll(retro_input_poll_t cb) { input_poll_cb = cb; }
 void retro_set_input_state(retro_input_state_t cb) { input_state_cb = cb; }
-// Each player's controller: the digital pad unless a DualShock is chosen.
+static void setKind(struct Pad* d, unsigned kind) {
+	d->dualShock = kind == PAD_DUALSHOCK;
+	d->mouse = kind == PAD_MOUSE;
+	d->negcon = kind == PAD_NEGCON;
+}
+
+// Each player's controller: the digital pad unless another is chosen.
 void retro_set_controller_port_device(unsigned port, unsigned device) {
 	if (port >= 8) return;
-	padDualShock[port] = device == PAD_DUALSHOCK;
+	padKind[port] = device;
 	struct Pad* d = psx ? sioPlayer(psx, (int) port) : NULL;
-	if (d) d->dualShock = padDualShock[port];
+	if (d) setKind(d, device);
 }
 
 void retro_init(void) {}
@@ -565,7 +575,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	for (int i = 0; i < 8; i++) {
 		struct Pad* d = sioPlayer(psx, i);
 		if (!d) continue;
-		d->dualShock = padDualShock[i];
+		setKind(d, padKind[i]);
 		d->analogMode = analogStart;
 		memset(d->axes, 128, sizeof d->axes);
 	}
@@ -649,6 +659,32 @@ static void readDualShock(unsigned port, struct Pad* d) {
 	sioPadInput(d);
 }
 
+static void readMouse(unsigned port, struct Pad* d) {
+	int dx = input_state_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X);
+	int dy = input_state_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y);
+	uint8_t buttons = (input_state_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_RIGHT) ? 1 : 0) |
+	                  (input_state_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT) ? 2 : 0);
+	sioMouseInput(d, dx, dy, buttons);
+	sioPadInput(d);
+}
+
+// An analog button: the trigger's travel when the frontend has it, else all or nothing.
+static uint8_t analogButton(unsigned port, unsigned trigger, unsigned button) {
+	int v = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_BUTTON, trigger);
+	if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, button) || input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, trigger)) v = 32767;
+	return (uint8_t) (v * 255 / 32767);
+}
+
+// A NeGcon on a RetroPad: the left stick twists it, Cross (or R2) is I, Square (or L2) II, L1 its L;
+// Circle A, Triangle B, R1 its R.
+static void readNegcon(unsigned port, struct Pad* d) {
+	d->buttons &= 0x38F8;
+	d->twist = padAxis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+	d->analog[0] = analogButton(port, RETRO_DEVICE_ID_JOYPAD_R2, RETRO_DEVICE_ID_JOYPAD_B);
+	d->analog[1] = analogButton(port, RETRO_DEVICE_ID_JOYPAD_L2, RETRO_DEVICE_ID_JOYPAD_Y);
+	d->analog[2] = input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L) ? 255 : 0;
+}
+
 // The DualShocks' motors to the frontend's rumble, when they change.
 static void padRumble(void) {
 	static uint8_t was[8][2];
@@ -672,6 +708,8 @@ void retro_run(void) {
 		if (!d) break;
 		d->buttons = readPad(port);
 		if (d->dualShock) readDualShock(port, d);
+		if (d->mouse) readMouse(port, d);
+		if (d->negcon) readNegcon(port, d);
 	}
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) liveOptions();

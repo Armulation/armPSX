@@ -19,6 +19,76 @@ static uint32_t bitClocks(struct Sio* s) {
 // of its acknowledge pulse, 0 for none.
 static void dualShockByte(struct Pad* d, uint8_t in);
 
+// The mouse's and the NeGcon's replies (Mednafen's mouse.cpp and negcon.cpp).
+static int mouseByte(struct Pad* d, uint8_t in) {
+	if (d->phase == 0) {
+		if (in != 0x01) {
+			d->phase = -1;
+		} else {
+			d->tx[0] = 0x12;
+			d->txPos = 0;
+			d->txCount = 1;
+			d->phase++;
+		}
+	} else if (d->phase == 1) {
+		d->command = in;
+		d->phase++;
+		d->tx[0] = 0x5A;
+		if (in == 0x42) {
+			int32_t x = d->mouseX < -128 ? -128 : d->mouseX > 127 ? 127 : d->mouseX;
+			int32_t y = d->mouseY < -128 ? -128 : d->mouseY > 127 ? 127 : d->mouseY;
+			d->tx[1] = 0xFF;
+			d->tx[2] = (uint8_t) (0xFC ^ (d->mouseButtons << 2));
+			d->tx[3] = (uint8_t) x;
+			d->tx[4] = (uint8_t) y;
+			d->mouseX -= x;
+			d->mouseY -= y;
+			d->mouseButtons &= d->mouseHeld;
+			d->mouseIdle = 0;
+			d->txPos = 0;
+			d->txCount = 5;
+		} else {
+			d->phase = -1;
+			d->txPos = d->txCount = 0;
+		}
+	}
+	return d->txCount ? 0x40 : 0;
+}
+
+static int negconByte(struct Pad* d, uint8_t in) {
+	int delay = 0;
+	if (d->phase == 0) {
+		if (in != 0x01) {
+			d->phase = -1;
+		} else {
+			d->tx[0] = 0x23;
+			d->txPos = 0;
+			d->txCount = 1;
+			d->phase++;
+			delay = 256;
+		}
+	} else if (d->phase == 1) {
+		d->command = in;
+		d->phase++;
+		d->tx[0] = 0x5A;
+		if (in == 0x42) {
+			d->tx[1] = 0xFF ^ (uint8_t) d->buttons;
+			d->tx[2] = 0xFF ^ (uint8_t) (d->buttons >> 8);
+			d->tx[3] = d->twist;
+			memcpy(d->tx + 4, d->analog, 3);
+			d->txPos = 0;
+			d->txCount = 7;
+			delay = 256;
+		} else {
+			d->phase = -1;
+			d->txPos = d->txCount = 0;
+		}
+	} else if (d->phase == 2 && d->txCount > 0) {
+		delay = 128;
+	}
+	return delay;
+}
+
 static int padByte(struct Pad* d, uint8_t in, uint8_t* out) {
 	if (!d->dtr) return 0;
 	if (d->txCount) {
@@ -26,6 +96,8 @@ static int padByte(struct Pad* d, uint8_t in, uint8_t* out) {
 		d->txPos++;
 		d->txCount--;
 	}
+	if (d->mouse) return mouseByte(d, in);
+	if (d->negcon) return negconByte(d, in);
 	if (d->dualShock) {
 		dualShockByte(d, in);
 		return d->txCount ? 0x40 : 0;
@@ -197,6 +269,23 @@ static void analogButton(struct Pad* d) {
 
 void sioPadInput(struct Pad* d) {
 	if (d->dualShock) analogButton(d);
+	// A mouse not read for a quarter of a second forgets its motion (Mednafen's clear_timeout)
+	if (d->mouse && ++d->mouseIdle >= 15) {
+		d->mouseIdle = 0;
+		d->mouseX = d->mouseY = 0;
+		d->mouseButtons &= d->mouseHeld;
+	}
+}
+
+void sioMouseInput(struct Pad* d, int dx, int dy, uint8_t buttons) {
+	d->mouseX += dx;
+	d->mouseY += dy;
+	if (d->mouseX > 30 * 127) d->mouseX = 30 * 127;
+	if (d->mouseX < 30 * -128) d->mouseX = 30 * -128;
+	if (d->mouseY > 30 * 127) d->mouseY = 30 * 127;
+	if (d->mouseY < 30 * -128) d->mouseY = 30 * -128;
+	d->mouseButtons |= buttons;
+	d->mouseHeld = buttons;
 }
 
 void sioPadRumble(const struct Pad* d, uint8_t* large, uint8_t* small) {
@@ -238,6 +327,10 @@ void sioPowerPads(struct Psx* p) {
 		memset(d, 0, sizeof *d);
 		d->buttons = keep.buttons;
 		d->dualShock = keep.dualShock;
+		d->mouse = keep.mouse;
+		d->negcon = keep.negcon;
+		d->twist = keep.twist;
+		memcpy(d->analog, keep.analog, sizeof d->analog);
 		memcpy(d->axes, keep.axes, sizeof d->axes);
 		d->analogButton = d->analogButtonWas = keep.analogButton;
 		d->analogMode = keep.analogMode;  // (as the frontend set it to start)

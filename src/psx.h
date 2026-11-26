@@ -120,6 +120,12 @@ struct Pad {
 	int phase, txPos, txCount;
 	uint8_t command, tx[8];
 	bool dtr;
+	// Or a mouse (Mednafen's mouse.cpp): motion gathered since it was last read, buttons (bit 0 right,
+	// bit 1 left) held or pressed since; or a NeGcon (negcon.cpp): its twist and analog I, II and L
+	bool mouse, negcon;
+	int32_t mouseX, mouseY;
+	uint8_t mouseButtons, mouseHeld, mouseIdle;
+	uint8_t twist, analog[3];
 };
 
 struct Memcard {
@@ -335,6 +341,8 @@ void sioPowerPads(struct Psx* p);
 struct Pad* sioPlayer(struct Psx* p, int n);
 // After a frame's input: a DualShock's Analog button changes its mode.
 void sioPadInput(struct Pad* d);
+// A mouse's motion and buttons (bit 0 right, bit 1 left) this frame.
+void sioMouseInput(struct Pad* d, int dx, int dy, uint8_t buttons);
 // A DualShock's motors as the game drives them (0-255): the large one and the small one.
 void sioPadRumble(const struct Pad* d, uint8_t* large, uint8_t* small);
 
