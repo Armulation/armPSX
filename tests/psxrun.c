@@ -286,6 +286,13 @@ int main(int argc, char** argv) {
 		image = NULL;
 	}
 	sioFormatCard(&p->sio.card[0]);
+	// PSXRUN_PROGRESSIVE=1: 480i drawn and shown whole
+	p->gpu.progressive = getenv("PSXRUN_PROGRESSIVE") && strcmp(getenv("PSXRUN_PROGRESSIVE"), "0");
+	// PSXRUN_NTSC=1: a PAL game at NTSC timing
+	if (getenv("PSXRUN_NTSC")) {
+		p->pal = false;
+		p->gpu.forceNtsc = true;
+	}
 	// PSXRUN_CARD1=file, PSXRUN_CARD2=file: the cards from those files (card 2 is in only then),
 	// written back to file.out at the end when the game wrote to them
 	const char* cardFiles[2] = { getenv("PSXRUN_CARD1"), getenv("PSXRUN_CARD2") };

@@ -31,6 +31,7 @@ static struct retro_hw_render_callback hw;
 static struct Gles* gles;
 static int glScale = 1;
 static int lastW, lastH;
+static float lastAspect;
 // The controllers: the digital pad (the default) or a DualShock, and the frontend's rumble
 #define PAD_DIGITAL RETRO_DEVICE_JOYPAD
 #define PAD_DUALSHOCK RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0)
@@ -133,6 +134,10 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_cd_audio", "CD audio (the disc's music and voices); On|Off" },
 		{ "armpsx_renderer", "Renderer (restart); Software|OpenGL|Vulkan" },
 		{ "armpsx_resolution", "Internal resolution (OpenGL); 1x|2x|3x|4x|5x|6x|7x|8x" },
+		{ "armpsx_aspect", "Aspect ratio; 4:3|16:9|Native pixels" },
+		{ "armpsx_crop", "Crop the overscan (software renderer); Off|On" },
+		{ "armpsx_progressive", "Interlaced games drawn and shown whole, without combing (restart); Off|On" },
+		{ "armpsx_ntsc", "PAL games at NTSC timing, 60 Hz (restart); Off|On" },
 		{ "armpsx_colors", "Picture colours (restart; 24-bit for movies' full colour); 16-bit|24-bit" },
 		{ "armpsx_analog_start", "DualShock starts in analog mode (restart); Off|On" },
 		{ "armpsx_analog_combo", "DualShock Analog button: hold L3+R3; On|Off" },
@@ -185,6 +190,19 @@ static bool loadBios(char region) {
 static const char* option(const char* key) {
 	struct retro_variable v = { key, NULL };
 	return environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) ? v.value : NULL;
+}
+
+static bool isOn(const char* key) {
+	const char* value = option(key);
+	return value && !strcmp(value, "On");
+}
+
+// The picture's aspect ratio for a width by height picture.
+static float aspect(int width, int height) {
+	const char* value = option("armpsx_aspect");
+	if (value && !strcmp(value, "16:9")) return 16.0f / 9.0f;
+	if (value && !strcmp(value, "Native pixels")) return (float) width / (float) height;
+	return 4.0f / 3.0f;
 }
 
 static void cdAudioOption(void) {
@@ -519,6 +537,11 @@ bool retro_load_game(const struct retro_game_info* game) {
 	const char* region = option("armpsx_region");
 	if (region && strcmp(region, "Auto")) psx->region = !strcmp(region, "PAL") ? 'E' : !strcmp(region, "NTSC-J") ? 'I' : 'A';
 	psx->pal = psx->region == 'E';
+	psx->gpu.progressive = isOn("armpsx_progressive");
+	if (psx->pal && isOn("armpsx_ntsc")) {
+		psx->pal = false;
+		psx->gpu.forceNtsc = true;
+	}
 	if (!loadBios(psx->region)) {
 		log_cb(RETRO_LOG_ERROR, "armPSX: no BIOS in the system folder (scph5501.bin, scph5502.bin, scph5500.bin, ...)\n");
 		return false;
@@ -651,8 +674,10 @@ void retro_run(void) {
 	if (glr) {
 		int w, h;
 		glrPictureFramebuffer(glr, &w, &h);
-		if (w != lastW || h != lastH) {
-			struct retro_game_geometry g = { w, h, 1024 * 8, 576 * 8, 4.0f / 3.0f };
+		float ratio = aspect(w, h);
+		if (w != lastW || h != lastH || ratio != lastAspect) {
+			struct retro_game_geometry g = { w, h, 1024 * 8, 576 * 8, ratio };
+			lastAspect = ratio;
 			environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
 			lastW = w;
 			lastH = h;
@@ -665,9 +690,21 @@ void retro_run(void) {
 		return;
 	}
 	int w, h, pitch;
-	const void* frame = gpuPicture(psx, &w, &h, &pitch);
-	if (w != lastW || h != lastH) {
-		struct retro_game_geometry g = { w, h, 768, 576, 4.0f / 3.0f };
+	const uint8_t* frame = gpuPicture(psx, &w, &h, &pitch);
+	if (isOn("armpsx_crop")) {
+		// To the display mode's width, and the lines games mostly use (224 or 256, twice that for 480i)
+		static const int widths[4] = { 256, 320, 512, 640 };
+		int width = (psx->gpu.displayMode & 0x40) ? 368 : widths[psx->gpu.displayMode & 3];
+		int interlace = h > 288, y = (psx->pal ? 16 : 8) << interlace;
+		int x = w > width ? (w - width) / 2 : 0;
+		frame += (size_t) y * pitch + (size_t) x * (psx->picture565 ? 2 : 4);
+		w -= x * 2;
+		h -= y * 2;
+	}
+	float ratio = aspect(w, h);
+	if (w != lastW || h != lastH || ratio != lastAspect) {
+		lastAspect = ratio;
+		struct retro_game_geometry g = { w, h, 768, 576, ratio };
 		environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
 		lastW = w;
 		lastH = h;

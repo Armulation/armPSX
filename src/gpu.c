@@ -133,7 +133,7 @@ ALWAYS uint16_t texel(struct Gpu* g, bool draw, int texMode, uint32_t u, uint32_
 }
 
 ALWAYS bool lineSkip(struct Gpu* g, unsigned y) {
-	return (g->displayMode & 0x24) == 0x24 && !g->drawDisplayed && (y & 1) == ((g->displayY + g->fieldReadout) & 1);
+	return (g->displayMode & 0x24) == 0x24 && !g->drawDisplayed && !g->progressive && (y & 1) == ((g->displayY + g->fieldReadout) & 1);
 }
 
 static void invalidateTexCache(struct Gpu* g) {
@@ -537,7 +537,7 @@ static void setTpage(struct Gpu* g, uint32_t w) {
 }
 
 static int glSkip(const struct Gpu* g) {
-	return (g->displayMode & 0x24) == 0x24 && !g->drawDisplayed ? (int) ((g->displayY + g->fieldReadout) & 1) : -1;
+	return (g->displayMode & 0x24) == 0x24 && !g->drawDisplayed && !g->progressive ? (int) ((g->displayY + g->fieldReadout) & 1) : -1;
 }
 
 static struct GlrState glState(const struct Gpu* g, int blend, int texMode, uint32_t clut) {
@@ -1810,8 +1810,15 @@ void gpuWrite(struct Psx* p, uint32_t address, uint32_t v) {
 	case 0x07:
 		g->vStart = v & 0x3FF;
 		g->vEnd = (v >> 10) & 0x3FF;
+		// A PAL game's lines centred in an NTSC field, ending before its last line
+		if (g->forceNtsc && g->vEnd > 256) {
+			int32_t height = (int32_t) g->vEnd - (int32_t) g->vStart;
+			if (height > 250) height = 250;
+			g->vStart = (uint32_t) (136 - height / 2);
+			g->vEnd = g->vStart + (uint32_t) height;
+		}
 		break;
-	case 0x08: g->displayMode = v & 0xFF; break;
+	case 0x08: g->displayMode = v & (g->forceNtsc ? 0xF7 : 0xFF); break;
 	case 0x09:
 		g->texDisableAllowChange = v & 1;
 		queueJob(p, JOB_GP1, &v, 1, command);
@@ -1972,17 +1979,22 @@ static void outputLine(struct Psx* p) {
 	}
 	if (xe > dmw) xe = dmw;
 	if (g->inVblank || g->displayOff) xs = xe = 0;
-	g->lineWidth[line] = dmw - dmpa * 2;
+	g->lineWidth[line] = g->lineWidth[line ^ (interlace && g->progressive)] = dmw - dmpa * 2;
 	bool mode24 = g->displayMode & 0x10;
-	// The GL renderer's picture is the one shown: the software one isn't made, unless asked for
-	if (p->gpuGl && !p->softPicture) {
-	} else if (p->gpuThread) {
-		uint32_t w[7] = { offset, g->curLineY, (uint32_t) xs, (uint32_t) xe, (uint32_t) dmw, (uint32_t) fbx, mode24 | p->picture565 << 1 };
-		queueJob(p, JOB_LINE, w, 7, 0);
-	} else if (p->picture565) {
-		linePixels565((uint16_t*) g->frame + offset, &g->vram[g->curLineY * 1024], xs, xe, dmw, fbx, mode24);
-	} else {
-		linePixels(g->frame + offset, &g->vram[g->curLineY * 1024], xs, xe, dmw, fbx, mode24);
+	// The GL renderer's picture is the one shown: the software one isn't made, unless asked for. Made
+	// progressive, 480i shows the other field's line too.
+	for (int other = 0; other <= (interlace && g->progressive); other++) {
+		uint32_t at = other ? (uint32_t) ((line ^ 1) * FB_WIDTH + (DRXBO - dmpa)) : offset;
+		uint32_t y = other ? (g->curLineY - g->fieldReadout + !g->fieldReadout) & 0x1FF : g->curLineY;
+		if (p->gpuGl && !p->softPicture) {
+		} else if (p->gpuThread) {
+			uint32_t w[7] = { at, y, (uint32_t) xs, (uint32_t) xe, (uint32_t) dmw, (uint32_t) fbx, mode24 | p->picture565 << 1 };
+			queueJob(p, JOB_LINE, w, 7, 0);
+		} else if (p->picture565) {
+			linePixels565((uint16_t*) g->frame + at, &g->vram[y * 1024], xs, xe, dmw, fbx, mode24);
+		} else {
+			linePixels(g->frame + at, &g->vram[y * 1024], xs, xe, dmw, fbx, mode24);
+		}
 	}
 	g->frameX = DRXBO;
 	g->frameW = dmw - dmpa * 2;
