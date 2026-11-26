@@ -289,6 +289,14 @@ int main(int argc, char** argv) {
 		p->pal = p->region == 'E';
 		image = NULL;
 	}
+	// PSXRUN_DISC=image: that disc in the drive while an EXE runs (ps1-tests' cdrom tests)
+	if (image && getenv("PSXRUN_DISC")) {
+		p->disc = discOpen(getenv("PSXRUN_DISC"));
+		if (!p->disc) {
+			fprintf(stderr, "can't read the disc %s\n", getenv("PSXRUN_DISC"));
+			return 1;
+		}
+	}
 	sioFormatCard(&p->sio.card[0]);
 	// PSXRUN_PROGRESSIVE=1: 480i drawn and shown whole
 	p->gpu.progressive = getenv("PSXRUN_PROGRESSIVE") && strcmp(getenv("PSXRUN_PROGRESSIVE"), "0");
