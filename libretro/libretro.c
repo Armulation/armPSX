@@ -64,8 +64,8 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	bool pal = psx && psx->pal;
 	info->geometry.base_width = 320;
 	info->geometry.base_height = pal ? 288 : 240;
-	info->geometry.max_width = hw.context_type ? 1024 * 8 : 768;
-	info->geometry.max_height = hw.context_type ? 576 * 8 : 576;
+	info->geometry.max_width = hw.context_type ? 1024 * 16 : 768;
+	info->geometry.max_height = hw.context_type ? 576 * 16 : 576;
 	info->geometry.aspect_ratio = 4.0f / 3.0f;
 	// Mednafen's rates: 53693182 / (3412.5 * 262.5) NTSC, 53203425 / (3405 * 312.5) PAL
 	info->timing.fps = pal ? 53203425.0 / (3405.0 * 312.5) : 53693182.0 / (3412.5 * 262.5);
@@ -155,7 +155,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_cd_preload", "Preload the disc image into memory (restart); Off|On" },
 		{ "armpsx_cd_audio", "CD audio (the disc's music and voices); On|Off" },
 		{ "armpsx_renderer", "Renderer (restart); Software|OpenGL|Vulkan" },
-		{ "armpsx_resolution", "Internal resolution (OpenGL); 1x|2x|3x|4x|5x|6x|7x|8x" },
+		{ "armpsx_resolution", "Internal resolution (OpenGL and Vulkan; above 8x needs a large GPU); 1x|2x|3x|4x|5x|6x|7x|8x|10x|12x|16x" },
 		{ "armpsx_pgxp", "PGXP: precise 3D (OpenGL and Vulkan; Memory + CPU is slower, steadier); Off|Memory|Memory + CPU" },
 		{ "armpsx_pgxp_perspective", "PGXP perspective-correct textures; On|Off" },
 		{ "armpsx_pgxp_cache", "PGXP vertex cache (finds more vertices, may misplace some); Off|On" },
@@ -914,7 +914,7 @@ void retro_run(void) {
 		glrPictureFramebuffer(glr, &w, &h);
 		float ratio = aspect(w, h);
 		if (w != lastW || h != lastH || ratio != lastAspect) {
-			struct retro_game_geometry g = { w, h, 1024 * 8, 576 * 8, ratio };
+			struct retro_game_geometry g = { w, h, 1024 * 16, 576 * 16, ratio };
 			lastAspect = ratio;
 			environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
 			lastW = w;
