@@ -130,6 +130,15 @@ struct Memcard {
 	uint32_t address;
 };
 
+// A multitap in a port (Mednafen's multitap.cpp): sub-port A is the port's own pad and card, B-D its
+// pads here. Its full read mode gives all four pads' replies in one transfer.
+struct Tap {
+	bool on, dtr, mcMode, full, fullSetting, prevFull, commandError;
+	int selected, byteCounter;
+	uint8_t command, fmDp, sb[4][8], buffer[4][8];
+	struct Pad pad[3];
+};
+
 struct Sio {
 	uint32_t mode, control, baud;
 	uint8_t txBuffer, rxBuffer;
@@ -137,6 +146,7 @@ struct Sio {
 	int64_t doneAt, dsrAt, dsrUntil;
 	struct Pad pad[2];
 	struct Memcard card[2];
+	struct Tap tap[2];
 	uint16_t sio1[3];  // mode, control, baud
 };
 
@@ -320,6 +330,9 @@ void sioRun(struct Psx* p);
 void sioFormatCard(struct Memcard* c);
 // The pads as at power-on (their kind and what's pressed kept).
 void sioPowerPads(struct Psx* p);
+// Player n's pad (0-7): port 1's, then its multitap's, then port 2's and its multitap's; NULL when
+// it isn't plugged in.
+struct Pad* sioPlayer(struct Psx* p, int n);
 // After a frame's input: a DualShock's Analog button changes its mode.
 void sioPadInput(struct Pad* d);
 // A DualShock's motors as the game drives them (0-255): the large one and the small one.

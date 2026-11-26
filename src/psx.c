@@ -188,13 +188,20 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	STATE(s, p->hretrace);
 	STATE(s, p->frames);
 	STATE(s, p->frameStart);
-	// The pads' kinds, and which cards are in, stay as they are plugged in
-	bool dualShock[2] = { p->sio.pad[0].dualShock, p->sio.pad[1].dualShock };
-	bool card[2] = { p->sio.card[0].present, p->sio.card[1].present };
+	// The pads' kinds, and which cards and multitaps are in, stay as they are plugged in
+	bool dualShock[2][4], card[2], tap[2];
+	for (int i = 0; i < 2; i++) {
+		dualShock[i][0] = p->sio.pad[i].dualShock;
+		for (int k = 0; k < 3; k++) dualShock[i][k + 1] = p->sio.tap[i].pad[k].dualShock;
+		card[i] = p->sio.card[i].present;
+		tap[i] = p->sio.tap[i].on;
+	}
 	STATE(s, p->sio);
 	for (int i = 0; i < 2; i++) {
-		p->sio.pad[i].dualShock = dualShock[i];
+		p->sio.pad[i].dualShock = dualShock[i][0];
+		for (int k = 0; k < 3; k++) p->sio.tap[i].pad[k].dualShock = dualShock[i][k + 1];
 		p->sio.card[i].present = card[i];
+		p->sio.tap[i].on = tap[i];
 	}
 	gteState(s);
 	gpuState(p, s);

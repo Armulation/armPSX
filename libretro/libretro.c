@@ -35,7 +35,7 @@ static float lastAspect;
 // The controllers: the digital pad (the default) or a DualShock, and the frontend's rumble
 #define PAD_DIGITAL RETRO_DEVICE_JOYPAD
 #define PAD_DUALSHOCK RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0)
-static bool padDualShock[2];
+static bool padDualShock[8];
 static struct retro_rumble_interface rumble;
 // Memory card 2, in a file of its own: written a second after the game last wrote to it
 static char card2Path[4096];
@@ -123,7 +123,9 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "PlayStation Controller", PAD_DIGITAL },
 		{ "DualShock", PAD_DUALSHOCK },
 	};
-	static const struct retro_controller_info ports[] = { { pads, 2 }, { pads, 2 }, { NULL, 0 } };
+	static const struct retro_controller_info ports[] = {
+		{ pads, 2 }, { pads, 2 }, { pads, 2 }, { pads, 2 }, { pads, 2 }, { pads, 2 }, { pads, 2 }, { pads, 2 }, { NULL, 0 },
+	};
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) ports);
 	static const struct retro_variable options[] = {
 		{ "armpsx_mode", "Mode (restart); Fast|Balanced|Exact" },
@@ -142,6 +144,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_ntsc", "PAL games at NTSC timing, 60 Hz (restart); Off|On" },
 		{ "armpsx_colors", "Picture colours (restart; 24-bit for movies' full colour); 16-bit|24-bit" },
 		{ "armpsx_analog_start", "DualShock starts in analog mode (restart); Off|On" },
+		{ "armpsx_multitap", "Multitap (players 1-4 on port 1, the next on port 2; restart); Off|Port 1|Port 2|Both" },
 		{ "armpsx_analog_combo", "DualShock Analog button: hold L3+R3; On|Off" },
 		{ "armpsx_analog_dpad", "Left stick as the d-pad (digital pad, or DualShock in digital mode); Off|On" },
 		{ "armpsx_card2", "Memory card 2 (restart); Off|Per game|Shared" },
@@ -155,11 +158,12 @@ void retro_set_audio_sample(retro_audio_sample_t cb) {}
 void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { audio_batch_cb = cb; }
 void retro_set_input_poll(retro_input_poll_t cb) { input_poll_cb = cb; }
 void retro_set_input_state(retro_input_state_t cb) { input_state_cb = cb; }
-// Each port's controller: the digital pad unless a DualShock is chosen.
+// Each player's controller: the digital pad unless a DualShock is chosen.
 void retro_set_controller_port_device(unsigned port, unsigned device) {
-	if (port >= 2) return;
+	if (port >= 8) return;
 	padDualShock[port] = device == PAD_DUALSHOCK;
-	if (psx) psx->sio.pad[port].dualShock = padDualShock[port];
+	struct Pad* d = psx ? sioPlayer(psx, (int) port) : NULL;
+	if (d) d->dualShock = padDualShock[port];
 }
 
 void retro_init(void) {}
@@ -555,10 +559,15 @@ bool retro_load_game(const struct retro_game_info* game) {
 	openCard2(game->path);
 	struct retro_variable analog = { "armpsx_analog_start", NULL };
 	bool analogStart = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &analog) && analog.value && !strcmp(analog.value, "On");
-	for (int i = 0; i < 2; i++) {
-		psx->sio.pad[i].dualShock = padDualShock[i];
-		psx->sio.pad[i].analogMode = analogStart;
-		for (int s = 0; s < 2; s++) psx->sio.pad[i].axes[s][0] = psx->sio.pad[i].axes[s][1] = 128;
+	const char* tap = option("armpsx_multitap");
+	psx->sio.tap[0].on = tap && (!strcmp(tap, "Port 1") || !strcmp(tap, "Both"));
+	psx->sio.tap[1].on = tap && (!strcmp(tap, "Port 2") || !strcmp(tap, "Both"));
+	for (int i = 0; i < 8; i++) {
+		struct Pad* d = sioPlayer(psx, i);
+		if (!d) continue;
+		d->dualShock = padDualShock[i];
+		d->analogMode = analogStart;
+		memset(d->axes, 128, sizeof d->axes);
 	}
 	psxReset(psx);
 	psx->fastBoot = psx->disc && isOn("armpsx_fast_boot");
@@ -608,7 +617,8 @@ static uint16_t readPad(unsigned port) {
 		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, ids[i])) buttons |= 1 << i;
 	}
 	const char* dpad = option("armpsx_analog_dpad");
-	if (dpad && !strcmp(dpad, "On") && !(psx->sio.pad[port].dualShock && psx->sio.pad[port].analogMode)) {
+	const struct Pad* d = sioPlayer(psx, (int) port);
+	if (dpad && !strcmp(dpad, "On") && !(d->dualShock && d->analogMode)) {
 		int x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
 		int y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
 		if (y < -16384) buttons |= 1 << 4;
@@ -627,7 +637,7 @@ static uint8_t padAxis(unsigned port, unsigned stick, unsigned axis) {
 
 // A DualShock's sticks, and its Analog button: L3 and R3 held about a second (when that's on).
 static void readDualShock(unsigned port, struct Pad* d) {
-	static int held[2];
+	static int held[8];
 	d->axes[0][0] = padAxis(port, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X);
 	d->axes[0][1] = padAxis(port, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y);
 	d->axes[1][0] = padAxis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
@@ -641,11 +651,13 @@ static void readDualShock(unsigned port, struct Pad* d) {
 
 // The DualShocks' motors to the frontend's rumble, when they change.
 static void padRumble(void) {
-	static uint8_t was[2][2];
+	static uint8_t was[8][2];
 	if (!rumble.set_rumble_state) return;
-	for (unsigned port = 0; port < 2; port++) {
+	for (unsigned port = 0; port < 8; port++) {
+		const struct Pad* d = sioPlayer(psx, (int) port);
+		if (!d) break;
 		uint8_t large, small;
-		sioPadRumble(&psx->sio.pad[port], &large, &small);
+		sioPadRumble(d, &large, &small);
 		if (large != was[port][0]) rumble.set_rumble_state(port, RETRO_RUMBLE_STRONG, (uint16_t) (large * 257));
 		if (small != was[port][1]) rumble.set_rumble_state(port, RETRO_RUMBLE_WEAK, (uint16_t) (small * 257));
 		was[port][0] = large;
@@ -655,8 +667,9 @@ static void padRumble(void) {
 
 void retro_run(void) {
 	input_poll_cb();
-	for (unsigned port = 0; port < 2; port++) {
-		struct Pad* d = &psx->sio.pad[port];
+	for (unsigned port = 0; port < 8; port++) {
+		struct Pad* d = sioPlayer(psx, (int) port);
+		if (!d) break;
 		d->buttons = readPad(port);
 		if (d->dualShock) readDualShock(port, d);
 	}

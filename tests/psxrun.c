@@ -303,6 +303,10 @@ int main(int argc, char** argv) {
 		if (f && fread(p->sio.card[i].data, 1, sizeof p->sio.card[i].data, f) != sizeof p->sio.card[i].data) sioFormatCard(&p->sio.card[i]);
 		if (f) fclose(f);
 	}
+	// PSXRUN_TAP=1, 2 or 3: a multitap in port 1, port 2 or both (its other pads digital, nothing pressed)
+	int taps = getenv("PSXRUN_TAP") ? atoi(getenv("PSXRUN_TAP")) : 0;
+	p->sio.tap[0].on = taps & 1;
+	p->sio.tap[1].on = taps & 2;
 	// PSXRUN_DUALSHOCK=1: a DualShock in port 1 (PSXRUN_ANALOG=1: in analog mode), sticks centred
 	p->sio.pad[0].dualShock = getenv("PSXRUN_DUALSHOCK") && strcmp(getenv("PSXRUN_DUALSHOCK"), "0");
 	p->sio.pad[0].analogMode = getenv("PSXRUN_ANALOG") && strcmp(getenv("PSXRUN_ANALOG"), "0");

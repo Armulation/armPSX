@@ -211,9 +211,29 @@ void sioPadRumble(const struct Pad* d, uint8_t* large, uint8_t* small) {
 	}
 }
 
+struct Pad* sioPlayer(struct Psx* p, int n) {
+	struct Sio* s = &p->sio;
+	int first = s->tap[0].on ? 4 : 1;
+	if (n < first) return n ? &s->tap[0].pad[n - 1] : &s->pad[0];
+	n -= first;
+	if (n >= (s->tap[1].on ? 4 : 1)) return NULL;
+	return n ? &s->tap[1].pad[n - 1] : &s->pad[1];
+}
+
 void sioPowerPads(struct Psx* p) {
-	for (int i = 0; i < 2; i++) {
-		struct Pad* d = &p->sio.pad[i];
+	for (int port = 0; port < 2; port++) {
+		struct Tap* t = &p->sio.tap[port];
+		struct Pad keep[3];
+		memcpy(keep, t->pad, sizeof keep);
+		bool on = t->on;
+		memset(t, 0, sizeof *t);
+		t->on = on;
+		t->selected = -1;
+		memcpy(t->pad, keep, sizeof keep);
+	}
+	for (int i = 0; i < 8; i++) {
+		struct Pad* d = sioPlayer(p, i);
+		if (!d) continue;
 		struct Pad keep = *d;
 		memset(d, 0, sizeof *d);
 		d->buttons = keep.buttons;
@@ -345,6 +365,113 @@ static int cardByte(struct Memcard* c, uint8_t in, uint8_t* out) {
 	return c->txCount ? 0x100 : 0;
 }
 
+// A multitap's byte (Mednafen's InputDevice_Multitap::Clock, a byte at a time): the first byte goes
+// to all its devices with port A's address, then on to the one it addressed; in full read mode, the
+// pads take the commands sent in the last full read, together, and their replies come one after
+// another.
+static int tapByte(struct Sio* s, int port, uint8_t in, uint8_t* out) {
+	struct Tap* t = &s->tap[port];
+	if (!t->dtr) return 0;
+	struct Pad* pads[4] = { &s->pad[port], &t->pad[0], &t->pad[1], &t->pad[2] };
+	int delays[2][4] = { { 0 } };
+	uint8_t ret = 0xFF, ignored = 0xFF;
+	int bc = t->byteCounter;
+	if (bc == 0) {
+		uint8_t mangled = (uint8_t) ((in & 0xF0) | 0x01);
+		for (int i = 0; i < 4; i++) delays[0][i] = padByte(pads[i], mangled, &ignored);
+		delays[1][0] = cardByte(&s->card[port], mangled, &ignored);
+	} else if (t->full) {
+		if (bc == 1) {
+			ret = 0x80;
+		} else if (bc == 2) {
+			ret = 0x5A;
+		} else if (bc >= 3 && bc < 3 + 8 * 4) {
+			if (!t->commandError && bc < 3 + 8) {
+				for (int i = 0; i < 4; i++) {
+					uint8_t o = 0xFF;
+					delays[0][i] = padByte(pads[i], t->sb[i][bc - 3], &o);
+					t->buffer[i][bc - 3] &= o;
+				}
+			}
+			ret = t->buffer[(bc - 3) >> 3][(bc - 3) & 7];
+		}
+	} else if ((unsigned) t->selected < 4) {
+		delays[0][t->selected] = padByte(pads[t->selected], in, &ret);
+		if (t->selected == 0) delays[1][0] = cardByte(&s->card[port], in, &ret);
+	}
+	*out &= ret;
+	int delay = 0;
+	if (bc == 0) {
+		t->mcMode = in & 0xF0;
+		if (t->mcMode) t->full = false;
+		if (t->full) {
+			memset(t->buffer, 0xFF, sizeof t->buffer);
+			t->selected = 0;
+		} else {
+			t->selected = ((in & 0xF) - 1) & 0xFF;
+		}
+	}
+	if (bc == 1) {
+		t->command = in;
+		t->commandError = t->full && in != 0x42;
+	}
+	if ((!t->mcMode || t->full) && bc == 2) t->fullSetting = in & 1;
+	if (t->full) {
+		if (bc >= 3 && bc < 3 + 8 * 4) t->sb[(bc - 3) >> 3][(bc - 3) & 7] = in;
+		if (bc == 33) t->prevFull = true;
+		if (bc == 0) {
+			delay = 1000;
+			t->fmDp = 0;
+			for (int i = 0; i < 4; i++) t->fmDp |= (uint8_t) ((delays[0][i] != 0) << i);
+		} else if (bc == 1) {
+			delay = 0x40;
+		} else if (bc == 2) {
+			if (t->fmDp) {
+				delay = 0x40;
+			} else {
+				bc = 255;
+				delay = 0;
+			}
+		} else if (bc >= 3 && bc < 34) {
+			if (bc < 10) {
+				delay = 0x40;
+				for (int i = 0; i < 4; i++) {
+					if (bc == 3 && (t->fmDp & 1u << i) && !delays[0][i]) t->commandError = true;
+					if (delays[0][i] > delay) delay = delays[0][i];
+				}
+			} else {
+				delay = 0x20;
+			}
+			if (bc == 3 && t->commandError) {
+				bc = 255;
+				delay = 0;
+			}
+		}
+	} else if ((unsigned) t->selected < 4) {
+		delay = delays[0][t->selected] > delays[1][t->selected] ? delays[0][t->selected] : delays[1][t->selected];
+	}
+	t->byteCounter = bc < 255 ? bc + 1 : 255;
+	return delay;
+}
+
+static void tapDtr(struct Tap* t, bool dtr) {
+	bool was = t->dtr;
+	t->dtr = dtr;
+	if (!dtr) {
+		t->selected = -1;
+		t->mcMode = t->full = false;
+	}
+	if (!was && dtr) {
+		t->full = t->fullSetting;
+		if (!t->prevFull) {
+			memset(t->sb, 0, sizeof t->sb);
+			for (int i = 0; i < 4; i++) t->sb[i][0] = 0x42;
+		}
+		t->prevFull = false;
+		t->byteCounter = 0;
+	}
+}
+
 static void setDtr(struct Psx* p) {
 	struct Sio* s = &p->sio;
 	for (int i = 0; i < 2; i++) {
@@ -362,6 +489,19 @@ static void setDtr(struct Psx* p) {
 		bool was = d->dtr;
 		d->dtr = c->dtr = dtr;
 		if (was && !dtr && d->dualShock) analogButton(d);
+		struct Tap* t = &s->tap[i];
+		if (!t->on) continue;
+		tapDtr(t, dtr);
+		for (int k = 0; k < 3; k++) {
+			struct Pad* sub = &t->pad[k];
+			if (!sub->dtr && dtr) {
+				sub->phase = 0;
+				sub->txPos = sub->txCount = 0;
+			}
+			was = sub->dtr;
+			sub->dtr = dtr;
+			if (was && !dtr && sub->dualShock) analogButton(sub);
+		}
 	}
 	if (!(s->control & 2)) {
 		s->dsrAt = 0;
@@ -389,6 +529,10 @@ void sioRun(struct Psx* p) {
 		uint8_t out = 0xFF;
 		int delay = 0, d;
 		for (int i = 0; i < 2; i++) {
+			if (s->tap[i].on) {
+				if ((d = tapByte(s, i, s->txBuffer, &out))) delay = d;
+				continue;
+			}
 			if ((d = padByte(&s->pad[i], s->txBuffer, &out))) delay = d;
 			if ((d = cardByte(&s->card[i], s->txBuffer, &out))) delay = d;
 		}
