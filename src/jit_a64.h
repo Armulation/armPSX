@@ -477,7 +477,7 @@ static void bEnd(struct Compile* k, struct Block* b, int version) {
 	aStr(e, X1, X19, OFF(cpu.next));
 	aStrb(e, ZR, X19, OFF(cpu.branched));
 	if (op == 0x00) {
-		aB(e, k->j->dispatch);
+		aB(e, k->j->dispatchPc);
 		return;
 	}
 	uint32_t after = pc + 8, target = pc + 4 + ((uint32_t) (int32_t) (int16_t) instr << 2);
@@ -1070,9 +1070,10 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	aPop(&e, X29, X30, 96);
 	aRet(&e);
 	j->dispatch = e.p;
+	aLdr(&e, X0, X19, OFF(cpu.pc));
+	j->dispatchPc = e.p;
 	aCmpX(&e, X21, X22);
 	aBcond(&e, C_GE, j->leave);
-	aLdr(&e, X0, X19, OFF(cpu.pc));
 	aLsrImm(&e, X1, X0, 2);
 	aLogicImm(&e, A_AND_IMM, X1, X1, TABLE_SIZE - 1);
 	aLdst(&e, L_LDRX, X2, X24, X1, L_UXTW | SCALED);
