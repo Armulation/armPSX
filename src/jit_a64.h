@@ -95,6 +95,7 @@ struct Compile {
 	bool fast;
 	bool balanced;
 	bool immediate;
+	bool late;  // the block's conditional branch is decided at its end (jit.c's lateBranch)
 	bool codePages;  // stores check RAM's code pages (the Fast and Balanced modes' blocks, and the BIOS ROM's)
 	uint8_t* stubSites[BLOCK_MAX + 1];
 	uint8_t* slows[BLOCK_MAX * 2];
@@ -124,10 +125,35 @@ static void cacheFlush(struct Compile* k) {
 	k->dirty = 0;
 }
 
-// A slow path's way into the interpreter: it can't know which kept registers are written yet.
-static void bSlowBegin(struct Compile* k) {
+static int gprIn(struct Compile* k, int scratch, int reg, int pending);
+
+// A conditional branch's compare, and the condition it's taken on.
+static int branchCompare(struct Compile* k, uint32_t instr, int pending) {
+	struct Emitter* e = &k->e;
+	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
+	int a = gprIn(k, X6, rs, pending);
+	if (op == 0x04 || op == 0x05) {
+		aCmp(e, a, gprIn(k, X7, rt, pending));
+		return op == 0x04 ? C_EQ : C_NE;
+	}
+	aCmp(e, a, ZR);
+	return op == 0x06 ? C_LE : op == 0x07 ? C_GT : (rt & 1) ? C_PL : C_MI;
+}
+
+// A slow path's way into the interpreter: it can't know which kept registers are written yet, and
+// a late branch's delay slot wants the branch's way in memory.
+static void bSlowBegin(struct Compile* k, const struct Block* b, int i) {
 	for (int r = 1; r < 32; r++) {
 		if (k->cache[r]) k->dirty |= 1u << r;
+	}
+	if (k->late && i == b->count - 1) {
+		uint32_t pc = b->pc + 4 * (b->count - 2), instr = b->words[b->count - 2];
+		uint32_t after = pc + 8, target = pc + 4 + ((uint32_t) (int32_t) (int16_t) instr << 2);
+		int cc = branchCompare(k, instr, NO_LOAD);
+		movI(&k->e, X0, after);
+		movI(&k->e, X1, target);
+		aCsel(&k->e, X0, X1, X0, cc);
+		aStr(&k->e, X0, X19, OFF(cpu.next));
 	}
 }
 
@@ -494,6 +520,11 @@ static void bEnd(struct Compile* k, struct Block* b, int version) {
 			linkFast(k, b, 0, ((pc + 4) & 0xF0000000) | (instr & 0x3FFFFFF) << 2);
 		} else if (target == after) {
 			linkFast(k, b, 0, target);
+		} else if (k->late) {
+			uint8_t* other = aBcond(e, branchCompare(k, instr, NO_LOAD) ^ 1, NULL);
+			linkFast(k, b, 0, target);
+			patchHere(e, other);
+			linkFast(k, b, 1, after);
 		} else {
 			aLdr(e, X0, X19, OFF(cpu.next));
 			movI(e, X1, target);
@@ -932,6 +963,12 @@ static void emitBranch(struct Compile* k, uint32_t pc, uint32_t instr, int pendi
 		return;
 	}
 	bool link = op == 0x01 && (rt & 0x1E) == 0x10;
+	if (k->late) {
+		stUses(k, rs);
+		if (op == 0x04 || op == 0x05) stUses(k, rt);
+		stCommit(k, pending);
+		return;
+	}
 	// (a link's write to r31 comes before the compare, which wants rs as it was)
 	int a = link ? X6 : gprIn(k, X6, rs, pending), b = X7;
 	if (link) gprCopy(k, X6, rs, pending);

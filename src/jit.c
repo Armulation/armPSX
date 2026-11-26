@@ -162,6 +162,29 @@ static bool immediateLoad(struct Block* b, int i) {
 	return rt != (int) (next >> 21 & 31) && rt != (int) (next >> 16 & 31);
 }
 
+// The guest register an instruction the Fast mode compiles writes, 0 for none.
+static int written(uint32_t instr) {
+	int op = instr >> 26, fn = instr & 63;
+	if (op == 0) return (fn >= 0x08 && fn <= 0x0D) || fn == 0x11 || fn == 0x13 || (fn >= 0x18 && fn <= 0x1B) ? 0 : instr >> 11 & 31;
+	if (op >= 0x08 && op <= 0x0F) return instr >> 16 & 31;
+	int l = leavesLoad(instr);
+	return l == NO_LOAD ? 0 : l;
+}
+
+// The Fast mode: whether the block's conditional branch at i can be decided at the block's end, its
+// compiled delay slot writing neither register it compares and no load in flight changing one.
+static bool lateBranch(struct Block* b, const bool* inl, int i, int pending) {
+	uint32_t instr = b->words[i];
+	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
+	if (!b->fast || !b->delay || i != b->count - 2 || !inl[i + 1]) return false;
+	if (op != 0x01 && (op < 0x04 || op > 0x07)) return false;
+	if (op == 0x01 && (rt & 0x1E) == 0x10) return false;
+	bool two = op == 0x04 || op == 0x05;
+	if (pending == DYNAMIC || pending == rs || (two && pending == rt)) return false;
+	int w = written(b->words[i + 1]);
+	return !w || (w != rs && !(two && w == rt));
+}
+
 static bool aluInlinable(uint32_t instr) {
 	int op = instr >> 26, fn = instr & 63;
 	if (op == 0) {
@@ -415,6 +438,7 @@ static void stFlush(struct Compile* k) {
 // is compiled first: the others hand over to it near the limit.
 static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* start, uint8_t* end) {
 	struct Compile k;
+	k.late = false;
 	bBegin(&k, j, start, end);
 	k.fast = b->fast;
 	k.balanced = b->balanced;
@@ -481,7 +505,10 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 			else if (op == 0x32 || op == 0x3A) emitGteMemory(&k, instr, pending);
 			else if (op >= 0x28) emitStore(&k, instr, pending);
 			else if (op == 0x12) emitGte(&k, instr, pending);
-			else if (kind(instr) == 2) emitBranch(&k, a, instr, pending);
+			else if (kind(instr) == 2) {
+				k.late = lateBranch(b, inl, i, pending);
+				emitBranch(&k, a, instr, pending);
+			}
 			else emitAlu(&k, instr, pending);
 			if (k.slowCount || k.cold.site) {
 				// The scratchpad and slow paths, after the block's end
@@ -518,7 +545,7 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		bPatchSlows(&k);
 		k.st = d->before;
 		stFlush(&k);
-		bSlowBegin(&k);
+		bSlowBegin(&k, b, i);
 		bHelper(&k, b->pc + 4 * i, b->words[i], b->delay && i == b->count - 1);
 		if (d->commit) bCommitDynamicFast(&k);
 		if (d->after) {

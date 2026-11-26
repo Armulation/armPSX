@@ -23,6 +23,7 @@ struct Compile {
 	bool fast;  // the Fast or Balanced mode: no ReadAbsorb or instruction cache timing
 	bool balanced;  // the Balanced mode: a cycle per instruction plus the bus's time
 	bool immediate;  // the Fast mode: this load writes its register at once (the next instruction doesn't read it)
+	bool late;  // (unused here: the AArch64 backend decides such a block's branch at its end)
 	bool codePages;  // stores check RAM's code pages (the Fast and Balanced modes' blocks, and the BIOS ROM's)
 	uint8_t* stubSites[BLOCK_MAX + 1];  // the check before instruction i that leaves near the limit
 	uint8_t* slows[BLOCK_MAX * 2];
@@ -63,8 +64,10 @@ static void bCacheBegin(struct Compile* k, const struct Block* b) {
 	(void) b;
 }
 
-static void bSlowBegin(struct Compile* k) {
+static void bSlowBegin(struct Compile* k, const struct Block* b, int i) {
 	(void) k;
+	(void) b;
+	(void) i;
 }
 
 // The primitives jit.c's state uses.
