@@ -29,7 +29,25 @@ struct Track {
 
 enum { HUNK_SLOTS = 4 };
 
+// From files beside the image: subchannel Q as a LibCrypt disc has it (name.sbi), and bytes of the
+// image patched (name.ppf)
+struct SubQ {
+	int32_t lba;
+	uint8_t q[12];
+};
+
+struct Patch {
+	uint64_t offset;
+	uint32_t length;
+	const uint8_t* data;
+};
+
 struct Disc {
+	struct SubQ* subq;
+	int subqCount;
+	struct Patch* patches;
+	int patchCount;
+	uint8_t* ppf;
 	struct Track tracks[100];
 	int first, last;
 	int32_t total;
@@ -428,6 +446,106 @@ int discCount(const char* path) {
 	return n;
 }
 
+// path with its extension (if any) replaced.
+static void sibling(const char* path, const char* ext, char* out, size_t size) {
+	const char* dot = strrchr(path, '.');
+	const char* slash = strrchr(path, '/');
+	size_t n = dot && (!slash || dot > slash) ? (size_t) (dot - path) : strlen(path);
+	snprintf(out, size, "%.*s%s", (int) n, path, ext);
+}
+
+static uint8_t* readAll(const char* path, size_t* size) {
+	FILE* f = fopen(path, "rb");
+	if (!f) return NULL;
+	fseek(f, 0, SEEK_END);
+	long n = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	uint8_t* data = n > 0 ? malloc((size_t) n) : NULL;
+	if (data && fread(data, 1, (size_t) n, f) != (size_t) n) {
+		free(data);
+		data = NULL;
+	}
+	fclose(f);
+	*size = (size_t) n;
+	return data;
+}
+
+static int bySector(const void* a, const void* b) {
+	int32_t x = ((const struct SubQ*) a)->lba, y = ((const struct SubQ*) b)->lba;
+	return (x > y) - (x < y);
+}
+
+static int byOffset(const void* a, const void* b) {
+	uint64_t x = ((const struct Patch*) a)->offset, y = ((const struct Patch*) b)->offset;
+	return (x > y) - (x < y);
+}
+
+// name.sbi: "SBI", then for each sector its MSF (BCD) and type 1 with Q's first 10 bytes; the
+// checksum made bad, as on the disc (Mednafen's LoadSBI).
+static void loadSbi(struct Disc* d, const char* path) {
+	char name[1024];
+	sibling(path, ".sbi", name, sizeof name);
+	size_t size;
+	uint8_t* sbi = readAll(name, &size);
+	if (!sbi) return;
+	if (size >= 4 && !memcmp(sbi, "SBI", 4)) {
+		d->subq = malloc((size - 4) / 14 * sizeof *d->subq + 1);
+		for (size_t at = 4; d->subq && at + 14 <= size && sbi[at + 3] == 1; at += 14) {
+			struct SubQ* r = &d->subq[d->subqCount++];
+			r->lba = (BCD_to_U8(sbi[at]) * 60 + BCD_to_U8(sbi[at + 1])) * 75 + BCD_to_U8(sbi[at + 2]) - 150;
+			memcpy(r->q, sbi + at + 4, 10);
+			subq_generate_checksum(r->q);
+			r->q[10] ^= 0xFF;
+			r->q[11] ^= 0xFF;
+		}
+		if (d->subqCount) qsort(d->subq, (size_t) d->subqCount, sizeof *d->subq, bySector);
+	}
+	free(sbi);
+}
+
+// name.ppf, versions 1-3: records of an image offset, a length and the bytes (PPF3's undo bytes after
+// them), up to a FILE_ID.DIZ if there's one.
+static void loadPpf(struct Disc* d, const char* path) {
+	char name[1024];
+	sibling(path, ".ppf", name, sizeof name);
+	size_t size;
+	uint8_t* ppf = readAll(name, &size);
+	if (!ppf) return;
+	int version = size >= 60 && !memcmp(ppf, "PPF", 3) ? ppf[3] - '0' : 0;
+	size_t at = version == 1 ? 56 : version == 2 ? 1084 : version == 3 ? (ppf[57] ? 1084 : 60) : size;
+	bool undo = version == 3 && ppf[58];
+	size_t end = size;
+	for (size_t i = at; i + 18 <= size; i++) {
+		if (!memcmp(ppf + i, "@BEGIN_FILE_ID.DIZ", 18)) {
+			end = i;
+			break;
+		}
+	}
+	int offsetBytes = version == 3 ? 8 : 4;
+	size_t capacity = 0;
+	while (at + (size_t) offsetBytes + 1 <= end) {
+		uint64_t offset = 0;
+		for (int k = 0; k < offsetBytes; k++) offset |= (uint64_t) ppf[at + k] << (8 * k);
+		uint32_t length = ppf[at + offsetBytes];
+		at += (size_t) offsetBytes + 1;
+		if (at + length > end) break;
+		if (d->patchCount == (int) capacity) {
+			capacity = capacity ? capacity * 2 : 256;
+			struct Patch* more = realloc(d->patches, capacity * sizeof *more);
+			if (!more) break;
+			d->patches = more;
+		}
+		d->patches[d->patchCount++] = (struct Patch) { offset, length, ppf + at };
+		at += length * (undo ? 2 : 1);
+	}
+	if (d->patchCount) {
+		qsort(d->patches, (size_t) d->patchCount, sizeof *d->patches, byOffset);
+		d->ppf = ppf;
+	} else {
+		free(ppf);
+	}
+}
+
 struct Disc* discOpenIndex(const char* path, int index) {
 	char inner[1024];
 	path = folderList(path, inner, sizeof inner);
@@ -436,9 +554,12 @@ struct Disc* discOpenIndex(const char* path, int index) {
 		if (!m3uEntry(path, index, entry, sizeof entry)) return NULL;
 		return discOpenIndex(entry, 0);
 	}
-	if (hasExtension(path, ".chd")) return openChd(path);
-	if (hasExtension(path, ".cue")) return openCue(path);
-	return NULL;
+	struct Disc* d = hasExtension(path, ".chd") ? openChd(path) : hasExtension(path, ".cue") ? openCue(path) : NULL;
+	if (d) {
+		loadSbi(d, path);
+		loadPpf(d, path);
+	}
+	return d;
 }
 
 struct Disc* discOpen(const char* path) {
@@ -458,6 +579,9 @@ void discClose(struct Disc* d) {
 		pthread_mutex_destroy(&d->lock);
 		pthread_cond_destroy(&d->changed);
 	}
+	free(d->subq);
+	free(d->patches);
+	free(d->ppf);
 	for (int i = 0; i < d->fileCount; i++) fclose(d->files[i]);
 	if (d->chd) chd_close(d->chd);
 	if (d->chd) {
@@ -470,6 +594,17 @@ void discClose(struct Disc* d) {
 
 void discToc(struct Disc* d, struct Toc* toc) {
 	*toc = d->toc;
+}
+
+static const struct SubQ* findSubQ(const struct Disc* d, int32_t lba) {
+	int lo = 0, hi = d->subqCount - 1;
+	while (lo <= hi) {
+		int mid = (lo + hi) / 2;
+		if (d->subq[mid].lba == lba) return &d->subq[mid];
+		if (d->subq[mid].lba < lba) lo = mid + 1;
+		else hi = mid - 1;
+	}
+	return NULL;
 }
 
 // Subchannel Q for the user data area (MakeSubPQ); the lead-in and lead-out are made separately.
@@ -504,6 +639,8 @@ static int makeSubPq(struct Disc* d, int32_t lba, uint8_t* pw) {
 	q[8] = U8_to_BCD((aba / 75) % 60);
 	q[9] = U8_to_BCD(aba % 75);
 	subq_generate_checksum(q);
+	const struct SubQ* r = findSubQ(d, lba);
+	if (r) memcpy(q, r->q, sizeof q);
 	for (int i = 0; i < 96; i++) {
 		pw[i] |= ((q[i >> 3] >> (7 - (i & 7))) & 1 ? 0x40 : 0) | pause;
 	}
@@ -591,6 +728,23 @@ static void readData(struct Disc* d, const struct Track* t, int32_t lba, uint8_t
 	if (t->format != FORMAT_AUDIO) asForm1(buf);
 }
 
+// The image's bytes the PPF patches in sector lba (offsets are the image's, 2352 bytes a sector).
+static void patch(const struct Disc* d, int32_t lba, uint8_t* buf) {
+	uint64_t start = (uint64_t) lba * 2352, end = start + 2352;
+	int lo = 0, hi = d->patchCount;
+	while (lo < hi) {
+		int mid = (lo + hi) / 2;
+		if (d->patches[mid].offset + 255 < start) lo = mid + 1;
+		else hi = mid;
+	}
+	for (int i = lo; i < d->patchCount && d->patches[i].offset < end; i++) {
+		const struct Patch* p = &d->patches[i];
+		for (uint32_t k = 0; k < p->length; k++) {
+			if (p->offset + k >= start && p->offset + k < end) buf[p->offset + k - start] = p->data[k];
+		}
+	}
+}
+
 void discReadRaw(struct Disc* d, int32_t lba, uint8_t* buf) {
 	if (lba >= d->total) {
 		synthHeader(buf, lba, d->tracks[d->last].format);
@@ -609,6 +763,7 @@ void discReadRaw(struct Disc* d, int32_t lba, uint8_t* buf) {
 		return;
 	}
 	readData(d, t, lba, buf);
+	if (d->patchCount) patch(d, lba, buf);
 }
 
 void discReadPw(struct Disc* d, int32_t lba, uint8_t* pw) {
