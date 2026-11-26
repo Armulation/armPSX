@@ -48,6 +48,10 @@ struct Disc {
 	struct Patch* patches;
 	int patchCount;
 	uint8_t* ppf;
+	// The image read into memory (discPreload): a .chd's hunks decoded, or each .bin file's bytes
+	uint8_t* preloaded;
+	uint8_t* fileData[100];
+	size_t fileSize[100];
 	struct Track tracks[100];
 	int first, last;
 	int32_t total;
@@ -582,6 +586,8 @@ void discClose(struct Disc* d) {
 	free(d->subq);
 	free(d->patches);
 	free(d->ppf);
+	free(d->preloaded);
+	for (int i = 0; i < d->fileCount; i++) free(d->fileData[i]);
 	for (int i = 0; i < d->fileCount; i++) fclose(d->files[i]);
 	if (d->chd) chd_close(d->chd);
 	if (d->chd) {
@@ -590,6 +596,40 @@ void discClose(struct Disc* d) {
 		free(d->hunk);
 	}
 	free(d);
+}
+
+bool discPreload(struct Disc* d) {
+	if (d->chd) {
+		if (d->preloaded) return true;
+		// (with the read-ahead thread idle, the chd is this thread's)
+		if (d->threaded) {
+			pthread_mutex_lock(&d->lock);
+			while (d->busy) pthread_cond_wait(&d->changed, &d->lock);
+			pthread_mutex_unlock(&d->lock);
+		}
+		uint8_t* all = malloc((size_t) d->hunks * d->hunkBytes);
+		if (!all) return false;
+		for (uint32_t h = 0; h < d->hunks; h++) {
+			if (chd_read(d->chd, h, all + (size_t) h * d->hunkBytes) != CHDERR_NONE) memset(all + (size_t) h * d->hunkBytes, 0, d->hunkBytes);
+		}
+		d->preloaded = all;
+		return true;
+	}
+	for (int i = 0; i < d->fileCount; i++) {
+		if (d->fileData[i]) continue;
+		FILE* f = d->files[i];
+		fseek(f, 0, SEEK_END);
+		long n = ftell(f);
+		uint8_t* data = n > 0 ? malloc((size_t) n) : NULL;
+		fseek(f, 0, SEEK_SET);
+		if (!data || fread(data, 1, (size_t) n, f) != (size_t) n) {
+			free(data);
+			return false;
+		}
+		d->fileData[i] = data;
+		d->fileSize[i] = (size_t) n;
+	}
+	return true;
 }
 
 void discToc(struct Disc* d, struct Toc* toc) {
@@ -695,16 +735,37 @@ static void asForm1(uint8_t* buf) {
 	memset(buf + 24 + 2048, 0, 2352 - 24 - 2048);
 }
 
+// A .bin file's bytes at offset, from memory when it's preloaded (false past its end).
+static bool readFile(struct Disc* d, FILE* f, int64_t offset, uint8_t* buf, size_t n) {
+	for (int i = 0; i < d->fileCount; i++) {
+		if (d->files[i] != f || !d->fileData[i]) continue;
+		if (offset < 0 || (size_t) offset + n > d->fileSize[i]) return false;
+		memcpy(buf, d->fileData[i] + offset, n);
+		return true;
+	}
+	fseek(f, offset, SEEK_SET);
+	return fread(buf, 1, n, f) == n;
+}
+
 static void readData(struct Disc* d, const struct Track* t, int32_t lba, uint8_t* buf) {
 	int64_t sector = lba - t->lba;
 	if (d->chd) {
 		int64_t frame = t->fileOffset + sector;
 		uint32_t perHunk = d->hunkBytes / 2448;
-		if (!loadHunk(d, frame / perHunk)) {
-			memset(buf, 0, 2352);
-			return;
+		const uint8_t* s;
+		if (d->preloaded) {
+			if (frame < 0 || frame / perHunk >= d->hunks) {
+				memset(buf, 0, 2352);
+				return;
+			}
+			s = d->preloaded + (size_t) (frame / perHunk) * d->hunkBytes + (frame % perHunk) * 2448;
+		} else {
+			if (!loadHunk(d, frame / perHunk)) {
+				memset(buf, 0, 2352);
+				return;
+			}
+			s = d->hunk + (frame % perHunk) * 2448;
 		}
-		const uint8_t* s = d->hunk + (frame % perHunk) * 2448;
 		if (t->format == FORMAT_AUDIO) {
 			for (int i = 0; i < 2352; i += 2) {
 				buf[i] = s[i + 1];
@@ -718,13 +779,11 @@ static void readData(struct Disc* d, const struct Track* t, int32_t lba, uint8_t
 	}
 	if (t->format == FORMAT_MODE1) {
 		synthHeader(buf, lba, FORMAT_MODE1_RAW);
-		fseek(t->file, t->fileOffset + sector * 2048, SEEK_SET);
-		if (fread(buf + 16, 1, 2048, t->file) != 2048) memset(buf + 16, 0, 2048);
+		if (!readFile(d, t->file, t->fileOffset + sector * 2048, buf + 16, 2048)) memset(buf + 16, 0, 2048);
 		asForm1(buf);
 		return;
 	}
-	fseek(t->file, t->fileOffset + sector * 2352, SEEK_SET);
-	if (fread(buf, 1, 2352, t->file) != 2352) memset(buf, 0, 2352);
+	if (!readFile(d, t->file, t->fileOffset + sector * 2352, buf, 2352)) memset(buf, 0, 2352);
 	if (t->format != FORMAT_AUDIO) asForm1(buf);
 }
 

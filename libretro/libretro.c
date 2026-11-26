@@ -72,6 +72,16 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	info->timing.sample_rate = 44100;
 }
 
+static const char* option(const char* key);
+
+// The disc image in memory when that's asked for.
+static void preload(void) {
+	const char* value = option("armpsx_cd_preload");
+	if (psx->disc && value && !strcmp(value, "On") && !discPreload(psx->disc)) {
+		log_cb(RETRO_LOG_WARN, "armPSX: not enough memory to preload the disc; it's read as it goes\n");
+	}
+}
+
 // Disc control: the discs of an .m3u, swapped with the tray open.
 static bool setEject(bool eject) {
 	trayOpen = eject;
@@ -81,6 +91,7 @@ static bool setEject(bool eject) {
 	} else {
 		discClose(psx->disc);
 		psx->disc = discOpenIndex(gamePath, discIndex);
+		preload();
 		cdromSetDisc(psx, psx->disc, false);
 	}
 	return true;
@@ -141,6 +152,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_fast_boot", "Fast boot (skip the BIOS intro); Off|On" },
 		{ "armpsx_cd_read", "CD-ROM data reads (faster loading; restart); 1x|2x|3x|4x|6x|8x|10x" },
 		{ "armpsx_cd_seek", "CD-ROM seeks (restart); 1x|2x|4x|8x|16x" },
+		{ "armpsx_cd_preload", "Preload the disc image into memory (restart); Off|On" },
 		{ "armpsx_cd_audio", "CD audio (the disc's music and voices); On|Off" },
 		{ "armpsx_renderer", "Renderer (restart); Software|OpenGL|Vulkan" },
 		{ "armpsx_resolution", "Internal resolution (OpenGL); 1x|2x|3x|4x|5x|6x|7x|8x" },
@@ -653,6 +665,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			log_cb(RETRO_LOG_ERROR, "armPSX: can't read %s\n", game->path);
 			return false;
 		}
+		preload();
 		psx->region = discRegion(psx->disc);
 	}
 	const char* region = option("armpsx_region");

@@ -13,6 +13,8 @@ struct Disc* discOpen(const char* path);
 void discClose(struct Disc* d);
 int discCount(const char* path);
 struct Disc* discOpenIndex(const char* path, int index);
+// The whole image read into memory (false when it can't be: it's read from the file as before).
+bool discPreload(struct Disc* d);
 void discToc(struct Disc* d, struct Toc* toc);
 // 2352 bytes of sector and 96 of interleaved subchannel P-W.
 void discReadRaw(struct Disc* d, int32_t lba, uint8_t* buf);
