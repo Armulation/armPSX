@@ -1654,6 +1654,37 @@ void gpuGp0(struct Psx* p, uint32_t word) {
 	processFifo(p);
 }
 
+// Without the pixels (another thread draws): k words of a VRAM write, of the most it has left.
+static uint32_t vramSkip(struct Gpu* g, uint32_t k) {
+	uint32_t total = g->rwW * g->rwH, pos = (g->rwCurY - g->rwY) * g->rwW + (g->rwCurX - g->rwX);
+	uint32_t left = (total - pos + 1) / 2;
+	if (k >= left) {
+		g->rwCurX = g->rwX;
+		g->rwCurY = g->rwY + g->rwH;
+		g->inCommand = CMD_NONE;
+		return left;
+	}
+	pos += 2 * k;
+	g->rwCurX = g->rwX + pos % g->rwW;
+	g->rwCurY = g->rwY + pos / g->rwW;
+	return k;
+}
+
+// queueJob's VRAM writes, n words at once.
+static void queueWrites(struct Psx* p, const uint32_t* w, uint32_t n) {
+	for (uint32_t i = 0; p->gpuGl && i < n; i++) glJob(p, JOB_VRAM_WRITE, &w[i], 1, 0);
+	struct GpuThread* t = p->gpuThread;
+	while (t && n) {
+		uint32_t m = 16 - (uint32_t) t->writeCount;
+		if (m > n) m = n;
+		memcpy(&t->writes[t->writeCount], w, m * 4);
+		t->writeCount += (int) m;
+		w += m;
+		n -= m;
+		if (t->writeCount == 16) flushWrites(p);
+	}
+}
+
 // A DMA list node's words for GP0: what gpuGp0 does with each, the commands taken straight from the
 // node while the FIFO is empty (either way each runs as its last word arrives). The Fast mode runs
 // them without waiting for drawing time; the list waits for it before its next node instead.
@@ -1662,6 +1693,12 @@ void gpuGp0Words(struct Psx* p, const uint32_t* w, uint32_t n) {
 	bool wait = p->mode != MODE_FAST;
 	uint32_t i = 0, base = p->gp0Address, addr[16];
 	while (i < n && !g->fifoCount) {
+		if (g->inCommand == CMD_FBWRITE && !g->drawPixels) {
+			uint32_t k = vramSkip(g, n - i);
+			queueWrites(p, &w[i], k);
+			i += k;
+			continue;
+		}
 		if (g->inCommand == CMD_FBWRITE) {
 			vramWrite(g, w[i], true);
 			queueJob(p, JOB_VRAM_WRITE, &w[i], 1, 0);
