@@ -9,7 +9,7 @@ option list was read, never its code.
 |---|---|---|---|
 | CPU | Execution mode (interpreter, cached interpreter, recompiler) | Recompiler or Interpreter option | done |
 | CPU | Overclocking 50-290% | CPU clock 50-400% for recompiled code (all modes, x86 and ARM) | the interpreter's clock |
-| CPU | (none) | modes Exact (Mednafen-equivalent), Balanced (SwanStation-equivalent: a cycle per instruction plus bus time, coarse device timing), Fast (PCSX-ReARMed-equivalent, the default); x86 recompiler for Balanced/Fast, ARM still runs Exact's blocks | ARM recompiler for Balanced/Fast; register caching on ARM |
+| CPU | (none) | modes Exact (Mednafen-equivalent), Balanced (SwanStation-equivalent: a cycle per instruction plus bus time, coarse device timing), Fast (PCSX-ReARMed-equivalent, the default); x86-64 and AArch64 recompilers for all three; Fast/Balanced blocks link straight to each other, and AArch64's keep their most used guest registers in host registers; the SPU on a thread of its own in Fast/Balanced | register caching on x86-64 |
 | CPU | Recompiler icache, block linking, fast memory (+ rewrite) | always exact icache; links on; RAM fast path inline | nothing to expose |
 | Console | Region (auto/J/U/PAL), per-region BIOS, fast boot, 8 MB dev RAM | region option, BIOS by region or chosen, fast boot | 8 MB dev RAM if asked |
 | CD-ROM | Region check, read thread, preload/pre-cache CHD, readahead, mute CD audio, read speedup 1-10x, seek speedup | read speed 1-10x, seek speed 1-16x, CD audio off, preload, CHD hunks decoded ahead on a thread; the drive's region follows the disc | done |
