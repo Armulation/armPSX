@@ -366,8 +366,28 @@ static void linkTo(struct Compile* k, struct Block* b, int s, uint32_t pc, int v
 	aBr(e, X0);
 }
 
+// The Fast mode's way on to pc: a branch straight to the linked block once there is one (on to the
+// next instruction until then), and memory gets pc, next and branched only on the way through the
+// link's cell or out.
+static void linkFast(struct Compile* k, struct Block* b, int s, uint32_t pc) {
+	struct Emitter* e = &k->e;
+	aCmpX(e, X21, X22);
+	uint8_t* store = aBcond(e, C_GE, NULL);
+	b->exitSite[s] = aB(e, NULL);
+	patchHere(e, b->exitSite[s]);
+	patchHere(e, store);
+	storeWordI(e, OFF(cpu.pc), pc);
+	storeWordI(e, OFF(cpu.next), pc + 4);
+	aStrb(e, ZR, X19, OFF(cpu.branched));
+	linkTo(k, b, s, pc, GENERIC);
+}
+
 static void bEnd(struct Compile* k, struct Block* b, int version) {
 	struct Emitter* e = &k->e;
+	if (!b->delay && k->fast) {
+		linkFast(k, b, 0, b->pc + 4 * b->count);
+		return;
+	}
 	if (!b->delay) {
 		uint32_t endPc = b->pc + 4 * b->count;
 		storeWordI(e, OFF(cpu.pc), endPc);
@@ -378,6 +398,23 @@ static void bEnd(struct Compile* k, struct Block* b, int version) {
 	}
 	uint32_t pc = b->pc + 4 * (b->count - 2), instr = b->words[b->count - 2];
 	int op = instr >> 26;
+	if (k->fast && op != 0x00) {
+		uint32_t after = pc + 8, target = pc + 4 + ((uint32_t) (int32_t) (int16_t) instr << 2);
+		if (op == 0x02 || op == 0x03) {
+			linkFast(k, b, 0, ((pc + 4) & 0xF0000000) | (instr & 0x3FFFFFF) << 2);
+		} else if (target == after) {
+			linkFast(k, b, 0, target);
+		} else {
+			aLdr(e, X0, X19, OFF(cpu.next));
+			movI(e, X1, target);
+			aCmp(e, X0, X1);
+			uint8_t* other = aBcond(e, C_NE, NULL);
+			linkFast(k, b, 0, target);
+			patchHere(e, other);
+			linkFast(k, b, 1, after);
+		}
+		return;
+	}
 	aLdr(e, X0, X19, OFF(cpu.next));
 	aStr(e, X0, X19, OFF(cpu.pc));
 	aDpImm(e, A_ADD_IMM, X1, X0, 4);
@@ -458,14 +495,14 @@ static void flushCode(uint8_t* start, uint8_t* end) {
 	__builtin___clear_cache((char*) start, (char*) end);
 }
 
-// (Links go through their cells here.)
+// A link's branch at site straight to a block, or back to the link's way through its cell.
 static void bPatchExit(uint8_t* site, uint8_t* to) {
-	(void) site;
-	(void) to;
+	patchBranch(site, to);
+	flushCode(site, site + 4);
 }
 
 static void bUnpatchExit(uint8_t* site) {
-	(void) site;
+	bPatchExit(site, site + 4);
 }
 
 // The instructions.
@@ -947,6 +984,9 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	aLdr(&e, X3, X2, (unsigned) offsetof(struct Block, pc));
 	aCmp(&e, X0, X3);
 	aBcond(&e, C_NE, j->leave);
+	// (A Fast or Balanced block has one version, and doesn't follow the cache)
+	aLdrb(&e, X5, X2, (unsigned) offsetof(struct Block, fast));
+	uint8_t* fast = aCbnz(&e, X5, NULL);
 	aLdr(&e, X4, X19, OFF(cpu.icacheChanges));
 	aLdr(&e, X5, X2, (unsigned) offsetof(struct Block, checked));
 	aCmp(&e, X4, X5);
@@ -988,6 +1028,7 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	aBr(&e, X3);
 	patchHere(&e, generic);
 	patchHere(&e, generic2);
+	patchHere(&e, fast);
 	aLdrX(&e, X3, X2, (unsigned) offsetof(struct Block, body[GENERIC]));
 	aBr(&e, X3);
 	j->used = (size_t) (e.p - j->arena + 15) & ~(size_t) 15;
