@@ -60,6 +60,7 @@ struct Jit {
 	int blockCount;
 	uint64_t stats[6];  // entries, declined, compiled, stale, uncached, flushes
 	int8_t gteCost[64];  // each GTE command's cycles
+	int clock;  // the CPU clock (percent) the blocks were compiled for
 	// Where a block last left near the limit: it goes on from there in its careful version, so the
 	// places it stops at don't each get a block of their own
 	struct Block* resumeBlock;
@@ -373,7 +374,13 @@ static void stAfterWait(struct Compile* k) {
 
 static void stFlushCycles(struct Compile* k) {
 	if (k->st.cycles) {
-		bAddCycles(k, k->st.cycles);
+		int cycles = k->st.cycles;
+		// The Fast and Balanced modes' CPU clock option: the core's cycles at its clock, at least one
+		if (k->fast && k->j->clock != 100) {
+			cycles = (cycles * 100 + k->j->clock / 2) / k->j->clock;
+			if (cycles < 1) cycles = 1;
+		}
+		bAddCycles(k, cycles);
 		k->st.cycles = 0;
 	}
 }
@@ -718,6 +725,7 @@ static uint8_t* enterAt(struct Psx* p, struct Jit* j, uint32_t pc) {
 bool jitCreate(struct Psx* p) {
 	struct Jit* j = calloc(1, sizeof *j);
 	if (!j) return false;
+	j->clock = 100;
 	j->arena = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	j->pages = calloc(PAGES + TABLE_SIZE, sizeof *j->pages);
 	j->table = j->pages ? (struct Block**) (j->pages + PAGES) : NULL;
@@ -778,6 +786,10 @@ void jitFlush(struct Psx* p) {
 bool jitRun(struct Psx* p, int64_t until) {
 	struct Jit* j = p->jit;
 	struct Cpu* c = &p->cpu;
+	if (j->clock != p->cpuClock) {
+		jitFlush(p);
+		j->clock = p->cpuClock;
+	}
 	uint32_t pc = c->pc;
 	if (p->watch || p->pcRing || !(c->biu & 0x800) || !(fetchable(pc) || romUncached(pc)) || special(p, pc)) {
 		return false;

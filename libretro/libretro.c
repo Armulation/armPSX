@@ -128,6 +128,7 @@ void retro_set_environment(retro_environment_t cb) {
 	static const struct retro_variable options[] = {
 		{ "armpsx_mode", "Mode (restart); Fast|Balanced|Exact" },
 		{ "armpsx_cpu", "CPU (restart); Recompiler|Interpreter" },
+		{ "armpsx_clock", "CPU clock (Fast and Balanced modes, recompiler); 100%|50%|75%|125%|150%|175%|200%|250%|300%|350%|400%" },
 		{ "armpsx_region", "Region (restart); Auto|NTSC-U|NTSC-J|PAL" },
 		{ "armpsx_cd_read", "CD-ROM data reads (faster loading; restart); 1x|2x|3x|4x|6x|8x|10x" },
 		{ "armpsx_cd_seek", "CD-ROM seeks (restart); 1x|2x|4x|8x|16x" },
@@ -205,9 +206,12 @@ static float aspect(int width, int height) {
 	return 4.0f / 3.0f;
 }
 
-static void cdAudioOption(void) {
+// The options that take effect at once.
+static void liveOptions(void) {
 	const char* audio = option("armpsx_cd_audio");
 	psx->cdMute = audio && !strcmp(audio, "Off");
+	const char* clock = option("armpsx_clock");
+	psx->cpuClock = clock && atoi(clock) >= 50 ? atoi(clock) : 100;
 }
 
 // Card 2's file, in the save folder: the game's name.2.mcr, or armpsx-shared.2.mcr.
@@ -509,7 +513,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	psx->cdSeekSpeed = option("armpsx_cd_seek") ? atoi(option("armpsx_cd_seek")) : 1;
 	if (psx->cdReadSpeed < 1) psx->cdReadSpeed = 1;
 	if (psx->cdSeekSpeed < 1) psx->cdSeekSpeed = 1;
-	cdAudioOption();
+	liveOptions();
 	snprintf(gamePath, sizeof gamePath, "%s", game->path);
 	if (hasExtension(game->path, ".exe")) {
 		FILE* f = fopen(game->path, "rb");
@@ -655,7 +659,7 @@ void retro_run(void) {
 		if (d->dualShock) readDualShock(port, d);
 	}
 	bool updated = false;
-	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) cdAudioOption();
+	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) liveOptions();
 	psxRunFrame(psx);
 	card2Frame();
 	padRumble();

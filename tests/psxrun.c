@@ -374,6 +374,8 @@ int main(int argc, char** argv) {
 	uint8_t* state = malloc(stateSize);
 	uint8_t* saved = malloc(stateSize);
 	int rewind = getenv("PSXRUN_REWIND") ? atoi(getenv("PSXRUN_REWIND")) : 0;
+	// PSXRUN_CLOCK=percent: the recompiled CPU's clock
+	if (getenv("PSXRUN_CLOCK")) p->cpuClock = atoi(getenv("PSXRUN_CLOCK"));
 	// PSXRUN_CDREAD=n, PSXRUN_CDSEEK=n: the CD-ROM's data reads and seeks n times faster
 	if (getenv("PSXRUN_CDREAD")) p->cdReadSpeed = atoi(getenv("PSXRUN_CDREAD"));
 	if (getenv("PSXRUN_CDSEEK")) p->cdSeekSpeed = atoi(getenv("PSXRUN_CDSEEK"));
