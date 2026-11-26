@@ -71,6 +71,10 @@ static uint8_t* copy;
 
 static void video(const void* d, unsigned w, unsigned h, size_t pitch) {
 	if (!d) return;
+	// LR_NOCOPY=1: the picture isn't copied, as a frontend would (to time the core alone)
+	static int noCopy = -1;
+	if (noCopy < 0) noCopy = getenv("LR_NOCOPY") != NULL;
+	if (noCopy) return;
 	if (!copy) copy = malloc(4096 * 2048 * 4);
 	for (unsigned y = 0; y < h; y++) memcpy(copy + y * pitch, (const uint8_t*) d + y * pitch, w * (format == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2));
 	lastFrame = copy;
