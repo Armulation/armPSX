@@ -25,7 +25,22 @@ struct Track {
 	int64_t fileOffset;    // bytes (.bin) or frames (.chd) of the first INDEX 01 sector
 	int sectorSize;
 	bool audioMsbFirst;
+	int subMode;  // the subchannel the image records for it: SUB_NONE, SUB_RW (deinterleaved) or SUB_RW_RAW
 };
+
+enum { SUB_NONE, SUB_RW, SUB_RW_RAW };
+
+// Deinterleaved P-W subchannel (12 bytes a channel) to the interleaved layout (Mednafen's
+// subpw_interleave, CDUtility.cpp).
+static void subpwInterleave(const uint8_t* in, uint8_t* out) {
+	for (unsigned d = 0; d < 12; d++) {
+		for (unsigned bit = 0; bit < 8; bit++) {
+			uint8_t raw = 0;
+			for (unsigned ch = 0; ch < 8; ch++) raw |= ((in[ch * 12 + d] >> (7 - bit)) & 1) << (7 - ch);
+			out[(d << 3) + bit] = raw;
+		}
+	}
+}
 
 enum { HUNK_SLOTS = 4 };
 
@@ -215,6 +230,8 @@ static struct Disc* openChd(const char* path) {
 			t->control = SUBQ_CTRLF_DATA;
 		}
 		t->audioMsbFirst = true;
+		// Recorded subchannel (LibCrypt discs) trails each sector in the hunk (Beetle PSX's CDAccess_CHD)
+		t->subMode = !strncmp(subtype, "RW_RAW", 6) ? SUB_RW_RAW : !strncmp(subtype, "RW", 2) ? SUB_RW : SUB_NONE;
 		t->pregap = track == 1 ? 150 : pgtype[0] == 'V' ? 0 : pregap;
 		t->pregapDv = pgtype[0] == 'V' ? pregap : 0;
 		plba += t->pregap + t->pregapDv;
@@ -747,6 +764,7 @@ static bool readFile(struct Disc* d, FILE* f, int64_t offset, uint8_t* buf, size
 	return fread(buf, 1, n, f) == n;
 }
 
+// The sector's data; for an image that records its subchannel, that too, interleaved, at buf + 2352.
 static void readData(struct Disc* d, const struct Track* t, int32_t lba, uint8_t* buf) {
 	int64_t sector = lba - t->lba;
 	if (d->chd) {
@@ -775,6 +793,8 @@ static void readData(struct Disc* d, const struct Track* t, int32_t lba, uint8_t
 			memcpy(buf, s, 2352);
 			asForm1(buf);
 		}
+		if (t->subMode == SUB_RW_RAW) memcpy(buf + 2352, s + 2352, 96);
+		else if (t->subMode == SUB_RW) subpwInterleave(s + 2352, buf + 2352);
 		return;
 	}
 	if (t->format == FORMAT_MODE1) {
@@ -831,7 +851,13 @@ void discReadPw(struct Disc* d, int32_t lba, uint8_t* pw) {
 		return;
 	}
 	memset(pw, 0, 96);
-	makeSubPq(d, lba, pw);
+	int track = makeSubPq(d, lba, pw);
+	// An image that records its subchannel gives it as recorded (Mednafen's CCD reader does too)
+	if (d->tracks[track].subMode != SUB_NONE) {
+		uint8_t raw[2352 + 96];
+		discReadRaw(d, lba, raw);
+		memcpy(pw, raw + 2352, 96);
+	}
 }
 
 // The region in the licence text of sector 4: 'A' America, 'E' Europe, 'I' Japan, 0 when not found.
