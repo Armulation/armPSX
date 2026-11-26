@@ -363,6 +363,8 @@ static void roughTriangle(struct Gpu* g, const struct GpuVertex* v, bool gouraud
 	if (x1 <= x0 || y1 <= y0) return;
 	int64_t pixels = area2 / 2, box = (int64_t) (x1 - x0) * (y1 - y0);
 	if (pixels > box) pixels = box;
+	// 480i draws every other line, as lineSkip says
+	if ((g->displayMode & 0x24) == 0x24 && !g->drawDisplayed && !g->progressive) pixels >>= 1;
 	if (gouraud || textured) g->drawTime -= (int32_t) (pixels * 2);
 	else if (blend >= 0 || maskEval) g->drawTime -= (int32_t) (pixels + ((pixels + 1) >> 1));
 	else g->drawTime -= (int32_t) pixels;
