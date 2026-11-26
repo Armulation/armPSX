@@ -39,8 +39,13 @@ static float lastAspect;
 #define PAD_NEGCON RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0)
 #define PAD_GUNCON RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 0)
 #define PAD_JUSTIFIER RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 1)
+#define PAD_POPN RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 1)
+#define PAD_TRAIN RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 2)
 static unsigned padKind[8] = { PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL };
 static struct retro_rumble_interface rumble;
+// Each Densha de Go! controller's handles: power N, P1-P5 (0-5); brake released, B1-B8, emergency (0-9)
+static int powerNotch[8], brakeNotch[8];
+static uint16_t trainWas[8];
 // The memory cards kept in files of their own (an empty path: the frontend's save RAM, or none)
 static char cardPath[2][4096];
 static int cardWait[2];
@@ -141,9 +146,11 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "NeGcon", PAD_NEGCON },
 		{ "GunCon", PAD_GUNCON },
 		{ "Justifier", PAD_JUSTIFIER },
+		{ "Pop'n Controller", PAD_POPN },
+		{ "Densha de Go! Controller", PAD_TRAIN },
 	};
 	static const struct retro_controller_info ports[] = {
-		{ pads, 6 }, { pads, 6 }, { pads, 6 }, { pads, 6 }, { pads, 6 }, { pads, 6 }, { pads, 6 }, { pads, 6 }, { NULL, 0 },
+		{ pads, 8 }, { pads, 8 }, { pads, 8 }, { pads, 8 }, { pads, 8 }, { pads, 8 }, { pads, 8 }, { pads, 8 }, { NULL, 0 },
 	};
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) ports);
 	static const struct retro_variable options[] = {
@@ -208,6 +215,7 @@ static void setKind(struct Pad* d, unsigned kind) {
 void retro_set_controller_port_device(unsigned port, unsigned device) {
 	if (port >= 8) return;
 	padKind[port] = device;
+	powerNotch[port] = brakeNotch[port] = 0;
 	struct Pad* d = psx ? sioPlayer(psx, (int) port) : NULL;
 	if (d) setKind(d, device);
 }
@@ -833,6 +841,24 @@ static void readNegcon(unsigned port, struct Pad* d) {
 	d->analog[2] = input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L) ? 255 : 0;
 }
 
+// A Densha de Go! two-handle controller (SLPH-00051) on a RetroPad: Right and Left move the power handle
+// a notch, Down and Up the brake, L2 puts it on emergency; Y is its A, B its B, A its C. Each notch is a
+// set of buttons pressed, and Up and Down always are (the Train Controller Database's tables).
+static uint16_t readTrain(unsigned port, uint16_t in) {
+	static const uint16_t power[6] = { 0x00A0, 0x1020, 0x0020, 0x1080, 0x0080, 0x1000 };
+	static const uint16_t brake[10] = { 0x0B00, 0x0E00, 0x0A00, 0x0700, 0x0300, 0x0600, 0x0200, 0x0D00, 0x0900, 0x0000 };
+	uint16_t pressed = in & ~trainWas[port];
+	trainWas[port] = in;
+	int* p = &powerNotch[port];
+	int* b = &brakeNotch[port];
+	if ((pressed & 0x0020) && *p < 5) (*p)++;
+	if ((pressed & 0x0080) && *p > 0) (*p)--;
+	if ((pressed & 0x0040) && *b < 9) (*b)++;
+	if ((pressed & 0x0010) && *b > 0) (*b)--;
+	if (pressed & 0x0100) *b = 9;
+	return (uint16_t) ((in & 0xE009) | 0x0050 | power[*p] | brake[*b]);
+}
+
 // A GunCon from the frontend's light gun: trigger, A (aux A), B (aux B), and its reload as the
 // off-screen shot.
 // Where each player's gun points (0-1 across and down; below 0 when off the screen), for its crosshair
@@ -912,6 +938,9 @@ void retro_run(void) {
 		struct Pad* d = sioPlayer(psx, (int) port);
 		if (!d) break;
 		d->buttons = readPad(port);
+		// (a Pop'n controller's Left, Down and Right always read pressed)
+		if (padKind[port] == PAD_POPN) d->buttons |= 0x00E0;
+		if (padKind[port] == PAD_TRAIN) d->buttons = readTrain(port, d->buttons);
 		if (d->dualShock) readDualShock(port, d);
 		if (d->mouse) readMouse(port, d);
 		if (d->negcon) readNegcon(port, d);
