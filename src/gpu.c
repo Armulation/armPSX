@@ -1066,7 +1066,8 @@ struct GpuThread {
 	pthread_cond_t work, done;
 	_Atomic unsigned head, head1;  // jobs done by each drawing thread (by the batch)
 	atomic_bool sleeping, sleeping1, syncing, quit;
-	_Alignas(64) _Atomic unsigned tail;  // jobs queued
+	_Alignas(64) _Atomic unsigned tail;  // jobs passed on
+	unsigned queued;  // the emulation's: jobs queued, passed on by the batch
 	unsigned seen;  // the emulation's: jobs it last saw done (they can only be more by now)
 	bool two;
 	// Each drawing thread's jobs done, job by job for the other, on lines of their own
@@ -1106,23 +1107,30 @@ static void wake(struct GpuThread* t) {
 }
 
 // The next job's place in the ring, once there's room; publish passes it on.
-static struct GpuJob* reserve(struct GpuThread* t) {
-	unsigned tail = atomic_load_explicit(&t->tail, memory_order_relaxed);
-	while (tail - t->seen == JOBS) {
-		t->seen = consumed(t);
-		if (tail - t->seen == JOBS) sched_yield();
-	}
-	return &t->jobs[tail % JOBS];
-}
-
-static void publish(struct GpuThread* t) {
-	unsigned tail = atomic_load_explicit(&t->tail, memory_order_relaxed) + 1;
+static void passOn(struct GpuThread* t) {
+	unsigned tail = t->queued;
 	atomic_store(&t->tail, tail);
 	// A sleeping drawing thread is woken for a batch, not each job
 	if (tail - t->seen >= 64) {
 		t->seen = consumed(t);
 		if (tail - t->seen >= 64) wake(t);
 	}
+}
+
+static struct GpuJob* reserve(struct GpuThread* t) {
+	unsigned tail = t->queued;
+	if (tail - t->seen == JOBS) {
+		passOn(t);
+		while (tail - t->seen == JOBS) {
+			t->seen = consumed(t);
+			if (tail - t->seen == JOBS) sched_yield();
+		}
+	}
+	return &t->jobs[tail % JOBS];
+}
+
+static void publish(struct GpuThread* t) {
+	if (++t->queued % 8 == 0) passOn(t);
 }
 
 static void flushWrites(struct Psx* p) {
@@ -1166,7 +1174,8 @@ void gpuSync(struct Psx* p) {
 	struct GpuThread* t = p->gpuThread;
 	if (!t) return;
 	flushWrites(p);
-	unsigned tail = atomic_load(&t->tail);
+	passOn(t);
+	unsigned tail = t->queued;
 	if (consumed(t) == tail) return;
 	wake(t);
 	for (int spin = 0; spin < 1000 && consumed(t) != tail; spin++) {}
