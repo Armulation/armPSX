@@ -54,6 +54,9 @@ static bool env(unsigned cmd, void* data) {
 	case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
 		format = *(enum retro_pixel_format*) data;
 		return true;
+	case RETRO_ENVIRONMENT_SET_ROTATION:
+		fprintf(stderr, "rotation %u\n", *(const unsigned*) data);
+		return true;
 	case RETRO_ENVIRONMENT_GET_CAN_DUPE:
 		*(bool*) data = true;
 		return true;

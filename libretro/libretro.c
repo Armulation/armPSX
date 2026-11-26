@@ -165,6 +165,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_pgxp_culling", "PGXP culling (fewer missing small triangles); Off|On" },
 		{ "armpsx_widescreen", "Widescreen hack (3D only); Off|16:9|16:10|18:9|19:9|20:9|21:9|32:9" },
 		{ "armpsx_aspect", "Aspect ratio; 4:3|16:9|Native pixels" },
+		{ "armpsx_rotation", "Screen rotation (vertical games); Off|90 clockwise|180|90 counterclockwise" },
 		{ "armpsx_crop", "Crop (software renderer): the overscan, or to the game's display area; Off|Overscan|Borders" },
 		{ "armpsx_movie_4_3", "24-bit movies at 4:3 with the widescreen hack; On|Off" },
 		{ "armpsx_progressive", "Interlaced games drawn and shown whole, without combing (restart); Off|On" },
@@ -321,8 +322,19 @@ static const uint8_t* smoothChroma(const uint8_t* frame, int w, int h, int* pitc
 	return (const uint8_t*) out;
 }
 
+// The frontend turns the picture (libretro's rotations are counterclockwise); the aspect ratio stays
+// the picture's own, which the frontend turns with it.
+static unsigned rotationSet = ~0u;  // the rotation asked of the frontend for this game (~0: none yet)
+
+static void rotation(void) {
+	const char* value = option("armpsx_rotation");
+	unsigned r = !value ? 0 : !strcmp(value, "90 clockwise") ? 3 : !strcmp(value, "180") ? 2 : !strcmp(value, "90 counterclockwise") ? 1 : 0;
+	if (r != rotationSet && environ_cb(RETRO_ENVIRONMENT_SET_ROTATION, &r)) rotationSet = r;
+}
+
 // The options that take effect at once.
 static void liveOptions(void) {
+	rotation();
 	glOptions();
 	const char* audio = option("armpsx_cd_audio");
 	psx->cdMute = audio && !strcmp(audio, "Off");
@@ -642,6 +654,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 	psx = psxCreate();
 	psx->picture565 = format == RETRO_PIXEL_FORMAT_RGB565;
+	rotationSet = ~0u;
 	const char* mode = option("armpsx_mode");
 	if (mode) psx->mode = psxMode(mode);
 	if (!strcmp(option("armpsx_cpu") ? option("armpsx_cpu") : "", "Interpreter")) jitFree(psx);
