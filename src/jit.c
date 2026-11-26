@@ -518,6 +518,7 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		bPatchSlows(&k);
 		k.st = d->before;
 		stFlush(&k);
+		bSlowBegin(&k);
 		bHelper(&k, b->pc + 4 * i, b->words[i], b->delay && i == b->count - 1);
 		if (d->commit) bCommitDynamicFast(&k);
 		if (d->after) {

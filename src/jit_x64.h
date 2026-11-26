@@ -63,6 +63,10 @@ static void bCacheBegin(struct Compile* k, const struct Block* b) {
 	(void) b;
 }
 
+static void bSlowBegin(struct Compile* k) {
+	(void) k;
+}
+
 // The primitives jit.c's state uses.
 
 static void bAddCycles(struct Compile* k, int n) {

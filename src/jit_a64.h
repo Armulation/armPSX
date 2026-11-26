@@ -102,12 +102,13 @@ struct Compile {
 	struct Cold cold;
 	struct { uint8_t* site; uint8_t* cont; int i, k; struct State st; } lines[BLOCK_MAX / 4 + 2];
 	int lineCount;
-	int8_t cache[32];  // the host register each guest register is kept in too, 0 for none
+	int8_t cache[32];  // the host register each guest register is kept in, 0 for none
+	uint32_t dirty;  // the kept registers memory doesn't have yet
 };
 
-// The Fast and Balanced modes' blocks keep their most used guest registers in host registers as
-// well as memory, which always has them: every write goes to both, and after a call into C (which
-// may change them in memory, and needn't keep w14-w17) they're loaded again.
+// The Fast and Balanced modes' blocks keep their most used guest registers in host registers, which
+// always have them; memory gets a write before a call into C and at the block's end. After a call
+// (which may change them in memory, and needn't keep w14-w17) they're loaded again.
 static const int cacheHosts[] = { X27, X28, X14, X15, X17 };
 
 static void cacheReload(struct Compile* k) {
@@ -116,8 +117,23 @@ static void cacheReload(struct Compile* k) {
 	}
 }
 
+static void cacheFlush(struct Compile* k) {
+	for (int r = 1; r < 32; r++) {
+		if (k->dirty >> r & 1) aStr(&k->e, k->cache[r], X19, GPR_OFF(r));
+	}
+	k->dirty = 0;
+}
+
+// A slow path's way into the interpreter: it can't know which kept registers are written yet.
+static void bSlowBegin(struct Compile* k) {
+	for (int r = 1; r < 32; r++) {
+		if (k->cache[r]) k->dirty |= 1u << r;
+	}
+}
+
 static void bCacheBegin(struct Compile* k, const struct Block* b) {
 	memset(k->cache, 0, sizeof k->cache);
+	k->dirty = 0;
 	if (!k->fast) return;
 	int uses[32] = { 0 };
 	for (int i = 0; i < b->count; i++) {
@@ -139,18 +155,33 @@ static void bCacheBegin(struct Compile* k, const struct Block* b) {
 }
 
 // The register holding guest register reg to read (scratch, loaded from memory, when it isn't kept
-// in one): one a load in flight is about to change is read from memory, which still has its old value.
+// in one): one a load in flight is about to change is copied to scratch first, with its old value.
 static int gprIn(struct Compile* k, int scratch, int reg, int pending) {
 	int c = k->cache[reg];
-	if (c && pending != reg && pending != DYNAMIC) return c;
-	loadGpr(&k->e, scratch, reg);
+	if (!c) {
+		loadGpr(&k->e, scratch, reg);
+		return scratch;
+	}
+	if (pending != reg && pending != DYNAMIC) return c;
+	aMov(&k->e, scratch, c);
 	return scratch;
+}
+
+// Guest register reg in scratch, as it is before the instruction's writes.
+static void gprCopy(struct Compile* k, int scratch, int reg, int pending) {
+	int v = gprIn(k, scratch, reg, pending);
+	if (v != scratch) aMov(&k->e, scratch, v);
 }
 
 // Guest register reg = the host register value.
 static void setGpr(struct Compile* k, int value, int reg) {
-	aStr(&k->e, value, X19, GPR_OFF(reg));
-	if (k->cache[reg]) aMov(&k->e, k->cache[reg], value);
+	int c = k->cache[reg];
+	if (!c) {
+		aStr(&k->e, value, X19, GPR_OFF(reg));
+		return;
+	}
+	if (c != value) aMov(&k->e, c, value);
+	k->dirty |= 1u << reg;
 }
 
 static void setGprI(struct Compile* k, int reg, uint32_t v) {
@@ -240,6 +271,7 @@ static void bCommitLoadFast(struct Compile* k, int reg) {
 
 static void bCommitDynamicFast(struct Compile* k) {
 	struct Emitter* e = &k->e;
+	cacheFlush(k);
 	aLdr(e, X0, X19, OFF(cpu.ldReg));
 	aCmpImm(e, X0, NO_LOAD);
 	uint8_t* none = aBcond(e, C_EQ, NULL);
@@ -348,6 +380,7 @@ static void bLineCheck(struct Compile* k, struct Block* b, int line, int i) {
 
 static void bHelper(struct Compile* k, uint32_t pc, uint32_t instr, bool delay) {
 	struct Emitter* e = &k->e;
+	cacheFlush(k);
 	aStrX(e, X21, X19, OFF(cycles));
 	aMovX(e, X0, X19);
 	movI(e, X1, pc);
@@ -440,6 +473,7 @@ static void linkFast(struct Compile* k, struct Block* b, int s, uint32_t pc) {
 
 static void bEnd(struct Compile* k, struct Block* b, int version) {
 	struct Emitter* e = &k->e;
+	cacheFlush(k);
 	if (!b->delay && k->fast) {
 		linkFast(k, b, 0, b->pc + 4 * b->count);
 		return;
@@ -767,6 +801,7 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 			stCommit(k, pending);
 			if (!k->fast || k->balanced) {
 				stFlush(k);
+				cacheFlush(k);
 				aStrX(e, X21, X19, OFF(cycles));
 				aMovX(e, X0, X19);
 				callC(e, (const void*) cpuJitWaitMuldiv);
@@ -810,6 +845,7 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 			return;
 		}
 		case 0x1A: case 0x1B:
+			cacheFlush(k);
 			loadGpr(e, X1, rs);
 			loadGpr(e, X2, rt);
 			aMovX(e, X0, X19);
@@ -887,7 +923,7 @@ static void emitBranch(struct Compile* k, uint32_t pc, uint32_t instr, int pendi
 		return;
 	}
 	if (op == 0x00) {
-		loadGpr(e, X5, rs);
+		gprCopy(k, X5, rs, pending);
 		stUses(k, rs);
 		stUses(k, rd);
 		stCommit(k, pending);
@@ -898,7 +934,7 @@ static void emitBranch(struct Compile* k, uint32_t pc, uint32_t instr, int pendi
 	bool link = op == 0x01 && (rt & 0x1E) == 0x10;
 	// (a link's write to r31 comes before the compare, which wants rs as it was)
 	int a = link ? X6 : gprIn(k, X6, rs, pending), b = X7;
-	if (link) loadGpr(e, X6, rs);
+	if (link) gprCopy(k, X6, rs, pending);
 	if (op == 0x04 || op == 0x05) b = gprIn(k, X7, rt, pending);
 	stUses(k, rs);
 	if (op == 0x04 || op == 0x05) stUses(k, rt);
@@ -968,6 +1004,7 @@ static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 			aStr(e, X0, X11, 0);
 			return;
 		}
+		cacheFlush(k);
 		aPush(e, X11, X30, 16);
 		movI(e, X0, rt);
 		callC(e, (const void*) GTE_ReadDR);
@@ -984,6 +1021,7 @@ static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 		gteWriteVector(e, X5, rt);
 		return;
 	}
+	cacheFlush(k);
 	movI(e, X0, rt);
 	aMov(e, X1, X5);
 	callC(e, (const void*) GTE_WriteDR);
@@ -1000,6 +1038,7 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 		aLdrX(e, X0, X19, OFF(cpu.gteDone));
 		aCmpX(e, X21, X0);
 		aCselX(e, X21, X0, X21, C_LT);
+		cacheFlush(k);
 		movI(e, X0, instr);
 		callC(e, (const void*) GTE_Instruction);
 		cacheReload(k);
@@ -1018,6 +1057,7 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 		if (rs == 0 && rd < 6) {
 			gteReadVector(e, X0, rd);
 		} else {
+			cacheFlush(k);
 			movI(e, X0, rd);
 			callC(e, (const void*) (rs == 0 ? GTE_ReadDR : GTE_ReadCR));
 			cacheReload(k);
@@ -1026,7 +1066,7 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 		storeWordI(e, OFF(cpu.ldReg), rt);
 		return;
 	}
-	loadGpr(e, X5, rt);
+	gprCopy(k, X5, rt, pending);
 	stCommit(k, pending);
 	aLdrX(e, X0, X19, OFF(cpu.gteDone));
 	aCmpX(e, X21, X0);
@@ -1035,6 +1075,7 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 		gteWriteVector(e, X5, rd);
 		return;
 	}
+	cacheFlush(k);
 	movI(e, X0, rd);
 	aMov(e, X1, X5);
 	callC(e, (const void*) (rs == 4 ? GTE_WriteDR : GTE_WriteCR));
