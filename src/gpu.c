@@ -1193,7 +1193,7 @@ static void jobRows(struct Psx* p, int type, const uint32_t* w, uint32_t cc, uin
 		}
 	} else if (type == JOB_COMMAND && (cc == 0x02 || (cc >= 0x80 && cc < 0xC0))) {
 		uint32_t at = cc == 0x02 ? w[1] : cc < 0xA0 ? w[2] : w[1], size = cc == 0x02 ? w[2] : cc < 0xA0 ? w[3] : w[2];
-		uint32_t h = ((size >> 16) & 0x1FF) + 1;
+		uint32_t h = size >> 16 & 0x1FF ? (size >> 16 & 0x1FF) + 1 : 512;
 		*from = (uint16_t) ((at >> 16) & 0x1FF);
 		*rows = (uint16_t) (h > 512 ? 512 : h);
 		if (cc >= 0xA0) {
