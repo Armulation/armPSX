@@ -1054,7 +1054,10 @@ struct GpuJob {
 	uint32_t w[16];
 	uint8_t pgxpCount;  // the GL renderer's: the polygon's precise vertices
 	struct PgxpVertex pgxp[3];
+	uint8_t owner;  // a line's: who draws it (LINE_*), the emulation taking it at a frame's end
 };
+
+enum { LINE_FREE, LINE_EMULATION, LINE_DRAWING, LINE_DONE };
 
 // One writer (the emulation) and one reader (the drawing thread): the indexes are atomic, and the lock
 // and conditions are only for a side that has to sleep.
@@ -1078,6 +1081,8 @@ struct GpuThread {
 	uint32_t* frame;
 	uint32_t writes[16];  // VRAM write words not queued yet
 	int writeCount;
+	uint16_t writeFrom, writeRows;  // the VRAM rows the CPU-to-VRAM transfer writes
+	uint16_t rowFrom[JOBS], rows[JOBS];  // the VRAM rows each job may write (rows 512: any)
 	struct GpuJob jobs[JOBS];
 	struct Gpu g, g1;
 };
@@ -1143,11 +1148,41 @@ static void flushWrites(struct Psx* p) {
 	j->fieldReadout = false;
 	j->cc = j->displayMode = j->displayY = 0;
 	memcpy(j->w, t->writes, (size_t) t->writeCount * 4);
+	t->rowFrom[t->queued % JOBS] = t->writeFrom;
+	t->rows[t->queued % JOBS] = t->writeRows ? t->writeRows : 512;
 	t->writeCount = 0;
 	publish(t);
 }
 
 static void glJob(struct Psx* p, int type, const uint32_t* w, int len, uint32_t cc);
+
+// The VRAM rows a job may write: a primitive's are the drawing area's, a fill's, copy's or transfer's
+// its rectangle's (wrapping), and anything else's none.
+static void jobRows(struct Psx* p, int type, const uint32_t* w, uint32_t cc, uint16_t* from, uint16_t* rows) {
+	const struct Gpu* g = &p->gpu;
+	struct GpuThread* t = p->gpuThread;
+	*from = 0;
+	*rows = 0;
+	bool primitive = type == JOB_QUAD || type == JOB_POLYLINE || (type == JOB_COMMAND && cc >= 0x20 && cc < 0x80);
+	if (primitive) {
+		*rows = 512;
+		if (g->clipY0 <= g->clipY1 && g->clipY1 < 512) {
+			*from = (uint16_t) g->clipY0;
+			*rows = (uint16_t) (g->clipY1 - g->clipY0 + 1);
+		}
+	} else if (type == JOB_COMMAND && (cc == 0x02 || (cc >= 0x80 && cc < 0xC0))) {
+		uint32_t at = cc == 0x02 ? w[1] : cc < 0xA0 ? w[2] : w[1], size = cc == 0x02 ? w[2] : cc < 0xA0 ? w[3] : w[2];
+		uint32_t h = ((size >> 16) & 0x1FF) + 1;
+		*from = (uint16_t) ((at >> 16) & 0x1FF);
+		*rows = (uint16_t) (h > 512 ? 512 : h);
+		if (cc >= 0xA0) {
+			t->writeFrom = *from;
+			t->writeRows = *rows;
+		}
+	} else if (type != JOB_COMMAND && type != JOB_POLYLINE_END && type != JOB_GP1 && type != JOB_LINE) {
+		*rows = 512;
+	}
+}
 
 static void queueJob(struct Psx* p, int type, const uint32_t* w, int len, uint32_t cc) {
 	if (p->gpuGl) glJob(p, type, w, len, cc);
@@ -1166,8 +1201,58 @@ static void queueJob(struct Psx* p, int type, const uint32_t* w, int len, uint32
 	j->cc = cc;
 	j->displayMode = p->gpu.displayMode;
 	j->displayY = p->gpu.displayY;
+	j->owner = LINE_FREE;
 	memcpy(j->w, w, (size_t) len * 4);
+	jobRows(p, type, w, cc, &t->rowFrom[t->queued % JOBS], &t->rows[t->queued % JOBS]);
 	publish(t);
+}
+
+static void markRows(uint64_t* rows, uint32_t from, uint32_t count) {
+	for (uint32_t y = from, end = from + count; y < end;) {
+		uint32_t r = y & 511, n = 64 - (r & 63);
+		if (n > end - y) n = end - y;
+		rows[r >> 6] |= (n == 64 ? ~0ull : ((1ull << n) - 1)) << (r & 63);
+		y += n;
+	}
+}
+
+static void linePixels565(uint16_t* dest, const uint16_t* src, int32_t xs, int32_t xe, int32_t dmw, int32_t fbx, bool mode24);
+static void linePixels(uint32_t* dest, const uint16_t* src, int32_t xs, int32_t xe, int32_t dmw, int32_t fbx, bool mode24);
+
+static void pictureLine(struct GpuThread* t, const uint32_t* w) {
+	if (w[6] & 2) linePixels565((uint16_t*) t->frame + w[0], &t->g.vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], w[6] & 1);
+	else linePixels(t->frame + w[0], &t->g.vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], w[6] & 1);
+}
+
+// At a frame's end: the picture's lines still waiting, drawn here when no job before them may write
+// their VRAM row (the drawing thread waits at a line taken here until it's done). False when one has
+// to wait for the drawing.
+static bool pictureLines(struct Psx* p) {
+	struct GpuThread* t = p->gpuThread;
+	if (!t || t->two) return false;
+	flushWrites(p);
+	passOn(t);
+	unsigned tail = t->queued, head = consumed(t);
+	if (head == tail) return true;
+	wake(t);
+	uint64_t rows[8] = { 0 };
+	for (unsigned i = head; i != tail; i++) {
+		struct GpuJob* j = &t->jobs[i % JOBS];
+		if (j->type != JOB_LINE) {
+			markRows(rows, t->rowFrom[i % JOBS], t->rows[i % JOBS]);
+			continue;
+		}
+		uint32_t y = j->w[1] & 511;
+		if (rows[y >> 6] >> (y & 63) & 1) return false;
+		uint8_t free = LINE_FREE;
+		if (!__atomic_compare_exchange_n(&j->owner, &free, LINE_EMULATION, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+			while ((int) (consumed(t) - i) <= 0) relax();
+			continue;
+		}
+		pictureLine(t, j->w);
+		__atomic_store_n(&j->owner, LINE_DONE, __ATOMIC_RELEASE);
+	}
+	return true;
 }
 
 // Everything queued is drawn.
@@ -2334,7 +2419,7 @@ static void runLines(struct Psx* p, int64_t sys) {
 
 const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch) {
 	struct Gpu* g = &p->gpu;
-	gpuSync(p);
+	if (p->gpuGl || !pictureLines(p)) gpuSync(p);
 	*width = g->frameW;
 	*height = g->frameH;
 	if (p->picture565) {
@@ -2393,11 +2478,16 @@ static void runJob(struct GpuThread* t, int id, const struct GpuJob* j) {
 	case JOB_VRAM_WRITE:
 		for (int i = 0; i < j->len; i++) vramWrite(g, w[i], id == 0);
 		break;
-	case JOB_LINE:
+	case JOB_LINE: {
 		if (id) break;
-		if (w[6] & 2) linePixels565((uint16_t*) t->frame + w[0], &g->vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], w[6] & 1);
-		else linePixels(t->frame + w[0], &g->vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], w[6] & 1);
+		uint8_t free = LINE_FREE, *owner = (uint8_t*) &j->owner;
+		if (__atomic_compare_exchange_n(owner, &free, LINE_DRAWING, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+			pictureLine(t, w);
+		} else {
+			while (__atomic_load_n(owner, __ATOMIC_ACQUIRE) != LINE_DONE) relax();
+		}
 		break;
+	}
 	case JOB_GP1:
 		if (j->cc == 0x00) softResetGpu(g);
 		else if (j->cc == 0x01) g->inCommand = CMD_NONE;
