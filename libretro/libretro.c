@@ -189,6 +189,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_dither", "Dithering (OpenGL and Vulkan; Scaled is finer at high resolutions); Native|Scaled|Off" },
 		{ "armpsx_true_color", "True color (OpenGL and Vulkan; smooth shading, no dithering); Off|On" },
 		{ "armpsx_texture_replace", "Texture replacement (OpenGL and Vulkan; PNGs in system/armpsx/textures/<game>); Off|On" },
+		{ "armpsx_texture_preload", "Preload replacement textures (no pause when one is first used; more memory); Off|On" },
 		{ "armpsx_texture_dump", "Dump textures (to system/armpsx/texture-dump/<game>, for making replacements); Off|On" },
 		{ "armpsx_msaa", "Multisample anti-aliasing (OpenGL and Vulkan); Off|2x|4x|8x" },
 		{ "armpsx_downsample", "Downsample to native resolution (supersampling anti-aliasing; OpenGL and Vulkan); Off|On" },
@@ -310,8 +311,8 @@ static void glTexrepAt(struct Glr* glr, void* t) {
 // armpsx/texture-dump/<game>, set again when the options change.
 static void textureFolders(void) {
 	static int was = -1;
-	bool replace = isOn("armpsx_texture_replace"), dump = isOn("armpsx_texture_dump");
-	int now = replace | dump << 1;
+	bool replace = isOn("armpsx_texture_replace"), dump = isOn("armpsx_texture_dump"), preload = isOn("armpsx_texture_preload");
+	int now = replace | dump << 1 | preload << 2;
 	const char* dir = NULL;
 	if (now == was || !environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir) return;
 	was = now;
@@ -320,7 +321,7 @@ static void textureFolders(void) {
 	char replaceDir[4096], dumpDir[4096];
 	snprintf(replaceDir, sizeof replaceDir, "%s/armpsx/textures/%.*s", dir, length, name);
 	snprintf(dumpDir, sizeof dumpDir, "%s/armpsx/texture-dump/%.*s", dir, length, name);
-	gpuGlPost(psx, glTexrepAt, texrepCreate(replace ? replaceDir : NULL, dump ? dumpDir : NULL));
+	gpuGlPost(psx, glTexrepAt, texrepCreate(replace ? replaceDir : NULL, dump ? dumpDir : NULL, preload));
 	if (dump) log_cb(RETRO_LOG_INFO, "armPSX: textures dumped to %s\n", dumpDir);
 }
 

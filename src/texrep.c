@@ -17,9 +17,17 @@ struct Set {
 	size_t count, size;
 };
 
+struct Preloaded {
+	uint64_t key;
+	int width, height;
+	uint8_t* pixels;
+};
+
 struct Texrep {
 	char replaceDir[1024], dumpDir[1024];
 	struct Set have, dumped;
+	struct Preloaded* preloaded;
+	size_t preloadedCount;
 };
 
 static uint64_t key(int w, int h, uint64_t hash) {
@@ -69,13 +77,40 @@ static void scan(const char* dir, struct Set* s) {
 	closedir(d);
 }
 
-struct Texrep* texrepCreate(const char* replaceDir, const char* dumpDir) {
+static uint8_t* pngRead(const char* path, int* width, int* height);
+
+// Every replacement in the folder read into memory.
+static void preload(struct Texrep* t) {
+	DIR* d = opendir(t->replaceDir);
+	if (!d) return;
+	struct dirent* e;
+	while ((e = readdir(d))) {
+		int w, h;
+		uint64_t hash;
+		if (!nameOf(e->d_name, &w, &h, &hash)) continue;
+		char path[1400];
+		snprintf(path, sizeof path, "%s/%s", t->replaceDir, e->d_name);
+		struct Preloaded p = { key(w, h, hash), 0, 0, NULL };
+		p.pixels = pngRead(path, &p.width, &p.height);
+		struct Preloaded* more = p.pixels ? realloc(t->preloaded, (t->preloadedCount + 1) * sizeof *more) : NULL;
+		if (!more) {
+			free(p.pixels);
+			continue;
+		}
+		t->preloaded = more;
+		t->preloaded[t->preloadedCount++] = p;
+	}
+	closedir(d);
+}
+
+struct Texrep* texrepCreate(const char* replaceDir, const char* dumpDir, bool preloadAll) {
 	if (!replaceDir && !dumpDir) return NULL;
 	struct Texrep* t = calloc(1, sizeof *t);
 	if (!t) return NULL;
 	if (replaceDir) {
 		snprintf(t->replaceDir, sizeof t->replaceDir, "%s", replaceDir);
 		scan(replaceDir, &t->have);
+		if (preloadAll) preload(t);
 	}
 	if (dumpDir) {
 		snprintf(t->dumpDir, sizeof t->dumpDir, "%s", dumpDir);
@@ -96,6 +131,8 @@ struct Texrep* texrepCreate(const char* replaceDir, const char* dumpDir) {
 
 void texrepDestroy(struct Texrep* t) {
 	if (!t) return;
+	for (size_t i = 0; i < t->preloadedCount; i++) free(t->preloaded[i].pixels);
+	free(t->preloaded);
 	free(t->have.keys);
 	free(t->dumped.keys);
 	free(t);
@@ -218,6 +255,15 @@ static uint8_t* pngRead(const char* path, int* width, int* height) {
 
 uint8_t* texrepLoad(struct Texrep* t, int w, int h, uint64_t hash, int* width, int* height) {
 	if (!texrepHas(t, w, h, hash)) return NULL;
+	for (size_t i = 0; i < t->preloadedCount; i++) {
+		const struct Preloaded* p = &t->preloaded[i];
+		if (p->key != key(w, h, hash)) continue;
+		uint8_t* copy = malloc((size_t) p->width * p->height * 4);
+		if (copy) memcpy(copy, p->pixels, (size_t) p->width * p->height * 4);
+		*width = p->width;
+		*height = p->height;
+		return copy;
+	}
 	char path[1200];
 	snprintf(path, sizeof path, "%s/%dx%d-%016" PRIx64 ".png", t->replaceDir, w, h, hash);
 	return pngRead(path, width, height);

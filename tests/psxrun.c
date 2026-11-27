@@ -408,8 +408,8 @@ int main(int argc, char** argv) {
 			fprintf(stderr, "GL renderer: %s\n", error);
 			return 1;
 		}
-		// PSXRUN_TEXTURES=dir, PSXRUN_TEXDUMP=dir: texture replacement and dump folders
-		if (getenv("PSXRUN_TEXTURES") || getenv("PSXRUN_TEXDUMP")) gpuGlRun(p, glTexrep, texrepCreate(getenv("PSXRUN_TEXTURES"), getenv("PSXRUN_TEXDUMP")));
+		// PSXRUN_TEXTURES=dir, PSXRUN_TEXDUMP=dir: texture replacement and dump folders (PSXRUN_TEXPRELOAD=1: preloaded)
+		if (getenv("PSXRUN_TEXTURES") || getenv("PSXRUN_TEXDUMP")) gpuGlRun(p, glTexrep, texrepCreate(getenv("PSXRUN_TEXTURES"), getenv("PSXRUN_TEXDUMP"), getenv("PSXRUN_TEXPRELOAD") != NULL));
 		// PSX_GLOPTS=n: the renderer's GLR_* options
 		if (getenv("PSX_GLOPTS")) gpuGlRun(p, glOptions, (void*) (intptr_t) atoi(getenv("PSX_GLOPTS")));
 		fprintf(stderr, "GL renderer on %s\n", glesRenderer(gles));

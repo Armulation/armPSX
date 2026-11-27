@@ -11,8 +11,9 @@
 // PNGs named WxH-hash.png (any size, drawn over the written rectangle), or dumped there.
 struct Texrep;
 
-// A replacement folder (NULL: none) and a dump folder (NULL: none); NULL when neither.
-struct Texrep* texrepCreate(const char* replaceDir, const char* dumpDir);
+// A replacement folder (NULL: none) and a dump folder (NULL: none); NULL when neither. Preloaded,
+// every replacement is read now rather than when first used.
+struct Texrep* texrepCreate(const char* replaceDir, const char* dumpDir, bool preload);
 void texrepDestroy(struct Texrep* t);
 // The hash of a rectangle of VRAM words (vram is 1024 wide, the rectangle inside it).
 uint64_t texrepHash(const uint16_t* vram, int x, int y, int w, int h);
