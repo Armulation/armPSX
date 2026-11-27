@@ -105,6 +105,10 @@ struct Compile {
 	int lineCount;
 	int8_t cache[32];  // the host register each guest register is kept in, 0 for none
 	uint32_t dirty;  // the kept registers memory doesn't have yet
+	// The first instruction's commits of a load in flight, after the block: where from, where back
+	// to, and the register a load of its own cancels the one in flight for (-1 for none)
+	struct { uint8_t* site; uint8_t* back; int cancel; } entries[4];
+	int entryCount, cancel;
 };
 
 // The Fast and Balanced modes' blocks keep their most used guest registers in host registers, which
@@ -160,6 +164,8 @@ static void bSlowBegin(struct Compile* k, const struct Block* b, int i) {
 static void bCacheBegin(struct Compile* k, const struct Block* b) {
 	memset(k->cache, 0, sizeof k->cache);
 	k->dirty = 0;
+	k->entryCount = 0;
+	k->cancel = -1;
 	if (!k->fast) return;
 	int uses[32] = { 0 };
 	for (int i = 0; i < b->count; i++) {
@@ -307,6 +313,18 @@ static void bCommitDynamicFast(struct Compile* k) {
 	aStr(e, ZR, X19, GPR_OFF(0));
 	cacheReload(k);
 	patchHere(e, none);
+}
+
+// The Fast block's first instruction: a load the block came in with, committed after the block.
+static void bCommitEntryFast(struct Compile* k) {
+	struct Emitter* e = &k->e;
+	cacheFlush(k);
+	aLdr(e, X0, X19, OFF(cpu.ldReg));
+	aCmpImm(e, X0, NO_LOAD);
+	k->entries[k->entryCount].site = aBcond(e, C_NE, NULL);
+	k->entries[k->entryCount].back = e->p;
+	k->entries[k->entryCount++].cancel = k->cancel;
+	k->cancel = -1;
 }
 
 static void bCommitDynamic(struct Compile* k) {
@@ -562,6 +580,22 @@ static void bEnd(struct Compile* k, struct Block* b, int version) {
 
 static uint8_t* bFinish(struct Compile* k, struct Block* b) {
 	struct Emitter* e = &k->e;
+	for (int n = 0; n < k->entryCount; n++) {
+		// x0 = the load in flight's register, the instruction's own load to it cancelling it
+		patchHere(e, k->entries[n].site);
+		uint8_t* cancelled = NULL;
+		if (k->entries[n].cancel >= 0) {
+			aCmpImm(e, X0, k->entries[n].cancel);
+			cancelled = aBcond(e, C_EQ, NULL);
+		}
+		aLdr(e, X1, X19, OFF(cpu.ldValue));
+		aLdst(e, L_STR, X1, X19, X0, L_UXTW | SCALED);
+		aStr(e, ZR, X19, GPR_OFF(0));
+		cacheReload(k);
+		if (cancelled) patchHere(e, cancelled);
+		storeWordI(e, OFF(cpu.ldReg), NO_LOAD);
+		aB(e, k->entries[n].back);
+	}
 	for (int l = 0; l < k->lineCount; l++) {
 		int i = k->lines[l].i;
 		uint32_t pc = b->pc + 4 * i;
@@ -679,6 +713,10 @@ static void address(struct Compile* k, uint32_t instr, int width, int pending) {
 
 static int cancelSame(struct Compile* k, int pending, int rt) {
 	struct Emitter* e = &k->e;
+	if (pending == DYNAMIC && k->fast) {
+		k->cancel = rt;
+		return DYNAMIC;
+	}
 	if (pending == DYNAMIC) {
 		aLdr(e, X0, X19, OFF(cpu.ldReg));
 		aCmpImm(e, X0, rt);

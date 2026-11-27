@@ -144,6 +144,12 @@ static void bCommitLoadFast(struct Compile* k, int reg) {
 	xStoreI(e, 4, P(cpu.ldReg), NO_LOAD);
 }
 
+static void bCommitDynamicFast(struct Compile* k);
+
+static void bCommitEntryFast(struct Compile* k) {
+	bCommitDynamicFast(k);
+}
+
 static void bCommitDynamicFast(struct Compile* k) {
 	struct Emitter* e = &k->e;
 	xLoad(e, 4, RAX, P(cpu.ldReg));

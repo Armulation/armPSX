@@ -321,7 +321,7 @@ static void stUses(struct Compile* k, int reg) {
 static void stCommit(struct Compile* k, int reg) {
 	struct State* s = &k->st;
 	if (k->fast) {
-		if (reg == DYNAMIC) bCommitDynamicFast(k);
+		if (reg == DYNAMIC) bCommitEntryFast(k);
 		else if (reg != NO_LOAD) bCommitLoadFast(k, reg);
 		return;
 	}
