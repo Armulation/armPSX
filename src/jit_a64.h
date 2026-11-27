@@ -841,21 +841,24 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31, rd = instr >> 11 & 31;
 	int sa = instr >> 6 & 31, fn = instr & 63;
 	uint32_t imm = (uint32_t) (int32_t) (int16_t) instr, immu = instr & 0xFFFF;
-	int dst;
+	int dst = op == 0 ? rd : rt;
+	// The result goes straight to the register keeping dst, unless a load in flight still writes dst
+	// first, or an overflow's exception wants dst as it was
+	bool trap = op == 0x08 || (op == 0 && (fn == 0x20 || fn == 0x22));
+	int out = k->cache[dst] && pending != dst && pending != DYNAMIC && !trap ? k->cache[dst] : X5;
 	if (op == 0) {
-		dst = rd;
 		switch (fn) {
 		case 0x00: case 0x02: case 0x03: {
 			int t = gprIn(k, X7, rt, pending);
-			if (!sa) aMov(e, X5, t);
-			else if (fn == 0) aLslImm(e, X5, t, sa);
-			else if (fn == 2) aLsrImm(e, X5, t, sa);
-			else aAsrImm(e, X5, t, sa);
+			if (!sa) aMov(e, out, t);
+			else if (fn == 0) aLslImm(e, out, t, sa);
+			else if (fn == 2) aLsrImm(e, out, t, sa);
+			else aAsrImm(e, out, t, sa);
 			stUses(k, rt); stUses(k, rd);
 			break;
 		}
 		case 0x04: case 0x06: case 0x07:
-			aDp(e, fn == 4 ? A_LSLV : fn == 6 ? A_LSRV : A_ASRV, X5, gprIn(k, X7, rt, pending), gprIn(k, X6, rs, pending), S_LSL, 0);
+			aDp(e, fn == 4 ? A_LSLV : fn == 6 ? A_LSRV : A_ASRV, out, gprIn(k, X7, rt, pending), gprIn(k, X6, rs, pending), S_LSL, 0);
 			stUses(k, rs); stUses(k, rt); stUses(k, rd);
 			break;
 		case 0x11: case 0x13: {
@@ -928,20 +931,19 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 			return;
 		case 0x2A: case 0x2B:
 			aCmp(e, gprIn(k, X6, rs, pending), gprIn(k, X7, rt, pending));
-			aCset(e, X5, fn == 0x2A ? C_LT : C_LO);
+			aCset(e, out, fn == 0x2A ? C_LT : C_LO);
 			stUses(k, rs); stUses(k, rt); stUses(k, rd);
 			break;
 		default: {
 			static const uint32_t alu[8] = { A_ADDS, A_ADD, A_SUBS, A_SUB, A_AND, A_ORR, A_EOR, A_ORR };
-			aDp(e, alu[fn & 7], X5, gprIn(k, X6, rs, pending), gprIn(k, X7, rt, pending), S_LSL, 0);
+			aDp(e, alu[fn & 7], out, gprIn(k, X6, rs, pending), gprIn(k, X7, rt, pending), S_LSL, 0);
 			if (fn == 0x20 || fn == 0x22) slowAt(k, aBcond(e, C_VS, NULL));
-			if (fn == 0x27) aMvn(e, X5, X5);
+			if (fn == 0x27) aMvn(e, out, out);
 			stUses(k, rs); stUses(k, rt); stUses(k, rd);
 			break;
 		}
 		}
 	} else {
-		dst = rt;
 		switch (op) {
 		case 0x08:
 			movI(e, X7, imm);
@@ -949,26 +951,26 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 			slowAt(k, aBcond(e, C_VS, NULL));
 			break;
 		case 0x09:
-			aAddImm(e, X5, gprIn(k, X6, rs, pending), (int32_t) imm, X7);
+			aAddImm(e, out, gprIn(k, X6, rs, pending), (int32_t) imm, X7);
 			break;
 		case 0x0A: case 0x0B:
 			movI(e, X7, imm);
 			aCmp(e, gprIn(k, X6, rs, pending), X7);
-			aCset(e, X5, op == 0x0A ? C_LT : C_LO);
+			aCset(e, out, op == 0x0A ? C_LT : C_LO);
 			break;
 		case 0x0C: case 0x0D: case 0x0E: {
 			int a = gprIn(k, X6, rs, pending);
 			if (!immu) {
-				if (op == 0x0C) aMov(e, X5, ZR);
-				else aMov(e, X5, a);
+				if (op == 0x0C) aMov(e, out, ZR);
+				else aMov(e, out, a);
 			} else {
 				static const uint32_t imms[3] = { A_AND_IMM, A_ORR_IMM, A_EOR_IMM }, regs[3] = { A_AND, A_ORR, A_EOR };
-				logicImm(e, imms[op - 0x0C], regs[op - 0x0C], X5, a, immu, X7);
+				logicImm(e, imms[op - 0x0C], regs[op - 0x0C], out, a, immu, X7);
 			}
 			break;
 		}
 		default:
-			movI(e, X5, immu << 16);
+			movI(e, out, immu << 16);
 			stUses(k, rt);
 			goto result;
 		}
@@ -976,7 +978,7 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 	}
 result:
 	stCommit(k, pending);
-	if (dst) setGpr(k, X5, dst);
+	if (dst) setGpr(k, out, dst);
 }
 
 static void emitBranch(struct Compile* k, uint32_t pc, uint32_t instr, int pending) {
