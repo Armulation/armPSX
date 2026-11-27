@@ -12,6 +12,9 @@
 #include <sys/syscall.h>
 #include <ucontext.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <linux/perf_event.h>
+#endif
 #include "psx.h"
 #include "disc.h"
 #include "gles.h"
@@ -82,6 +85,27 @@ static void profHandler(int sig, siginfo_t* info, void* context) {
 		profSeqs[profCount] = profSeq;
 		profSamples[profCount++] = ip;
 	}
+}
+
+// PSXRUN_COUNT=1: the emulation thread's instructions and cycles from PSXRUN_FROM on (Linux), steadier
+// than the time for comparing builds
+static int counters[2] = { -1, -1 };
+static void countStart(void) {
+#if defined(__linux__)
+	static const uint64_t events[2] = { PERF_COUNT_HW_INSTRUCTIONS, PERF_COUNT_HW_CPU_CYCLES };
+	for (int c = 0; c < 2; c++) {
+		struct perf_event_attr a = { .type = PERF_TYPE_HARDWARE, .size = sizeof a, .config = events[c], .exclude_kernel = 1, .exclude_hv = 1 };
+		counters[c] = (int) syscall(SYS_perf_event_open, &a, 0, -1, -1, 0);
+	}
+#endif
+}
+
+static void countReport(void) {
+	uint64_t n[2] = { 0, 0 };
+	for (int c = 0; c < 2; c++) {
+		if (counters[c] < 0 || read(counters[c], &n[c], sizeof n[c]) != sizeof n[c]) n[c] = 0;
+	}
+	if (counters[0] >= 0) fprintf(stderr, "count: %.4f G instructions, %.4f G cycles\n", n[0] / 1e9, n[1] / 1e9);
 }
 
 static void profStart(void) {
@@ -441,6 +465,7 @@ int main(int argc, char** argv) {
 	bool picture = getenv("PSXRUN_PICTURE") && strcmp(getenv("PSXRUN_PICTURE"), "0");
 	for (int i = first; i <= frames; i++) {
 		if (i == from) {
+			if (getenv("PSXRUN_COUNT")) countStart();
 			start = clock();
 			clock_gettime(CLOCK_MONOTONIC, &wallStart);
 		}
@@ -569,6 +594,7 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "jit: %llu entries, %llu declined, %llu compiled, %llu stale, %llu uncached, %llu flushes\n",
 			(unsigned long long) s[0], (unsigned long long) s[1], (unsigned long long) s[2], (unsigned long long) s[3], (unsigned long long) s[4], (unsigned long long) s[5]);
 	}
+	countReport();
 	fprintf(stderr, "%d frames in %.2f s (%.1f fps), %.2f s CPU, pc %08x\n", frames, secs, (from > first ? frames - from + 1 : frames) / secs, cpu, p->cpu.pc);
 	if (getenv("PSXRUN_STATE")) {
 		fprintf(stderr, "sr %08x cause %08x epc %08x istat %03x imask %03x dicr %08x\n", p->cpu.sr, p->cpu.cause, p->cpu.epc, p->iStat, p->iMask, p->dma.dicr);
