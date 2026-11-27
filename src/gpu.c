@@ -1252,7 +1252,7 @@ static bool pictureLines(struct Psx* p) {
 		if (rows[y >> 6] >> (y & 63) & 1) return false;
 		uint8_t free = LINE_FREE;
 		if (!__atomic_compare_exchange_n(&j->owner, &free, LINE_EMULATION, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-			while ((int) (consumed(t) - i) <= 0) relax();
+			while (__atomic_load_n(&j->owner, __ATOMIC_ACQUIRE) != LINE_DONE) relax();
 			continue;
 		}
 		pictureLine(t, j->w);
@@ -2489,6 +2489,7 @@ static void runJob(struct GpuThread* t, int id, const struct GpuJob* j) {
 		uint8_t free = LINE_FREE, *owner = (uint8_t*) &j->owner;
 		if (__atomic_compare_exchange_n(owner, &free, LINE_DRAWING, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
 			pictureLine(t, w);
+			__atomic_store_n(owner, LINE_DONE, __ATOMIC_RELEASE);
 		} else {
 			while (__atomic_load_n(owner, __ATOMIC_ACQUIRE) != LINE_DONE) relax();
 		}
