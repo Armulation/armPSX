@@ -219,6 +219,7 @@ uint32_t timerRead(struct Psx* p, uint32_t address) {
 	if (i == 3) {
 		return 0;
 	}
+	if (p->mode == MODE_FAST && i == 1 && !(address & 0xC) && (p->timer[1].mode & 0x100)) gpuPollSkip(p, 1);
 	gpuPoll(p);
 	timersRun(p);
 	struct Timer* t = &p->timer[i];

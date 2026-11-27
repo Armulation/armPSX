@@ -190,6 +190,15 @@ struct Psx {
 	uint32_t dmaSteal;  // cycles each CPU data read loses while a GPU block transfer runs (Mednafen's)
 	int64_t nextEvent;  // the earliest cycle anything besides the CPU has to run at
 	uint32_t eventCount;  // psxEvents' runs (the recompiler's idle loops see one go by)
+	// The Fast mode's polling loops: the last 4 reads of GPUSTAT (0) and timer 1 (1), each's instruction,
+	// time and registers
+	struct Poll {
+		uint32_t pc, events, regs[34];
+		int64_t at;
+	} poll[2][4];
+	uint8_t pollNext[2];
+	uint32_t skipPc;  // the instruction the last skip was at, and the cycle it went to
+	int64_t skipAt;
 	uint8_t ram[RAM_SIZE];
 	uint8_t bios[BIOS_SIZE];
 	uint8_t scratch[1024];
@@ -359,6 +368,7 @@ void gpuGp0(struct Psx* p, uint32_t word);
 void gpuGp0Words(struct Psx* p, const uint32_t* w, uint32_t n);
 void gpuRun(struct Psx* p);
 void gpuPoll(struct Psx* p);
+void gpuPollSkip(struct Psx* p, int which);
 int gpuDisplay(struct Psx* p, uint32_t* out, int* width, int* height);
 // The picture in place, until the next frame runs: pitch bytes a row, its pixels as picture565 says.
 const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch);

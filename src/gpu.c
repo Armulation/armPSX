@@ -2145,12 +2145,41 @@ static uint32_t readData(struct Psx* p) {
 	return g->readBuffer;
 }
 
+// The Fast mode: a read of GPUSTAT (which 0, the GPU idle) or of timer 1 counting lines (1) by an
+// instruction that read it shortly before with every register the same and no event between is a
+// loop waiting (perhaps through two or more calls): it sees nothing change before the next line edge
+// or event, so the time goes on to just before it. Only one instruction a loop skips at: a read
+// right after it (which hardware would see the same) doesn't.
+void gpuPollSkip(struct Psx* p, int which) {
+	struct Gpu* g = &p->gpu;
+	bool loop = false;
+	for (int i = 0; i < 4 && !loop; i++) {
+		const struct Poll* o = &p->poll[which][i];
+		loop = o->pc == p->cpu.pc && p->cycles - o->at < 1024 && o->events == p->eventCount && !memcmp(o->regs, p->cpu.r, sizeof o->regs);
+	}
+	if (loop && p->cycles - p->skipAt < 1024 && p->cpu.pc != p->skipPc) loop = false;
+	if (loop && (which || (g->drawTime >= 256 && !g->fifoCount && g->inCommand == CMD_NONE)) && !(p->timer[0].mode & 0x100)) {
+		int64_t to = g->edgeAt < p->nextEvent ? g->edgeAt : p->nextEvent - 1;
+		if (to > p->cycles) {
+			p->cycles = to;
+			p->skipPc = p->cpu.pc;
+			p->skipAt = to;
+		}
+	}
+	struct Poll* n = &p->poll[which][p->pollNext[which]++ & 3];
+	n->pc = p->cpu.pc;
+	n->events = p->eventCount;
+	n->at = p->cycles;
+	memcpy(n->regs, p->cpu.r, sizeof n->regs);
+}
+
 uint32_t gpuRead(struct Psx* p, uint32_t address) {
 	struct Gpu* g = &p->gpu;
 	if (!(address & 4)) {
 		gpuRun(p);
 		return readData(p);
 	}
+	if (p->mode == MODE_FAST) gpuPollSkip(p, 0);
 	gpuPoll(p);
 	uint32_t v = (((g->displayMode << 1) & 0x7F) | ((g->displayMode >> 6) & 1)) << 16;
 	v |= (g->displayMode & 0x80) << 7;
