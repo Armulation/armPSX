@@ -112,17 +112,46 @@ static int64_t dueIn(struct Psx* p) {
 	return due;
 }
 
+static void plan(struct Psx* p) {
+	int64_t next = nextEvent(p);
+	p->timersDue = p->cycles + dueIn(p);
+	p->timersEvent = p->cycles + next;
+	p->timersQuiet = next == 1 << 20;
+	psxSchedule(p, p->timersEvent);
+}
+
 void timersRun(struct Psx* p) {
 	uint32_t elapsed = (uint32_t) (p->cycles - p->timersAt);
 	p->timersAt = p->cycles;
+	// Before timersDue no counter reaches its target or wraps, so they only count, unless a sync mode
+	// on the system clock has changed one since
+	if (p->cycles < p->timersDue && (p->timer[0].mode & 0x101) != 1 && (p->timer[1].mode & 0x101) != 1) {
+		for (int i = 0; i < 3; i++) {
+			struct Timer* t = &p->timer[i];
+			if ((i < 2 && (t->mode & 0x100)) || t->counting <= 0) continue;
+			uint32_t clocks = elapsed;
+			if (i == 2) {
+				t->div8 += clocks;
+				uint32_t d8 = t->div8 >> 3;
+				t->div8 &= 7;
+				if (t->mode & 0x200) clocks = d8;
+				if (t->mode & 1) clocks = 0;
+			}
+			if (clocks) {
+				t->counter += clocks;
+				if (t->mode & 0x40) t->irqDone = false;
+			}
+		}
+		if (p->timersQuiet) p->timersEvent = p->cycles + (1 << 20);
+		psxSchedule(p, p->timersEvent);
+		return;
+	}
 	for (int i = 0; i < 3; i++) {
 		if (!(p->timer[i].mode & 0x100) || i == 2) {
 			clock(p, i, elapsed);
 		}
 	}
-	p->timersDue = p->cycles + dueIn(p);
-	p->timersEvent = p->cycles + nextEvent(p);
-	psxSchedule(p, p->timersEvent);
+	plan(p);
 }
 
 void timersDots(struct Psx* p, uint32_t dots) {
@@ -190,7 +219,7 @@ uint32_t timerRead(struct Psx* p, uint32_t address) {
 	if (i == 3) {
 		return 0;
 	}
-	gpuRun(p);
+	gpuPoll(p);
 	timersRun(p);
 	struct Timer* t = &p->timer[i];
 	switch (address & 0xC) {
@@ -243,7 +272,5 @@ void timerWrite(struct Psx* p, uint32_t address, uint32_t value) {
 	if (t->counter == t->target) {
 		match(p, i);
 	}
-	p->timersDue = p->cycles + dueIn(p);
-	p->timersEvent = p->cycles + nextEvent(p);
-	psxSchedule(p, p->timersEvent);
+	plan(p);
 }

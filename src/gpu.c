@@ -2040,10 +2040,11 @@ static uint32_t readData(struct Psx* p) {
 
 uint32_t gpuRead(struct Psx* p, uint32_t address) {
 	struct Gpu* g = &p->gpu;
-	gpuRun(p);
 	if (!(address & 4)) {
+		gpuRun(p);
 		return readData(p);
 	}
+	gpuPoll(p);
 	uint32_t v = (((g->displayMode << 1) & 0x7F) | ((g->displayMode >> 6) & 1)) << 16;
 	v |= (g->displayMode & 0x80) << 7;
 	v |= g->dmaControl << 29;
@@ -2178,6 +2179,14 @@ static bool linesWatched(struct Psx* p) {
 	return false;
 }
 
+static __attribute__((noinline)) void runLines(struct Psx* p, int64_t sys);
+
+static bool betweenEdges(struct Psx* p) {
+	const struct Gpu* g = &p->gpu;
+	return p->cycles < g->edgeAt && g->nextAt && !g->fifoCount && !(g->inCommand & (CMD_QUAD | CMD_PLINE)) &&
+	       !(p->timer[0].mode & 0x100);
+}
+
 void gpuRun(struct Psx* p) {
 	struct Gpu* g = &p->gpu;
 	int64_t sys = p->cycles - g->last;
@@ -2189,8 +2198,7 @@ void gpuRun(struct Psx* p) {
 	if (g->drawTime > 256) g->drawTime = 256;
 	// Before the next line edge, with nothing waiting in the FIFO and timer 0 not counting dots, only
 	// the clocks move on, and the cycle to run at is the one asked for last time
-	if (p->cycles < g->edgeAt && g->nextAt && !g->fifoCount && !(g->inCommand & (CMD_QUAD | CMD_PLINE)) &&
-	    !(p->timer[0].mode & 0x100)) {
+	if (betweenEdges(p)) {
 		g->clockCounter += (uint64_t) sys * g->clockRatio;
 		int32_t clocks = (int32_t) (g->clockCounter >> 16);
 		g->clockCounter -= (uint64_t) clocks << 16;
@@ -2202,6 +2210,21 @@ void gpuRun(struct Psx* p) {
 		psxSchedule(p, g->nextAt);
 		return;
 	}
+	runLines(p, sys);
+}
+
+// A register read between line edges with the drawing time full: the next gpuRun counts the time
+// since the last one in one step, as it would have in several
+void gpuPoll(struct Psx* p) {
+	if (p->gpu.drawTime >= 256 && betweenEdges(p)) {
+		psxSchedule(p, p->gpu.nextAt);
+		return;
+	}
+	gpuRun(p);
+}
+
+static void runLines(struct Psx* p, int64_t sys) {
+	struct Gpu* g = &p->gpu;
 	processFifo(p);
 	g->clockCounter += (uint64_t) sys * g->clockRatio;
 	int32_t clocks = (int32_t) (g->clockCounter >> 16);

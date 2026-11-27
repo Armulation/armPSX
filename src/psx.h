@@ -200,6 +200,7 @@ struct Psx {
 	int64_t timersAt;  // the cycle the timers have counted to
 	int64_t timersDue;  // nothing the timers do is due before this cycle
 	int64_t timersEvent;  // and their next IRQ's cycle
+	bool timersQuiet;  // no timer IRQ is coming: timersEvent is only the latest wake
 	bool vblank, hretrace;
 	struct Gpu gpu;
 	struct GpuThread* gpuThread;  // draws for the GPU, unless PSX_GPU_THREAD=0
@@ -357,6 +358,7 @@ void gpuWrite(struct Psx* p, uint32_t address, uint32_t value);
 void gpuGp0(struct Psx* p, uint32_t word);
 void gpuGp0Words(struct Psx* p, const uint32_t* w, uint32_t n);
 void gpuRun(struct Psx* p);
+void gpuPoll(struct Psx* p);
 int gpuDisplay(struct Psx* p, uint32_t* out, int* width, int* height);
 // The picture in place, until the next frame runs: pitch bytes a row, its pixels as picture565 says.
 const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch);
