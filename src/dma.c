@@ -78,16 +78,16 @@ static void mdecPump(struct Psx* p);
 // A GPU list starts each node only when the GPU's FIFO is ready (Mednafen's ChCan), then moves the
 // node's words, so a busy GPU holds the list back while the CPU runs. Each header costs 10 clocks
 // (15 with data). The Fast mode runs the whole list at once, ahead of the drawing time it adds up,
-// and ends it when that drawing would be done.
+// and ends it when the drawing before its last node would be done.
 static void gpuListPump(struct Psx* p) {
 	struct Dma* d = &p->dma;
 	bool fast = p->mode == MODE_FAST;
 	gpuRun(p);
-	int64_t cost = 0, wait = 0;
+	int64_t cost = 0, wait = 0, before = 0;
 	while (cost < (fast ? 1 << 20 : 2048)) {
 		if (d->listEnd) {
-			int64_t done = cost + 1, drawn = (1 - (int64_t) p->gpu.drawTime) / 2;
-			if (fast && drawn > done) done = drawn;
+			int64_t done = cost + 1;
+			if (fast && before > done) done = before;
 			d->listActive = false;
 			d->listAt = 0;
 			d->doneAt[GPU] = p->cycles + done;
@@ -107,6 +107,7 @@ static void gpuListPump(struct Psx* p) {
 		for (uint32_t i = 0; i < n; i++) {
 			words[i] = ramRead(p, address + i * 4);
 		}
+		before = (1 - (int64_t) p->gpu.drawTime) / 2;
 		p->gp0Address = address;
 		gpuGp0Words(p, words, n);
 		p->gp0Address = ~0u;
