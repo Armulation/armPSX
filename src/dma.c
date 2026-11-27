@@ -158,7 +158,18 @@ static void run(struct Psx* p, int channel) {
 			count = (size ? size : 0x10000) * (blocks ? blocks : 0x10000);
 			d->bcr[channel] &= 0xFFFF;
 		}
-		for (uint32_t i = 0; i < count; i++) {
+		uint32_t i = 0;
+		// (to the GPU, runs of RAM at once, as a list's nodes go)
+		while (toDevice && channel == GPU && step == 4 && i < count) {
+			uint32_t at = address & 0x1FFFFC, n = (0x200000 - at) / 4;
+			if (n > count - i) n = count - i;
+			p->gp0Address = address;
+			gpuGp0Words(p, (const uint32_t*) (p->ram + at), n);
+			p->gp0Address = ~0u;
+			address += n * 4;
+			i += n;
+		}
+		for (; i < count; i++) {
 			if (toDevice) {
 				if (channel == GPU) p->gp0Address = address;
 				deviceWrite(p, channel, ramRead(p, address));
