@@ -18,6 +18,7 @@ static uint32_t ioReadInner(struct Psx* p, uint32_t a, int size);
 
 static uint32_t ioRead(struct Psx* p, uint32_t a, int size) {
 	uint32_t v = ioReadInner(p, a, size);
+	p->ioReads++;
 	if (p->traceIo > 0) {
 		p->traceIo--;
 		fprintf(stderr, "io r%d %08x = %08x pc %08x at %lld sr %x\n", size * 8, a, v, p->cpu.pc, (long long) (p->cycles - p->frameStart), p->cpu.sr & 0xFF);

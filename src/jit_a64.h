@@ -505,6 +505,25 @@ static void linkTo(struct Compile* k, struct Block* b, int s, uint32_t pc, int v
 void jitIdle(struct Psx* p, struct Block* b, int64_t limit);
 
 // An idle loop going round again (memory has the state): jitIdle, while it's on.
+// The Fast mode's branch back of a loop: every 64 times round, jitLoop looks at it.
+static void loopRound(struct Compile* k, struct Block* b) {
+	struct Emitter* e = &k->e;
+	if (!k->fast || k->balanced) return;
+	aMovImm64(e, X1, (uint64_t) (uintptr_t) &b->loopTicks);
+	aLdr(e, X0, X1, 0);
+	aDpImm(e, A_ADD_IMM, X0, X0, 1);
+	aStr(e, X0, X1, 0);
+	aLogicImm(e, A_ANDS_IMM, ZR, X0, 63);
+	uint8_t* not = aBcond(e, C_NE, NULL);
+	aStrX(e, X21, X19, OFF(cycles));
+	aMovX(e, X0, X19);
+	aMovImm64(e, X1, (uint64_t) (uintptr_t) b);
+	callC(e, (const void*) jitLoop);
+	aLdrX(e, X21, X19, OFF(cycles));
+	loadLimit(e);
+	patchHere(e, not);
+}
+
 static void idleRound(struct Compile* k, struct Block* b) {
 	struct Emitter* e = &k->e;
 	if (!b->idle) return;
@@ -562,6 +581,7 @@ static void bEnd(struct Compile* k, struct Block* b, int version) {
 		} else if (k->late) {
 			uint8_t* other = aBcond(e, branchCompare(k, instr, NO_LOAD) ^ 1, NULL);
 			idleRound(k, b);
+			if (target <= pc) loopRound(k, b);
 			linkFast(k, b, 0, target);
 			patchHere(e, other);
 			linkFast(k, b, 1, after);
@@ -571,6 +591,7 @@ static void bEnd(struct Compile* k, struct Block* b, int version) {
 			aCmp(e, X0, X1);
 			uint8_t* other = aBcond(e, C_NE, NULL);
 			idleRound(k, b);
+			if (target <= pc) loopRound(k, b);
 			linkFast(k, b, 0, target);
 			patchHere(e, other);
 			linkFast(k, b, 1, after);

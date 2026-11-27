@@ -50,6 +50,7 @@ struct Block {
 	// something that changes between events
 	bool idle;
 	uint8_t idleLoads;
+	uint32_t loopTicks;  // the Fast mode: times its branch went back (jitLoop looks every 64)
 	int8_t idleBase[4];
 	int16_t idleImm[4];
 };
@@ -78,6 +79,12 @@ struct Jit {
 	uint32_t resumeChanges;
 	// The idle loop last seen going round: its cycle count then, and psxEvents' count
 	struct Block* idleBlock;
+	// The Fast mode's waiting loops (jitLoop): what a loop's branch back last saw, by block
+	struct LoopSeen {
+		struct Block* block;
+		uint32_t events, io, regs[36], stack[32];
+		int64_t at;
+	} loops[16];
 	int64_t idleCycles;
 	uint32_t idleEvents;
 };
@@ -262,6 +269,59 @@ static bool idleAddress(uint32_t a) {
 	       (phys >= 0x1F801070 && phys < 0x1F801078) ||  // the interrupt status and mask
 	       (phys >= 0x1F801080 && phys < 0x1F801100) ||  // DMA
 	       phys == 0x1F801800 || phys == 0x1F801803;     // the CD-ROM's status and interrupt flags
+}
+
+// The Fast mode: a loop's branch back with every register (and the load in flight) as when jitLoop
+// last looked (64 times round before, or 4 for a loop seen waiting) and no event between is a loop
+// waiting (for an interrupt's write, or a device register's change). With its stack frame as it was
+// too, the time goes on to just before the next event (the next line edge when it read a device);
+// with one word of the frame counting down (a timeout or delay), as many more stretches as take the
+// count no closer than 8 steps to 0 go by at once, the count with them.
+void jitLoop(struct Psx* p, struct Block* b) {
+	struct Jit* j = p->jit;
+	struct LoopSeen* s = &j->loops[(b - j->blocks) & 15];
+	uint32_t regs[36], stack[32];
+	memcpy(regs, p->cpu.r, 34 * 4);
+	regs[34] = p->cpu.ldReg;
+	regs[35] = p->cpu.ldReg == 34 ? 0 : p->cpu.ldValue;
+	uint32_t sp = p->cpu.r[29], phys = sp & 0x1FFFFFFF;
+	uint8_t* frame = NULL;
+	if ((sp >> 29 == 0 || sp >> 29 == 4 || sp >> 29 == 5) && phys < 0x800000 && !(sp & 3)) frame = p->ram + (phys & (RAM_SIZE - 1));
+	if (frame && (phys & (RAM_SIZE - 1)) + sizeof stack > RAM_SIZE) frame = NULL;
+	if (frame) memcpy(stack, frame, sizeof stack);
+	bool same = frame && s->block == b && p->cycles - s->at < 1 << 16 && !memcmp(s->regs, regs, sizeof regs);
+	if (same && s->events == p->eventCount) {
+		int64_t to = p->nextEvent - 1, stretch = p->cycles - s->at;
+		if (s->io != p->ioReads && p->gpu.edgeAt < to) to = p->gpu.edgeAt;
+		int changed = 0, w = 0;
+		for (int i = 0; i < 32; i++) {
+			if (stack[i] != s->stack[i]) {
+				changed++;
+				w = i;
+			}
+		}
+		if (!changed) {
+			if (to > p->cycles) p->cycles = to;
+		} else if (changed == 1 && stretch > 0) {
+			int32_t now = (int32_t) stack[w], step = (int32_t) s->stack[w] - now;
+			int64_t n = (to - p->cycles) / stretch;
+			if (step > 0 && now > 8 * step && (now - 8 * step) / step < n) n = (now - 8 * step) / step;
+			if (step > 0 && now > 8 * step && n > 0) {
+				stack[w] = (uint32_t) (now - (int32_t) n * step);
+				memcpy(frame + 4 * w, &stack[w], 4);
+				psxCodeWrite(p, (phys & (RAM_SIZE - 1)) + 4 * w);
+				p->cycles += n * stretch;
+			}
+		}
+	}
+	// (waiting, it looks again 4 times round on, to see a stretch with no event)
+	if (same) b->loopTicks = 60;
+	s->block = b;
+	s->events = p->eventCount;
+	s->io = p->ioReads;
+	s->at = p->cycles;
+	memcpy(s->regs, regs, sizeof regs);
+	memcpy(s->stack, stack, sizeof stack);
 }
 
 // An idle loop's way back to itself: the second time round with no psxEvents between, each time
@@ -546,7 +606,7 @@ static void stFlush(struct Compile* k) {
 // ones); any other write makes its register unknown.
 static void stKnown(struct Compile* k, uint32_t instr) {
 	int op = instr >> 26, rs = instr >> 21 & 31, fn = instr & 63;
-	int w = op == 0x03 ? 31 : op == 0 && fn == 0x09 ? instr >> 11 & 31 : written(instr);
+	int w = op == 0x03 ? 31 : op == 0 && fn == 0x09 ? (int) (instr >> 11 & 31) : written(instr);
 	if (!w) return;
 	bool known = op == 0x0F || ((op == 0x09 || op == 0x0D) && (k->known >> rs & 1));
 	k->known &= ~(1u << w);

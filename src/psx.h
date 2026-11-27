@@ -197,6 +197,7 @@ struct Psx {
 		int64_t at;
 	} poll[2][4];
 	uint8_t pollNext[2];
+	uint32_t ioReads;  // device register reads (the Fast mode's waiting loops see one go by)
 	uint32_t skipPc;  // the instruction the last skip was at, and the cycle it went to
 	int64_t skipAt;
 	uint8_t ram[RAM_SIZE];
