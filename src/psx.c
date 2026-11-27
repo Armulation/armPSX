@@ -189,7 +189,11 @@ static void ramState(struct Psx* p, struct SaveState* s) {
 		for (uint32_t at = 0; at < RAM_SIZE; at += PIECE) {
 			if (!p->codePage[at / PIECE] || !memcmp(p->ram + at, ram + at, PIECE)) continue;
 			for (uint32_t w = at; w < at + PIECE; w += 4) {
-				if (memcmp(p->ram + w, ram + w, 4)) psxCodeWrite(p, w);
+				if (memcmp(p->ram + w, ram + w, 4)) {
+					p->dmaWriting = true;
+					psxCodeWrite(p, w);
+					p->dmaWriting = false;
+				}
 			}
 		}
 	}

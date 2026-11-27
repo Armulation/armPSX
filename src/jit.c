@@ -51,6 +51,7 @@ struct Block {
 	bool idle;
 	uint8_t idleLoads;
 	uint32_t loopTicks;  // the Fast mode: times its branch went back (jitLoop looks every 64)
+	int64_t compiledAt;  // the cycle it was compiled at
 	int8_t idleBase[4];
 	int16_t idleImm[4];
 };
@@ -62,6 +63,11 @@ struct Jit {
 	uint8_t* leave;     // stores the cycle count and returns
 	uint8_t* dispatch;  // on to the block at cpu.pc, or out
 	uint8_t* dispatchPc;  // the same with cpu.pc in the first argument register (AArch64)
+	// Cache lines whose code a store replaced right after it ran: the instruction cache still has the
+	// old code (it's put there), and the interpreter runs everything, its cache as the CPU's, until none
+	// of them is cached any more (or ten seconds are up)
+	uint32_t staleLine[256];
+	int64_t staleUntil, staleCheck;
 	size_t hot, cold, chunkEnd;  // the chunk Fast blocks go to (SPLIT_COLD): its hot and cold parts' next code, its end
 	uint8_t* dispatchJr;  // a Fast block's jump to a register: the target in it, cpu.pc and cpu.next as they were (AArch64)
 	int64_t* pages;  // for each 1 MB page, what an address in it adds to make its RAM offset (negative when it isn't RAM); then the block table
@@ -827,6 +833,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	b->exitSite[0] = b->exitSite[1] = NULL;
 	b->inHead = -1;
 	b->idle = false;
+	b->compiledAt = p->cycles;
 	for (uint32_t a = pc; b->count < BLOCK_MAX - 1; a += 4) {
 		if (!(b->uncached ? romUncached(a) : fetchable(a)) || (a != pc && special(p, a))) break;
 		uint32_t instr = fetchWord(p, a);
@@ -906,6 +913,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 
 static uint8_t* enterAt(struct Psx* p, struct Jit* j, uint32_t pc);
 static void retire(struct Psx* p, struct Jit* j, struct Block* b);
+static bool staleCached(struct Psx* p, struct Jit* j);
 
 // The dispatcher's way into a block whose first line changed: see enterAt.
 static uint8_t* jitEnterMiss(struct Psx* p, uint32_t pc) {
@@ -1064,7 +1072,8 @@ bool jitRun(struct Psx* p, int64_t until) {
 		j->pgxp = PGXP_GetModes();
 	}
 	uint32_t pc = c->pc;
-	if (p->watch || p->pcRing || !(c->biu & 0x800) || !(fetchable(pc) || romUncached(pc)) || special(p, pc)) {
+	if (p->watch || p->pcRing || !(c->biu & 0x800) || !(fetchable(pc) || romUncached(pc)) || special(p, pc) ||
+	    (j->staleUntil && staleCached(p, j))) {
 		return false;
 	}
 	struct Block* r = j->resumeBlock;
@@ -1141,6 +1150,44 @@ static void retire(struct Psx* p, struct Jit* j, struct Block* b) {
 	if (j->resumeBlock == b) j->resumeBlock = NULL;
 }
 
+// A store replaced code of a Fast block that ran just now: the instruction cache holds its lines as
+// they were (the CPU goes on running them until something else takes their place or the cache is
+// flushed), and the recompiled code stops at once for the interpreter.
+static void keepCached(struct Psx* p, struct Jit* j, struct Block* b) {
+	struct Cpu* c = &p->cpu;
+	uint32_t end = b->pc + 4 * (uint32_t) b->count;
+	for (uint32_t line = b->pc & ~15u; line < end; line += 16) {
+		unsigned i = (line >> 4) & 255;
+		if (j->staleUntil > p->cycles && j->staleLine[i] == line && cached(c, line)) continue;
+		for (int w = 0; w < 4; w++) {
+			uint32_t a = line + 4 * (uint32_t) w, word;
+			if (a >= b->pc && a < end) word = b->words[(a - b->pc) >> 2];
+			else memcpy(&word, p->ram + (a & (RAM_SIZE - 1) & 0x1FFFFC), 4);
+			c->icache[i * 4 + w].tag = a;
+			c->icache[i * 4 + w].data = word;
+		}
+		c->icacheGen[i]++;
+		c->icacheChanges++;
+		j->staleLine[i] = line;
+	}
+	j->staleUntil = p->cycles + 10 * 33868800;
+	j->staleCheck = 0;
+	psxSchedule(p, p->cycles);
+}
+
+// Whether a line keepCached put in the cache is still there (looked at now and then).
+static bool staleCached(struct Psx* p, struct Jit* j) {
+	if (j->staleUntil <= p->cycles) return false;
+	if (p->cycles < j->staleCheck) return true;
+	j->staleCheck = p->cycles + 2048;
+	for (int i = 0; i < 256; i++) {
+		if (j->staleLine[i] && cached(&p->cpu, j->staleLine[i])) return true;
+		j->staleLine[i] = 0;
+	}
+	j->staleUntil = 0;
+	return false;
+}
+
 // The Fast mode: RAM at offset was written, and its piece of RAM holds recompiled code. The blocks
 // holding the written word are gone: their table slots are cleared, and their links and the
 // dispatcher find them out of date.
@@ -1160,6 +1207,7 @@ void jitInvalidate(struct Psx* p, uint32_t offset) {
 		if (!ramFast(b) || d >= (uint32_t) b->count) continue;
 		if (d > back) back = d;
 		if (b->count - d > ahead) ahead = b->count - d;
+		if (!p->dmaWriting && p->cycles - b->compiledAt < 33868800 / 10 && (p->cpu.biu & 0x800) && b->pc < 0xA0000000) keepCached(p, j, b);
 		retire(p, j, b);
 		*slot = NULL;
 	}

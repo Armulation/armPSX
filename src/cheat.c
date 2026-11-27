@@ -82,7 +82,9 @@ static void write8(struct Psx* p, uint32_t a, uint32_t v) {
 	a &= RAM_SIZE - 1;
 	if (p->ram[a] == (uint8_t) v) return;
 	p->ram[a] = (uint8_t) v;
+	p->dmaWriting = true;
 	psxCodeWrite(p, a);
+	p->dmaWriting = false;
 }
 
 static void write16(struct Psx* p, uint32_t a, uint32_t v) {
