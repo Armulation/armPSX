@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "psx.h"
 #include "pgxp/pgxp_main.h"
 #include "pgxp/pgxp_gpu.h"
@@ -1178,7 +1179,15 @@ void gpuSync(struct Psx* p) {
 	unsigned tail = t->queued;
 	if (consumed(t) == tail) return;
 	wake(t);
-	for (int spin = 0; spin < 1000 && consumed(t) != tail; spin++) {}
+	// A wait at a frame's end is mostly short: spinning for it beats waking up again
+	struct timespec start, now;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	for (int spin = 1; consumed(t) != tail; spin++) {
+		relax();
+		if (spin % 256) continue;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		if ((now.tv_sec - start.tv_sec) * 1000000000L + now.tv_nsec - start.tv_nsec > 200000) break;
+	}
 	if (consumed(t) == tail) return;
 	atomic_store(&t->syncing, true);
 	pthread_mutex_lock(&t->lock);
