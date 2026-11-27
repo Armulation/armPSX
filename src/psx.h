@@ -202,6 +202,7 @@ struct Psx {
 	bool vblank, hretrace;
 	struct Gpu gpu;
 	struct GpuThread* gpuThread;  // draws for the GPU, unless PSX_GPU_THREAD=0
+	int gpuWorkers;  // the Fast and Balanced modes' drawing threads, 1 or 2 (PSX_GPU_WORKERS)
 	struct GpuGl* gpuGl;  // the GL renderer's side, drawing the picture as well
 	bool softPicture;  // the software renderer's picture made too, with the GL renderer on
 	bool picture565;   // the picture's pixels are RGB565 (rows of FB_WIDTH of them), not XRGB8888

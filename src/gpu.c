@@ -1878,8 +1878,7 @@ static void startDrawThread(struct Psx* p) {
 			pthread_cond_init(&t->done, NULL);
 			if (pthread_create(&t->thread, NULL, drawThread, t) == 0) {
 				p->gpuThread = t;
-				const char* workers = getenv("PSX_GPU_WORKERS");
-				if (p->gpu.roughTime && workers && !strcmp(workers, "2")) {
+				if (p->gpu.roughTime && p->gpuWorkers == 2) {
 					t->two = pthread_create(&t->thread1, NULL, drawThread1, t) == 0;
 				}
 			} else {

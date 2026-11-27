@@ -165,6 +165,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_cd_preload", "Preload the disc image into memory (restart); Off|On" },
 		{ "armpsx_cd_audio", "CD audio (the disc's music and voices); On|Off" },
 		{ "armpsx_renderer", "Renderer (restart); Software|OpenGL|Vulkan" },
+		{ "armpsx_draw_threads", "Drawing threads (software renderer, Fast and Balanced; 2 is faster in games that draw a lot, on another core; restart); 1|2" },
 		{ "armpsx_resolution", "Internal resolution (OpenGL and Vulkan; above 8x needs a large GPU); 1x|2x|3x|4x|5x|6x|7x|8x|10x|12x|16x" },
 		{ "armpsx_pgxp", "PGXP: precise 3D (OpenGL and Vulkan; Memory + CPU is slower, steadier); Off|Memory|Memory + CPU" },
 		{ "armpsx_pgxp_perspective", "PGXP perspective-correct textures; On|Off" },
@@ -668,6 +669,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (!strcmp(option("armpsx_cpu") ? option("armpsx_cpu") : "", "Interpreter")) jitFree(psx);
 	psx->cdReadSpeed = option("armpsx_cd_read") ? atoi(option("armpsx_cd_read")) : 1;
 	psx->cdSeekSpeed = option("armpsx_cd_seek") ? atoi(option("armpsx_cd_seek")) : 1;
+	if (option("armpsx_draw_threads")) psx->gpuWorkers = !strcmp(option("armpsx_draw_threads"), "2") ? 2 : 1;
 	if (psx->cdReadSpeed < 1) psx->cdReadSpeed = 1;
 	if (psx->cdSeekSpeed < 1) psx->cdSeekSpeed = 1;
 	liveOptions();

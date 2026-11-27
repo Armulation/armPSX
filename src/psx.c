@@ -17,6 +17,7 @@ struct Psx* psxCreate(void) {
 	p->logGpu = getenv("PSX_GPULOG") != NULL;
 	p->ttyOut = getenv("PSX_TTY") != NULL;
 	p->mode = psxMode(getenv("PSX_MODE"));
+	p->gpuWorkers = getenv("PSX_GPU_WORKERS") && !strcmp(getenv("PSX_GPU_WORKERS"), "2") ? 2 : 1;
 	p->cdReadSpeed = p->cdSeekSpeed = 1;
 	p->cpuClock = 100;
 	p->gp0Address = ~0u;
