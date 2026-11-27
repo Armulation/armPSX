@@ -200,18 +200,13 @@ static void run(struct Psx* p, int channel) {
 		// Immediate transfers hold the CPU.
 		p->cycles += clocks;
 		finish(p, channel);
-	} else if (channel == GPU && sync == 1 && p->mode != MODE_EXACT) {
-		// The Fast and Balanced modes' GPU block transfers hold the CPU; they end after the store that
-		// started them.
-		p->cycles += clocks;
-		d->doneAt[channel] = p->cycles;
-		psxSchedule(p, p->cycles);
 	} else {
 		// Block and linked-list transfers run beside the CPU; the channel is busy until they're done.
-		// While a GPU block transfer runs, each CPU data read waits a block's words less one.
+		// In the Exact mode, while a GPU block transfer runs, each CPU data read waits a block's words
+		// less one.
 		d->doneAt[channel] = p->cycles + clocks;
 		psxSchedule(p, d->doneAt[channel]);
-		if (channel == GPU && sync == 1) {
+		if (channel == GPU && sync == 1 && p->mode == MODE_EXACT) {
 			uint32_t steal = d->bcr[GPU] & 0xFFFF;
 			p->dmaSteal = steal > 201 ? 200 : steal ? steal - 1 : 0;
 		}
