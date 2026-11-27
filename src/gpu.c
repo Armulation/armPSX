@@ -2288,7 +2288,8 @@ static void outputLine(struct Psx* p) {
 	int32_t dmw = HVIS_MAX / dotRatios[dmc], dmpa = HVIS_OFFS / dotRatios[dmc];
 	unsigned first = p->pal ? 20 : 16, count = p->pal ? 288 : 240;
 	if (g->scanline < first || g->scanline >= first + count || g->skip) return;
-	bool interlace = g->displayMode & 0x20;
+	// (the Fast mode shows 240-line interlace as its 240 lines: both fields read the same VRAM rows)
+	bool interlace = (g->displayMode & 0x20) && !(p->mode == MODE_FAST && !(g->displayMode & 4));
 	int32_t line = ((g->scanline - first) << interlace) + (interlace && g->field);
 	uint32_t offset = (uint32_t) (line * FB_WIDTH + (DRXBO - dmpa));
 	int32_t fbx = g->displayX * 2, xs = g->hStart, xe = g->hEnd;
@@ -2519,7 +2520,7 @@ void gpuDisplayArea(struct Psx* p, int* x, int* y, int* width, int* height) {
 	const struct Gpu* g = &p->gpu;
 	uint32_t dmc = (g->displayMode & 0x40) ? 4 : (g->displayMode & 3);
 	int32_t dmpa = HVIS_OFFS / dotRatios[dmc], hmc = p->pal ? 560 : 520, first = p->pal ? 20 : 16;
-	bool interlace = g->displayMode & 0x20;
+	bool interlace = (g->displayMode & 0x20) && !(p->mode == MODE_FAST && !(g->displayMode & 4));
 	int32_t x0 = (int32_t) g->hStart / dotRatios[dmc] - hmc / dotRatios[dmc] + 7 - dmpa;
 	int32_t x1 = (int32_t) g->hEnd / dotRatios[dmc] - hmc / dotRatios[dmc] + 7 - dmpa;
 	int32_t y0 = ((int32_t) g->vStart - first) << interlace, y1 = ((int32_t) g->vEnd - first) << interlace;
