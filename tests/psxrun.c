@@ -437,6 +437,8 @@ int main(int argc, char** argv) {
 	}
 	// PSXRUN_FROM=n: the fps and CPU time count from frame n on (as lrshot's LR_FROM)
 	int from = getenv("PSXRUN_FROM") ? atoi(getenv("PSXRUN_FROM")) : 0;
+	// PSXRUN_PICTURE=1: the picture each frame, as a frontend takes it
+	bool picture = getenv("PSXRUN_PICTURE") && strcmp(getenv("PSXRUN_PICTURE"), "0");
 	for (int i = first; i <= frames; i++) {
 		if (i == from) {
 			start = clock();
@@ -459,6 +461,10 @@ int main(int argc, char** argv) {
 		bool glCheck = p->gpuGl && getenv("PSXRUN_GLCHECK");
 		if (glLog && (i == frames || glCheck)) glrLogFile = fopen(glLog, "w");
 		psxRunFrame(p);
+		if (picture) {
+			int w, h, pitch;
+			gpuPicture(p, &w, &h, &pitch);
+		}
 		struct Glr* glr = gpuGlFrame(p);
 		if (glrLogFile) {
 			fclose(glrLogFile);
