@@ -243,6 +243,28 @@ static INLINE void YCbCr_to_RGB(const int8_t y, const int8_t cb, const int8_t cr
  *b ^= 0x80;
 }
 
+// YCbCr_to_RGB for a row of 8 pixels at once (before its ^ 0x80): cb and cr are the row's 4 of each.
+typedef int32_t I32x8 __attribute__((vector_size(32)));
+
+static INLINE void Mask9ClampS8x8(I32x8* out, I32x8 v)
+{
+ v = (v << 23) >> 23;
+ I32x8 lo = v < -128, hi = v > 127;
+ v = (v & ~lo) | (-128 & lo);
+ *out = (v & ~hi) | (127 & hi);
+}
+
+static INLINE void YCbCr_to_RGBx8(const int8_t* y, const int8_t* cb, const int8_t* cr, I32x8* r, I32x8* g, I32x8* b)
+{
+ I32x8 vy = { y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7] };
+ I32x8 vcb = { cb[0], cb[0], cb[1], cb[1], cb[2], cb[2], cb[3], cb[3] };
+ I32x8 vcr = { cr[0], cr[0], cr[1], cr[1], cr[2], cr[2], cr[3], cr[3] };
+
+ Mask9ClampS8x8(r, vy + (((359 * vcr) + 0x80) >> 8));
+ Mask9ClampS8x8(g, vy + ((((-88 * vcb) &~ 0x1F) + ((-183 * vcr) &~ 0x07) + 0x80) >> 8));
+ Mask9ClampS8x8(b, vy + (((454 * vcb) + 0x80) >> 8));
+}
+
 static INLINE uint16_t RGB_to_RGB555(uint8_t r, uint8_t g, uint8_t b)
 {
  r = (r + 4) >> 3;
@@ -318,15 +340,15 @@ static void EncodeImage(const unsigned ybn)
     const int8_t* cb = &block_cb[(y >> 1) | ((ybn & 2) << 1)][(ybn & 1) << 2];
     const int8_t* cr = &block_cr[(y >> 1) | ((ybn & 2) << 1)][(ybn & 1) << 2];
     
+    I32x8 r, g, b;
+
+    YCbCr_to_RGBx8(by, cb, cr, &r, &g, &b);
+
     for(int x = 0; x < 8; x++)
     {
-     int r, g, b;
-
-     YCbCr_to_RGB(by[x], cb[x >> 1], cr[x >> 1], &r, &g, &b);
-
-     pix_out[0] = r ^ rgb_xor;
-     pix_out[1] = g ^ rgb_xor;
-     pix_out[2] = b ^ rgb_xor;
+     pix_out[0] = (r[x] ^ 0x80) ^ rgb_xor;
+     pix_out[1] = (g[x] ^ 0x80) ^ rgb_xor;
+     pix_out[2] = (b[x] ^ 0x80) ^ rgb_xor;
      pix_out += 3;
     }
    }
@@ -345,13 +367,18 @@ static void EncodeImage(const unsigned ybn)
     const int8_t* cb = &block_cb[(y >> 1) | ((ybn & 2) << 1)][(ybn & 1) << 2];
     const int8_t* cr = &block_cr[(y >> 1) | ((ybn & 2) << 1)][(ybn & 1) << 2];
 
+    I32x8 r, g, b;
+
+    YCbCr_to_RGBx8(by, cb, cr, &r, &g, &b);
+    r = (((r ^ 0x80) & 0xFF) + 4) >> 3;
+    g = (((g ^ 0x80) & 0xFF) + 4) >> 3;
+    b = (((b ^ 0x80) & 0xFF) + 4) >> 3;
+    I32x8 rh = r > 0x1F, gh = g > 0x1F, bh = b > 0x1F;
+    I32x8 c = ((r & ~rh) | (0x1F & rh)) | ((g & ~gh) | (0x1F & gh)) << 5 | ((b & ~bh) | (0x1F & bh)) << 10;
+
     for(int x = 0; x < 8; x++)
     {
-     int r, g, b;
-
-     YCbCr_to_RGB(by[x], cb[x >> 1], cr[x >> 1], &r, &g, &b);
-
-     *pix_out = pixel_xor ^ RGB_to_RGB555(r, g, b);
+     *pix_out = pixel_xor ^ (uint16_t)c[x];
      pix_out++;
     }
    }
