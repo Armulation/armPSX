@@ -188,6 +188,8 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_multitap", "Multitap (players 1-4 on port 1, the next on port 2; restart); Off|Port 1|Port 2|Both" },
 		{ "armpsx_crosshair", "GunCon crosshair; On|Off" },
 		{ "armpsx_guncon_scale", "GunCon X calibration; 100%|90%|95%|105%|110%|115%|120%" },
+		{ "armpsx_guncon_scale_y", "GunCon Y calibration; 100%|90%|95%|105%|110%|115%|120%" },
+		{ "armpsx_rumble_bias", "Rumble bias (the large motor's weakest strength); 0%|10%|20%|30%|40%|50%" },
 		{ "armpsx_analog_combo", "DualShock Analog button: hold L3+R3; On|Off" },
 		{ "armpsx_deadzone", "Analog deadzone (DualShock sticks, NeGcon twist); 0%|5%|10%|15%|20%|25%|30%" },
 		{ "armpsx_sensitivity", "Analog sensitivity; 100%|105%|110%|115%|120%|125%|130%|140%|150%" },
@@ -879,6 +881,11 @@ static void readGun(unsigned port, struct Pad* d) {
 		int64_t v = (int64_t) x * atoi(scale) / 100;
 		x = (int) (v < -32767 ? -32767 : v > 32767 ? 32767 : v);
 	}
+	const char* scaleY = option("armpsx_guncon_scale_y");
+	if (scaleY && atoi(scaleY) != 100) {
+		int64_t v = (int64_t) y * atoi(scaleY) / 100;
+		y = (int) (v < -32767 ? -32767 : v > 32767 ? 32767 : v);
+	}
 	uint8_t buttons = (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) ? 1 : 0) |
 	                  (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_AUX_A) ? 2 : 0) |
 	                  (input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_AUX_B) ? 4 : 0) |
@@ -928,6 +935,10 @@ static void padRumble(void) {
 		if (!d) break;
 		uint8_t large, small;
 		sioPadRumble(d, &large, &small);
+		// The bias: the large motor's weakest speed (a real one barely turns at low values)
+		const char* bias = option("armpsx_rumble_bias");
+		int b = bias ? atoi(bias) * 255 / 100 : 0;
+		if (large) large = (uint8_t) (b + large * (255 - b) / 255);
 		if (large != was[port][0]) rumble.set_rumble_state(port, RETRO_RUMBLE_STRONG, (uint16_t) (large * 257));
 		if (small != was[port][1]) rumble.set_rumble_state(port, RETRO_RUMBLE_WEAK, (uint16_t) (small * 257));
 		was[port][0] = large;
