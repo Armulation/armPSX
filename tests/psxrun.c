@@ -463,6 +463,8 @@ int main(int argc, char** argv) {
 	int from = getenv("PSXRUN_FROM") ? atoi(getenv("PSXRUN_FROM")) : 0;
 	// PSXRUN_PICTURE=1: the picture each frame, as a frontend takes it
 	bool picture = getenv("PSXRUN_PICTURE") && strcmp(getenv("PSXRUN_PICTURE"), "0");
+	bool picsum = picture && getenv("PSXRUN_PICSUM");
+	uint64_t pictureSum = 0xCBF29CE484222325ull;
 	for (int i = first; i <= frames; i++) {
 		if (i == from) {
 			if (getenv("PSXRUN_COUNT")) countStart();
@@ -488,7 +490,15 @@ int main(int argc, char** argv) {
 		psxRunFrame(p);
 		if (picture) {
 			int w, h, pitch;
-			gpuPicture(p, &w, &h, &pitch);
+			const uint8_t* pic = gpuPicture(p, &w, &h, &pitch);
+			// PSXRUN_PICSUM=1: a sum of every picture, for comparing builds
+			if (picsum) {
+				int bytes = p->picture565 ? 2 : 4;
+				for (int y = 0; y < h; y++) {
+					for (int x = 0; x < w * bytes; x++) pictureSum = (pictureSum ^ pic[y * pitch + x]) * 0x100000001B3ull;
+				}
+				pictureSum = (pictureSum ^ (uint64_t) (w << 16 | h)) * 0x100000001B3ull;
+			}
 		}
 		struct Glr* glr = gpuGlFrame(p);
 		if (glrLogFile) {
@@ -594,6 +604,7 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "jit: %llu entries, %llu declined, %llu compiled, %llu stale, %llu uncached, %llu flushes\n",
 			(unsigned long long) s[0], (unsigned long long) s[1], (unsigned long long) s[2], (unsigned long long) s[3], (unsigned long long) s[4], (unsigned long long) s[5]);
 	}
+	if (picsum) fprintf(stderr, "picsum %016llx\n", (unsigned long long) pictureSum);
 	countReport();
 	fprintf(stderr, "%d frames in %.2f s (%.1f fps), %.2f s CPU, pc %08x\n", frames, secs, (from > first ? frames - from + 1 : frames) / secs, cpu, p->cpu.pc);
 	if (getenv("PSXRUN_STATE")) {
