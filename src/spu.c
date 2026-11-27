@@ -1955,6 +1955,23 @@ static bool spuThreaded(void)
  return spuThread && !(spuThread->control & 0x40);
 }
 
+// The queued jobs from head to tail; the new head.
+static unsigned spuRunJobs(struct SpuThread* t, unsigned head, unsigned tail)
+{
+ while(head != tail)
+ {
+  const uint32_t* w = &t->ring[head % SPU_RING];
+  switch(*w & 15)
+  {
+   case SPU_SKIP: head += SPU_RING - head % SPU_RING; break;
+   case SPU_WRITE: SPU_Write(0, *w >> 4 & 0x3FF, *w >> 16); head++; break;
+   case SPU_DMA: SPU_WriteDMA(w[1]); head += 2; break;
+   case SPU_RUN: makeSamples(*w >> 8, w + 1); head += 1 + (*w >> 8); break;
+  }
+ }
+ return head;
+}
+
 static void* spuLoop(void* arg)
 {
  struct SpuThread* t = arg;
@@ -1972,18 +1989,7 @@ static void* spuLoop(void* arg)
    if(atomic_load(&t->tail) == head) break;
    continue;
   }
-  while(head != tail)
-  {
-   const uint32_t* w = &t->ring[head % SPU_RING];
-   switch(*w & 15)
-   {
-    case SPU_SKIP: head += SPU_RING - head % SPU_RING; break;
-    case SPU_WRITE: SPU_Write(0, *w >> 4 & 0x3FF, *w >> 16); head++; break;
-    case SPU_DMA: SPU_WriteDMA(w[1]); head += 2; break;
-    case SPU_RUN: makeSamples(*w >> 8, w + 1); head += 1 + (*w >> 8); break;
-   }
-  }
-  atomic_store(&t->head, head);
+  atomic_store(&t->head, spuRunJobs(t, head, tail));
   if(atomic_load(&t->syncing))
   {
    pthread_mutex_lock(&t->lock);
@@ -2074,6 +2080,20 @@ static void spuSync(void)
  if(!t) return;
  unsigned tail = atomic_load_explicit(&t->tail, memory_order_relaxed);
  if(atomic_load(&t->head) == tail) return;
+ // A sleeping thread's jobs are done here (it would take longer to wake): the lock keeps it asleep
+ if(atomic_load(&t->sleeping))
+ {
+  pthread_mutex_lock(&t->lock);
+  bool asleep = atomic_load(&t->sleeping);
+  if(asleep) atomic_store(&t->head, spuRunJobs(t, atomic_load(&t->head), tail));
+  pthread_mutex_unlock(&t->lock);
+  if(asleep)
+  {
+   t->unwoken = 0;
+   t->seen = tail;
+   return;
+  }
+ }
  spuWake(t);
  for(int spin = 0; spin < 1000 && atomic_load(&t->head) != tail; spin++) {}
  if(atomic_load(&t->head) == tail) return;
