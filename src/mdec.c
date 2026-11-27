@@ -193,6 +193,14 @@ static INLINE void IDCT_1D_Multi16(int16_t *in_coeff, int16_t *out_coeff)
 {
  for(unsigned col = 0; col < 8; col++)
  {
+  uint64_t row[2];
+  memcpy(row, &in_coeff[col * 8], sizeof row);
+  if(!(row[0] | row[1]))
+  {
+   for(unsigned x = 0; x < 8; x++)
+    out_coeff[(x * 8) + col] = 0;
+   continue;
+  }
   for(unsigned x = 0; x < 8; x++)
   {
    int32_t sum = 0;
@@ -404,6 +412,7 @@ static INLINE void WriteImageData(uint16_t V, int32_t* eat_cycles)
     return;
    }
 
+   memset(Coeff, 0, sizeof Coeff);
    QScale = V >> 10;
 
    {
@@ -425,18 +434,13 @@ static INLINE void WriteImageData(uint16_t V, int32_t* eat_cycles)
   {
    if(V == 0xFE00)
    {
-    while(CoeffIndex < 64)
-     Coeff[ZigZag[CoeffIndex++]] = 0;
+    CoeffIndex = 64;
    }
    else
    {
     uint32_t rlcount = V >> 10;
 
-    for(uint32_t i = 0; i < rlcount && CoeffIndex < 64; i++)
-    {
-     Coeff[ZigZag[CoeffIndex]] = 0;
-     CoeffIndex++;
-    }
+    CoeffIndex = CoeffIndex + rlcount < 64 ? CoeffIndex + rlcount : 64;
 
     if(CoeffIndex < 64)
     {
@@ -886,4 +890,8 @@ void mdecState(struct SaveState* s) {
  STATE(s, RAMOffsetCounter);
  STATE(s, RAMOffsetWWS);
  STATE(s, mdecLast);
+ // (a block's coefficients past CoeffIndex are 0, which an older state may not have)
+ if(s->load && s->data && CoeffIndex)
+  for(unsigned i = CoeffIndex; i < 64; i++)
+   Coeff[ZigZag[i]] = 0;
 }
