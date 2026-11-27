@@ -51,7 +51,7 @@ target_compile_options(armpsx PRIVATE -O2)
 # Hidden: inside the libretro core its functions call each other directly, not through the PLT
 set_target_properties(armpsx PROPERTIES C_VISIBILITY_PRESET hidden)
 # GCC's -O2 cost model won't vectorize the scanline output's 16- to 32-bit widening
-set_source_files_properties(src/gpu.c PROPERTIES COMPILE_OPTIONS $<$<C_COMPILER_ID:GNU>:-fvect-cost-model=dynamic>)
+set_source_files_properties(src/gpu.c src/cdrom.c PROPERTIES COMPILE_OPTIONS $<$<C_COMPILER_ID:GNU>:-fvect-cost-model=dynamic>)
 
 # Vulkan: the GL renderer's GL done with Vulkan (src/vkgl.c, from armN64), its shaders compiled by
 # glslang, built in from ARMPSX_GLSLANG_DIR.
