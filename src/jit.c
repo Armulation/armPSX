@@ -905,6 +905,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 }
 
 static uint8_t* enterAt(struct Psx* p, struct Jit* j, uint32_t pc);
+static void retire(struct Psx* p, struct Jit* j, struct Block* b);
 
 // The dispatcher's way into a block whose first line changed: see enterAt.
 static uint8_t* jitEnterMiss(struct Psx* p, uint32_t pc) {
@@ -974,6 +975,8 @@ static uint8_t* enterAt(struct Psx* p, struct Jit* j, uint32_t pc) {
 		if (!b || b->pc != pc || (b->checked != c->icacheChanges && !lineCurrent(c, b, 0))) {
 			struct Block* n = compileBlock(p, j, pc, false);
 			if (n) {
+				// (a block at another address that had the slot can't be found any more when its RAM is written)
+				if (b && b->pc != pc && b->fast && !b->dead) retire(p, j, b);
 				*slot = b = n;
 			} else if (fastMode(p) && (j->blockCount == BLOCKS_MAX || j->used + 64 * 1024 > ARENA_SIZE)) {
 				// The arena is full: on through the dispatcher, which empties it, rather than the
@@ -1076,8 +1079,10 @@ bool jitRun(struct Psx* p, int64_t until) {
 	struct Block** slot = &j->table[(pc >> 2) & (TABLE_SIZE - 1)];
 	struct Block* b = *slot;
 	if (!b || b->pc != pc) {
+		struct Block* old = b;
 		b = compileBlock(p, j, pc, true);
 		if (!b) return false;
+		if (old && old->pc != pc && old->fast && !old->dead && *slot == old) retire(p, j, old);
 		*slot = b;
 		j->stats[2]++;
 	}
@@ -1123,6 +1128,19 @@ static bool ramFast(const struct Block* b) {
 	return b && b->fast && !b->uncached && (b->pc & 0x1FFFFFFF) < 0x800000;
 }
 
+// A Fast block that's gone (its RAM written, or its table slot another block's): the blocks linked to
+// it go through the dispatcher again, and its own links find it out of date.
+static void retire(struct Psx* p, struct Jit* j, struct Block* b) {
+	b->dead = true;
+	for (int32_t in = b->inHead; in >= 0; in = j->blocks[in >> 1].inNext[in & 1]) {
+		bUnpatchExit(j->blocks[in >> 1].exitSite[in & 1]);
+	}
+	b->inHead = -1;
+	b->checked = p->cpu.icacheChanges - 1;
+	b->gen[0] ^= 0x80000000;
+	if (j->resumeBlock == b) j->resumeBlock = NULL;
+}
+
 // The Fast mode: RAM at offset was written, and its piece of RAM holds recompiled code. The blocks
 // holding the written word are gone: their table slots are cleared, and their links and the
 // dispatcher find them out of date.
@@ -1142,13 +1160,7 @@ void jitInvalidate(struct Psx* p, uint32_t offset) {
 		if (!ramFast(b) || d >= (uint32_t) b->count) continue;
 		if (d > back) back = d;
 		if (b->count - d > ahead) ahead = b->count - d;
-		b->dead = true;
-		for (int32_t in = b->inHead; in >= 0; in = j->blocks[in >> 1].inNext[in & 1]) {
-			bUnpatchExit(j->blocks[in >> 1].exitSite[in & 1]);
-		}
-		b->inHead = -1;
-		b->checked = p->cpu.icacheChanges - 1;
-		b->gen[0] ^= 0x80000000;
+		retire(p, j, b);
 		*slot = NULL;
 	}
 	// The words the dead blocks held, less those other blocks still hold
