@@ -1334,7 +1334,7 @@ struct GpuGl {
 static void glUploadDone(struct GpuGl* gl) {
 	if (!gl->uploading) return;
 	gl->uploading = false;
-	glrUpload(gl->g.glr, gl->g.vram, gl->ux, gl->uy, gl->uw, gl->uh);
+	glrUploaded(gl->g.glr, gl->g.vram, gl->ux, gl->uy, gl->uw, gl->uh);
 }
 
 static void executeDraw(struct Gpu* g, const uint32_t* cb, uint32_t cc);

@@ -16,6 +16,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64)$")
 else()
 	set(JIT_SOURCE src/jit_none.c)
 endif()
+# (miniz's deflate writes the dumped textures' PNGs)
+set(MINIZ_DEFLATE_APIS ON CACHE BOOL "" FORCE)
 add_subdirectory(deps/libchdr EXCLUDE_FROM_ALL)
 
 add_library(armpsx STATIC
@@ -39,11 +41,13 @@ add_library(armpsx STATIC
 	${JIT_SOURCE}
 	src/psx.c
 	src/sio.c
+	src/texrep.c
 	src/spu.c
 	src/timers.c
 )
 target_include_directories(armpsx PUBLIC src)
 # PGXP (Beetle PSX's pgxp/) logs through libretro's log interface; PBP blocks inflate with libchdr's miniz
+# (and texture replacement's PNGs)
 target_include_directories(armpsx PRIVATE libretro deps/libchdr/deps/miniz-3.1.1)
 find_package(Threads REQUIRED)
 target_link_libraries(armpsx PUBLIC chdr-static miniz m Threads::Threads ${CMAKE_DL_LIBS})

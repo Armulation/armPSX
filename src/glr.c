@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "gles.h"
+#include "texrep.h"
 
 typedef unsigned GLenum;
 typedef unsigned GLuint;
@@ -21,7 +22,7 @@ enum {
 	GL_TEXTURE_2D = 0x0DE1, GL_TEXTURE0 = 0x84C0, GL_TEXTURE_MIN_FILTER = 0x2801, GL_TEXTURE_MAG_FILTER = 0x2800,
 	GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_NEAREST = 0x2600, GL_CLAMP_TO_EDGE = 0x812F,
 	GL_RGBA = 0x1908, GL_RGBA8 = 0x8058, GL_UNSIGNED_BYTE = 0x1401,
-	GL_UNSIGNED_SHORT = 0x1403, GL_SHORT = 0x1402, GL_UNSIGNED_INT = 0x1405, GL_FLOAT = 0x1406, GL_FALSE = 0, GL_FRAMEBUFFER = 0x8D40, GL_READ_FRAMEBUFFER = 0x8CA8,
+	GL_LINEAR = 0x2601, GL_UNSIGNED_SHORT = 0x1403, GL_SHORT = 0x1402, GL_UNSIGNED_INT = 0x1405, GL_FLOAT = 0x1406, GL_FALSE = 0, GL_FRAMEBUFFER = 0x8D40, GL_READ_FRAMEBUFFER = 0x8CA8,
 	GL_DRAW_FRAMEBUFFER = 0x8CA9, GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_FRAMEBUFFER_COMPLETE = 0x8CD5,
 	GL_COLOR_BUFFER_BIT = 0x4000, GL_SCISSOR_TEST = 0x0C11, GL_BLEND = 0x0BE2, GL_FUNC_ADD = 0x8006,
 	GL_FUNC_REVERSE_SUBTRACT = 0x800B, GL_ZERO = 0, GL_ONE = 1, GL_DST_ALPHA = 0x0304, GL_ONE_MINUS_DST_ALPHA = 0x0305,
@@ -142,6 +143,10 @@ struct Glr {
 	GLuint msaaColor, msaaFb;
 	int samples;
 	uint32_t stale[512 / TILE_H];
+	// Texture replacement: the folders, and the replacements made into textures (most recent first)
+	struct Texrep* texrep;
+	struct { uint64_t hash; int32_t w, h; GLuint texture; } replaced[64];
+	int replacedCount;
 	int pictureW, pictureH;
 	GLuint full, fullFb;  // downsampling: the picture at scale, before it's averaged down
 	int fullW, fullH;
@@ -221,6 +226,14 @@ static const char* drawFragment =
 	"	ivec4 q = ivec4(round(c * 255.0)) >> 3;\n"
 	"	return q.r | q.g << 5 | q.b << 10 | (q.a >> 4) << 15;\n"
 	"}\n"
+	// With 2048 (high textures): a 16-bit texel's word at the scaled-up pixel sub within it
+	"ivec2 sub16;\n"
+	"int word16(int x, int y) {\n"
+	"	if ((uOptions & 2048) == 0) return word(x, y);\n"
+	"	vec4 c = texelFetch(uVram, ivec2((x & 1023) * uScale + sub16.x, (y & 511) * uScale + sub16.y), 0);\n"
+	"	ivec4 q = ivec4(round(c * 255.0)) >> 3;\n"
+	"	return q.r | q.g << 5 | q.b << 10 | (q.a >> 4) << 15;\n"
+	"}\n"
 	// A plane's value at VRAM pixel p (and, scaled up, the fraction sub / uScale past it)
 	"uint plane(uint base, uint dx, uint dy, ivec2 p, ivec2 sub) {\n"
 	"	return base + dx * uint(p.x) + dy * uint(p.y) + uint(int(dx) / uScale * sub.x + int(dy) / uScale * sub.y);\n"
@@ -249,7 +262,7 @@ static const char* drawFragment =
 	"		int w = word(px + (uv.x >> 1), py + uv.y);\n"
 	"		return word(cx + ((w >> ((uv.x & 1) * 8)) & 255), cy);\n"
 	"	}\n"
-	"	return word(px + uv.x, py + uv.y);\n"
+	"	return word16(px + uv.x, py + uv.y);\n"
 	"}\n"
 	// A texel's colour (5-bit values) and whether it's drawn at all (not 0)
 	"vec4 texc(ivec2 uv) {\n"
@@ -315,7 +328,9 @@ static const char* drawFragment =
 	"	if ((flags & 1) != 0) {\n"
 	"		vec2 uvf = (flags & 1024) != 0 ? clamp(vUV, vBounds.xy, vBounds.zw) :\n"
 	"		           vec2(atf(vPlane0.x, vPlane1.y, vPlane2.z, p, sub), atf(vPlane0.y, vPlane1.z, vPlane2.w, p, sub));\n"
+	"		sub16 = ivec2(fract(uvf) * float(uScale));\n"
 	"		int t = texel(ivec2(floor(uvf)));\n"
+	"		sub16 = ivec2(uScale / 2);\n"
 	"		bool semi = (t & 0x8000) != 0;\n"
 	"		if (t == 0) discard;\n"
 	"		if (((flags & 16) != 0 && semi) || ((flags & 32) != 0 && !semi)) discard;\n"
@@ -389,6 +404,16 @@ static const char* blitFragment =
 	"		oColor = vec4(c.rgb, max(c.a, float(uMask)));\n"
 	"	} else if (uKind == 2) {\n"
 	"		oColor = vec4(texelFetch(uVram, (uSrc * uScale + d - uOrigin) % size, 0).rgb, 1.0);\n"
+	"	} else if (uKind == 6) {\n"
+	// A replacement (uVram here, filtered) over a rectangle uRect.zw big at scale: its colour, the
+	// semi-transparency bit the game's own word has there (uWords), and nothing where it's clear
+	"		vec4 c = texture(uVram, (vec2(d - uOrigin) + 0.5) / vec2(uRect.zw));\n"
+	"		vec4 w = texelFetch(uWords, d / uScale, 0);\n"
+	// (as VRAM keeps colours: 5 bits each)
+	"		vec3 rgb = floor(c.rgb * 255.0 / 8.0) * 8.0 / 255.0;\n"
+	// (black with the bit clear would be no texel at all: the darkest red instead)
+	"		if (w.a < 0.5 && all(lessThan(rgb, vec3(8.0 / 255.0)))) rgb.r = 8.0 / 255.0;\n"
+	"		oColor = c.a < 0.5 ? vec4(0.0) : vec4(rgb, w.a);\n"
 	"	} else if (uKind == 5) {\n"
 	// Downsampling: the average of the scale-by-scale pixels the picture at scale has for this one
 	"		vec4 sum = vec4(0.0);\n"
@@ -571,6 +596,8 @@ void glrDestroy(struct Glr* r) {
 		if (r->draw) gl->DeleteProgram(r->draw);
 		if (r->blit) gl->DeleteProgram(r->blit);
 	}
+	for (int i = 0; i < r->replacedCount; i++) gl->DeleteTextures(1, &r->replaced[i].texture);
+	texrepDestroy(r->texrep);
 	free(r->vertices);
 	free(r->staging);
 	free(r);
@@ -1188,6 +1215,78 @@ static void surfaces(struct Glr* r, int samples, bool depth) {
 		}
 	}
 	memset(r->depthClip, 0, sizeof r->depthClip);
+}
+
+void glrTexrep(struct Glr* r, struct Texrep* t) {
+	struct Gl* gl = &r->gl;
+	for (int i = 0; i < r->replacedCount; i++) gl->DeleteTextures(1, &r->replaced[i].texture);
+	r->replacedCount = 0;
+	texrepDestroy(r->texrep);
+	r->texrep = t;
+}
+
+// A replacement's texture: made from its PNG the first time, kept among the most recently used.
+static GLuint replacement(struct Glr* r, int32_t w, int32_t h, uint64_t hash) {
+	struct Gl* gl = &r->gl;
+	int n = r->replacedCount, i = 0;
+	while (i < n && !(r->replaced[i].hash == hash && r->replaced[i].w == w && r->replaced[i].h == h)) i++;
+	if (i == n) {
+		int pw, ph;
+		uint8_t* pixels = texrepLoad(r->texrep, w, h, hash, &pw, &ph);
+		if (!pixels) return 0;
+		GLuint t = texture(gl, GL_RGBA8, pw, ph, GL_RGBA, GL_UNSIGNED_BYTE);
+		gl->PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+		gl->TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pw, ph, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+		// Filtered when it has more detail than the words it replaces
+		GLint filter = pw > w || ph > h ? GL_LINEAR : GL_NEAREST;
+		gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+		gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+		free(pixels);
+		if (n == (int) (sizeof r->replaced / sizeof *r->replaced)) gl->DeleteTextures(1, &r->replaced[--n].texture);
+		else r->replacedCount++;
+		i = n;
+		r->replaced[i].hash = hash;
+		r->replaced[i].w = w;
+		r->replaced[i].h = h;
+		r->replaced[i].texture = t;
+	}
+	// (to the front)
+	__typeof__(r->replaced[0]) e = r->replaced[i];
+	memmove(&r->replaced[1], &r->replaced[0], (size_t) i * sizeof e);
+	r->replaced[0] = e;
+	return e.texture;
+}
+
+void glrUploaded(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_t w, int32_t h) {
+	glrUpload(r, vram, x, y, w, h);
+	if (!r->texrep || w < 8 || h < 8 || w > 1024 || h > 512) return;
+	uint64_t hash = texrepHash(vram, x, y, w, h);
+	// (dumped from 16x16 up: smaller ones are mostly palettes and bits of text)
+	if (w >= 16 && h >= 16) texrepDump(r->texrep, vram, x, y, w, h, hash);
+	if (!texrepHas(r->texrep, w, h, hash) || x + w > 1024 || y + h > 512) return;
+	GLuint t = replacement(r, w, h, hash);
+	if (!t) return;
+	struct Gl* gl = &r->gl;
+	// The words' semi-transparency bits come from the words texture: at 1x it's not been filled
+	if (r->scale == 1) {
+		gl->ActiveTexture(GL_TEXTURE0 + 1);
+		gl->BindTexture(GL_TEXTURE_2D, r->words);
+		uint32_t* row = r->staging;
+		for (int32_t j = 0; j < h; j++) {
+			for (int32_t i = 0; i < w; i++) {
+				uint32_t v = vram[(y + j) * 1024 + x + i];
+				row[j * w + i] = (v & 31) << 3 | ((v >> 5) & 31) << 11 | ((v >> 10) & 31) << 19 | (v >> 15) * 0xFF000000u;
+			}
+		}
+		gl->PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+		gl->TexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, row);
+	}
+	useBlit(r, r->targetFb);
+	gl->BindTexture(GL_TEXTURE_2D, t);
+	blitPass(r, 6, x, y, w, h, w * r->scale, h * r->scale, false);
+	gl->BindTexture(GL_TEXTURE_2D, r->sample);
+	markDirty(r, x, y, x + w, y + h);
+	markStale(r, x, y, w, h);
 }
 
 void glrOptions(struct Glr* r, int options) {

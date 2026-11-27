@@ -61,6 +61,12 @@ void glrFill(struct Glr*, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t c
 void glrCopy(struct Glr*, int32_t sx, int32_t sy, int32_t dx, int32_t dy, int32_t w, int32_t h, bool maskSet, bool maskEval);
 // A rectangle of VRAM words (vram is 1024 wide) the CPU wrote; it may wrap around VRAM's edges.
 void glrUpload(struct Glr*, const uint16_t* vram, int32_t x, int32_t y, int32_t w, int32_t h);
+// The same for a CPU transfer that ended: with texture replacement, a replacement for its words is
+// drawn over it, and with dumping, they're dumped.
+void glrUploaded(struct Glr*, const uint16_t* vram, int32_t x, int32_t y, int32_t w, int32_t h);
+// The texture replacement and dump folders (NULL: none; the renderer keeps it).
+struct Texrep;
+void glrTexrep(struct Glr*, struct Texrep* t);
 
 // Draws everything and makes the picture: VRAM's displayed area (width by height VRAM pixels from
 // x, y; for 24-bit, width is in picture pixels), or black with the display off.
@@ -82,7 +88,7 @@ enum { GLR_FRAMES, GLR_FLUSHES, GLR_DRAWS, GLR_VERTICES, GLR_SYNCS, GLR_FILLS, G
 void glrStats(struct Glr*, uint64_t stats[GLR_STATS]);
 // How it draws: GLR_* together (0: as the GPU does).
 enum { GLR_BILINEAR = 1, GLR_SCALED_DITHER = 2, GLR_NO_DITHER = 4, GLR_TRUE_COLOR = 8, GLR_CHROMA = 16, GLR_DOWNSAMPLE = 32, GLR_JINC2 = 64, GLR_XBR = 128, GLR_DEPTH = 256,
-       GLR_MSAA_SHIFT = 9, GLR_MSAA_MASK = 3 << 9 };  // MSAA: 2, 4 or 8 samples (1-3 << GLR_MSAA_SHIFT)
+       GLR_MSAA_SHIFT = 9, GLR_MSAA_MASK = 3 << 9, GLR_HIGH_TEXTURES = 2048 };  // MSAA: 2, 4 or 8 samples (1-3 << GLR_MSAA_SHIFT); GLR_HIGH_TEXTURES: 16-bit textures read at scale (replaced ones' detail)
 void glrOptions(struct Glr*, int options);
 // Where primitives are listed as they come (for tests), or NULL.
 extern FILE* glrLogFile;

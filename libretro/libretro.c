@@ -9,6 +9,7 @@
 #include "disc.h"
 #include "gles.h"
 #include "glr.h"
+#include "texrep.h"
 #ifdef ARMPSX_VULKAN
 #include "vkgl.h"
 #include "libretro_vulkan.h"
@@ -187,6 +188,8 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_filter", "Texture filtering (OpenGL and Vulkan; JINC2 is smoother, xBR keeps edges sharp); Nearest|Bilinear|JINC2|xBR" },
 		{ "armpsx_dither", "Dithering (OpenGL and Vulkan; Scaled is finer at high resolutions); Native|Scaled|Off" },
 		{ "armpsx_true_color", "True color (OpenGL and Vulkan; smooth shading, no dithering); Off|On" },
+		{ "armpsx_texture_replace", "Texture replacement (OpenGL and Vulkan; PNGs in system/armpsx/textures/<game>); Off|On" },
+		{ "armpsx_texture_dump", "Dump textures (to system/armpsx/texture-dump/<game>, for making replacements); Off|On" },
 		{ "armpsx_msaa", "Multisample anti-aliasing (OpenGL and Vulkan); Off|2x|4x|8x" },
 		{ "armpsx_downsample", "Downsample to native resolution (supersampling anti-aliasing; OpenGL and Vulkan); Off|On" },
 		{ "armpsx_chroma", "Chroma smoothing for 24-bit movies; Off|On" },
@@ -299,15 +302,38 @@ static void glOptionsAt(struct Glr* glr, void* options) {
 	glrOptions(glr, (int) (intptr_t) options);
 }
 
+static void glTexrepAt(struct Glr* glr, void* t) {
+	glrTexrep(glr, t);
+}
+
+// Texture replacement and dumping: the system folder's armpsx/textures/<game> and
+// armpsx/texture-dump/<game>, set again when the options change.
+static void textureFolders(void) {
+	static int was = -1;
+	bool replace = isOn("armpsx_texture_replace"), dump = isOn("armpsx_texture_dump");
+	int now = replace | dump << 1;
+	const char* dir = NULL;
+	if (now == was || !environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir) return;
+	was = now;
+	const char* name = strrchr(gamePath, '/') ? strrchr(gamePath, '/') + 1 : gamePath;
+	int length = strrchr(name, '.') ? (int) (strrchr(name, '.') - name) : (int) strlen(name);
+	char replaceDir[4096], dumpDir[4096];
+	snprintf(replaceDir, sizeof replaceDir, "%s/armpsx/textures/%.*s", dir, length, name);
+	snprintf(dumpDir, sizeof dumpDir, "%s/armpsx/texture-dump/%.*s", dir, length, name);
+	gpuGlPost(psx, glTexrepAt, texrepCreate(replace ? replaceDir : NULL, dump ? dumpDir : NULL));
+	if (dump) log_cb(RETRO_LOG_INFO, "armPSX: textures dumped to %s\n", dumpDir);
+}
+
 // The GL renderer's drawing options.
 static void glOptions(void) {
 	if (!psx || !psx->gpuGl) return;
+	textureFolders();
 	const char* filter = option("armpsx_filter");
 	const char* dither = option("armpsx_dither");
 	int options = (filter && !strcmp(filter, "Bilinear") ? GLR_BILINEAR : 0) | (filter && !strcmp(filter, "JINC2") ? GLR_JINC2 : 0) | (filter && !strcmp(filter, "xBR") ? GLR_XBR : 0) | (dither && !strcmp(dither, "Scaled") ? GLR_SCALED_DITHER : 0) |
 	              (dither && !strcmp(dither, "Off") ? GLR_NO_DITHER : 0) | (isOn("armpsx_true_color") ? GLR_TRUE_COLOR | GLR_NO_DITHER : 0) |
 	              (isOn("armpsx_chroma") ? GLR_CHROMA : 0) | (isOn("armpsx_downsample") ? GLR_DOWNSAMPLE : 0) |
-	              (isOn("armpsx_pgxp_depth") ? GLR_DEPTH : 0);
+	              (isOn("armpsx_pgxp_depth") ? GLR_DEPTH : 0) | (isOn("armpsx_texture_replace") ? GLR_HIGH_TEXTURES : 0);
 	const char* msaa = option("armpsx_msaa");
 	int samples = msaa ? atoi(msaa) : 0;
 	options |= (samples == 2 ? 1 : samples == 4 ? 2 : samples == 8 ? 3 : 0) << GLR_MSAA_SHIFT;

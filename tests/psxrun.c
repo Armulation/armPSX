@@ -19,6 +19,7 @@
 #include "disc.h"
 #include "gles.h"
 #include "glr.h"
+#include "texrep.h"
 
 // psxrun bios frames [exe]: runs headless; PSXRUN_SHOTS=dir/prefix saves pictures at PSXRUN_AT=frame,frame...
 // PSXRUN_PRESS="from-to:buttons,..." holds pad 1 buttons (hex, pad order: 0x0008 Start, 0x4000 Cross,
@@ -291,6 +292,10 @@ static void glOptions(struct Glr* glr, void* options) {
 	glrOptions(glr, (int) (intptr_t) options);
 }
 
+static void glTexrep(struct Glr* glr, void* t) {
+	glrTexrep(glr, t);
+}
+
 int main(int argc, char** argv) {
 	if (argc < 3) {
 		fprintf(stderr, "usage: psxrun bios frames [exe]\n");
@@ -403,6 +408,8 @@ int main(int argc, char** argv) {
 			fprintf(stderr, "GL renderer: %s\n", error);
 			return 1;
 		}
+		// PSXRUN_TEXTURES=dir, PSXRUN_TEXDUMP=dir: texture replacement and dump folders
+		if (getenv("PSXRUN_TEXTURES") || getenv("PSXRUN_TEXDUMP")) gpuGlRun(p, glTexrep, texrepCreate(getenv("PSXRUN_TEXTURES"), getenv("PSXRUN_TEXDUMP")));
 		// PSX_GLOPTS=n: the renderer's GLR_* options
 		if (getenv("PSX_GLOPTS")) gpuGlRun(p, glOptions, (void*) (intptr_t) atoi(getenv("PSX_GLOPTS")));
 		fprintf(stderr, "GL renderer on %s\n", glesRenderer(gles));

@@ -21,7 +21,7 @@ option list was read, never its code.
 | Memory cards | Card 1/2 type (libretro, shared, per game, per title, none), single card per playlist | card 1 libretro save, shared or none; card 2 per game (an .m3u's for all its discs), shared or none | done |
 | Input | Analog (DualShock) incl. combo, force analog, sticks as d-pad, axis scale, rumble + bias, multitap (port 1/2/both, 8 pads), GunCon (crosshair, X/Y scale), NeGcon (deadzone, twist) | DualShock (combo, analog at start, rumble), stick as d-pad, deadzone and sensitivity, multitap on either or both ports (8 players), mouse, NeGcon, GunCon and Justifier with crosshairs, X and Y calibration, Pop'n and Densha de Go! controllers, rumble bias | done |
 | Frontend | Run-ahead, OSD messages, log level, per-game compatibility settings | save states (run-ahead, rewind), GameShark cheats | per-game settings |
-| Texture replacement | VRAM write replacement, preload | none | later, if asked |
+| Texture replacement | VRAM write replacement, preload | VRAM write replacement (PNGs by hash, any size; 16-bit textures read at scale) and dumping, GL and Vulkan; loaded when first used | preload |
 | Audio | Per-frame audio batching | batched per frame already | nothing to expose |
 | MDEC | Old MDEC routines | Mednafen's MDEC | nothing to expose |
 
