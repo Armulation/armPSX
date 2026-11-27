@@ -8,7 +8,7 @@ option list was read, never its code.
 | Area | SwanStation options | armPSX now | Plan |
 |---|---|---|---|
 | CPU | Execution mode (interpreter, cached interpreter, recompiler) | Recompiler or Interpreter option | done |
-| CPU | Overclocking 50-290% | CPU clock 50-400% for recompiled code (all modes, x86 and ARM) | the interpreter's clock |
+| CPU | Overclocking 50-290% | CPU clock 50-400% (all modes, recompiler and interpreter) | done |
 | CPU | (none) | modes Exact (Mednafen-equivalent), Balanced (SwanStation-equivalent: a cycle per instruction plus bus time, coarse device timing), Fast (PCSX-ReARMed-equivalent, the default); x86-64 and AArch64 recompilers for all three; Fast/Balanced blocks link straight to each other, and AArch64's keep their most used guest registers in host registers; the SPU on a thread of its own in Fast/Balanced | register caching on x86-64 |
 | CPU | Recompiler icache, block linking, fast memory (+ rewrite) | always exact icache; links on; RAM fast path inline | nothing to expose |
 | Console | Region (auto/J/U/PAL), per-region BIOS, fast boot, 8 MB dev RAM | region option, BIOS by region or chosen, fast boot | 8 MB dev RAM if asked |

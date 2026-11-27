@@ -834,8 +834,11 @@ void cpuStep(struct Psx* p) {
 	instr = fetch(p, pc);
 	if (c->absorb[c->absorbWhich]) {
 		c->absorb[c->absorbWhich]--;
-	} else {
+	} else if (p->cpuClock == 100) {
 		p->cycles++;
+	} else {
+		// The CPU clock option: the instruction's cycle at that clock (the bus's waits as they are)
+		for (c->clockPart += 100; c->clockPart >= p->cpuClock; c->clockPart -= p->cpuClock) p->cycles++;
 	}
 	c->inDelay = c->branched;
 	c->branched = false;

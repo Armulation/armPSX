@@ -156,7 +156,7 @@ void retro_set_environment(retro_environment_t cb) {
 	static const struct retro_variable options[] = {
 		{ "armpsx_mode", "Mode (restart); Fast|Balanced|Exact" },
 		{ "armpsx_cpu", "CPU (restart); Recompiler|Interpreter" },
-		{ "armpsx_clock", "CPU clock (recompiler); 100%|50%|75%|125%|150%|175%|200%|250%|300%|350%|400%" },
+		{ "armpsx_clock", "CPU clock; 100%|50%|75%|125%|150%|175%|200%|250%|300%|350%|400%" },
 		{ "armpsx_region", "Region (restart); Auto|NTSC-U|NTSC-J|PAL" },
 		{ "armpsx_bios", "BIOS (restart; Auto picks the region's); Auto|scph5501.bin|scph5502.bin|scph5500.bin|scph7001.bin|scph7002.bin|scph7000.bin|scph1001.bin|scph1002.bin|scph1000.bin|scph101.bin|scph102.bin|scph100.bin|psxonpsp660.bin" },
 		{ "armpsx_fast_boot", "Fast boot (skip the BIOS intro); Off|On" },

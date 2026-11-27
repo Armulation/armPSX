@@ -25,6 +25,7 @@ struct Cpu {
 	uint32_t pc, next;
 	uint32_t ldReg, ldValue;  // the load in flight; ldReg 34 = none
 	uint8_t absorb[35], absorbWhich, readFudge, ldAbsorb;  // load latency the next instructions hide (Mednafen's ReadAbsorb)
+	int clockPart;  // the interpreter at another CPU clock: hundredths of an instruction's cycle not yet counted
 	bool branched, inDelay;   // the instruction just run was a jump or branch / this one is in its delay slot
 	uint32_t sr, cause, epc, badVaddr, tar;
 	uint32_t cop0[32];
@@ -221,7 +222,7 @@ struct Psx {
 	bool softPicture;  // the software renderer's picture made too, with the GL renderer on
 	bool picture565;   // the picture's pixels are RGB565 (rows of FB_WIDTH of them), not XRGB8888
 	int mode;  // MODE_*, from PSX_MODE (fast, balanced or exact) or the frontend
-	int cpuClock;  // the recompiled CPU's clock, percent of the hardware's
+	int cpuClock;  // the CPU's clock, percent of the hardware's
 	int cdReadSpeed, cdSeekSpeed;  // the CD-ROM's data reads and seeks this many times faster (1: as the hardware)
 	bool cdMute;  // the CD's own audio (CD-DA and XA) silent
 	uint8_t codePage[RAM_SIZE >> CODE_SHIFT];  // 64-byte pieces of RAM the Fast mode's recompiled code came from
