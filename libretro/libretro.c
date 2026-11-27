@@ -183,7 +183,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_movie_4_3", "24-bit movies at 4:3 with the widescreen hack; On|Off" },
 		{ "armpsx_progressive", "Interlaced games drawn and shown whole, without combing (restart); Off|On" },
 		{ "armpsx_ntsc", "PAL games at NTSC timing, 60 Hz (restart); Off|On" },
-		{ "armpsx_filter", "Texture filtering (OpenGL and Vulkan); Nearest|Bilinear" },
+		{ "armpsx_filter", "Texture filtering (OpenGL and Vulkan; JINC2 is smoother, xBR keeps edges sharp); Nearest|Bilinear|JINC2|xBR" },
 		{ "armpsx_dither", "Dithering (OpenGL and Vulkan; Scaled is finer at high resolutions); Native|Scaled|Off" },
 		{ "armpsx_true_color", "True color (OpenGL and Vulkan; smooth shading, no dithering); Off|On" },
 		{ "armpsx_downsample", "Downsample to native resolution (supersampling anti-aliasing; OpenGL and Vulkan); Off|On" },
@@ -302,7 +302,7 @@ static void glOptions(void) {
 	if (!psx || !psx->gpuGl) return;
 	const char* filter = option("armpsx_filter");
 	const char* dither = option("armpsx_dither");
-	int options = (filter && !strcmp(filter, "Bilinear") ? GLR_BILINEAR : 0) | (dither && !strcmp(dither, "Scaled") ? GLR_SCALED_DITHER : 0) |
+	int options = (filter && !strcmp(filter, "Bilinear") ? GLR_BILINEAR : 0) | (filter && !strcmp(filter, "JINC2") ? GLR_JINC2 : 0) | (filter && !strcmp(filter, "xBR") ? GLR_XBR : 0) | (dither && !strcmp(dither, "Scaled") ? GLR_SCALED_DITHER : 0) |
 	              (dither && !strcmp(dither, "Off") ? GLR_NO_DITHER : 0) | (isOn("armpsx_true_color") ? GLR_TRUE_COLOR | GLR_NO_DITHER : 0) |
 	              (isOn("armpsx_chroma") ? GLR_CHROMA : 0) | (isOn("armpsx_downsample") ? GLR_DOWNSAMPLE : 0);
 	gpuGlPost(psx, glOptionsAt, (void*) (intptr_t) options);
