@@ -171,6 +171,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_pgxp", "PGXP: precise 3D (OpenGL and Vulkan; Memory + CPU is slower, steadier); Off|Memory|Memory + CPU" },
 		{ "armpsx_pgxp_perspective", "PGXP perspective-correct textures; On|Off" },
 		{ "armpsx_pgxp_cache", "PGXP vertex cache (finds more vertices, may misplace some); Off|On" },
+		{ "armpsx_pgxp_depth", "PGXP depth buffer (fewer polygons in the wrong order; some games only, others lose parts of the picture); Off|On" },
 		{ "armpsx_pgxp_culling", "PGXP culling (fewer missing small triangles); Off|On" },
 		{ "armpsx_widescreen", "Widescreen hack (3D only); Off|16:9|16:10|18:9|19:9|20:9|21:9|32:9" },
 		{ "armpsx_aspect", "Aspect ratio; 4:3|16:9|Native pixels" },
@@ -304,7 +305,8 @@ static void glOptions(void) {
 	const char* dither = option("armpsx_dither");
 	int options = (filter && !strcmp(filter, "Bilinear") ? GLR_BILINEAR : 0) | (filter && !strcmp(filter, "JINC2") ? GLR_JINC2 : 0) | (filter && !strcmp(filter, "xBR") ? GLR_XBR : 0) | (dither && !strcmp(dither, "Scaled") ? GLR_SCALED_DITHER : 0) |
 	              (dither && !strcmp(dither, "Off") ? GLR_NO_DITHER : 0) | (isOn("armpsx_true_color") ? GLR_TRUE_COLOR | GLR_NO_DITHER : 0) |
-	              (isOn("armpsx_chroma") ? GLR_CHROMA : 0) | (isOn("armpsx_downsample") ? GLR_DOWNSAMPLE : 0);
+	              (isOn("armpsx_chroma") ? GLR_CHROMA : 0) | (isOn("armpsx_downsample") ? GLR_DOWNSAMPLE : 0) |
+	              (isOn("armpsx_pgxp_depth") ? GLR_DEPTH : 0);
 	gpuGlPost(psx, glOptionsAt, (void*) (intptr_t) options);
 }
 

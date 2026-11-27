@@ -45,6 +45,8 @@ struct GlrVertex {
 // (1: affine).
 struct GlrPrecise {
 	float x[3], y[3], w[3], u[3], v[3], rgb[3][3];
+	bool perspective;  // drawn in perspective by w
+	bool depth;  // w gives its depth (the PGXP depth buffer)
 };
 
 // planes: u, v, red, green, blue; uvRect: the texture coordinates' bounds (u, v, then u, v). With
@@ -79,7 +81,7 @@ void glrWaitShared(struct Glr*, void* sync);
 enum { GLR_FRAMES, GLR_FLUSHES, GLR_DRAWS, GLR_VERTICES, GLR_SYNCS, GLR_FILLS, GLR_COPIES, GLR_UPLOADS, GLR_STATS };
 void glrStats(struct Glr*, uint64_t stats[GLR_STATS]);
 // How it draws: GLR_* together (0: as the GPU does).
-enum { GLR_BILINEAR = 1, GLR_SCALED_DITHER = 2, GLR_NO_DITHER = 4, GLR_TRUE_COLOR = 8, GLR_CHROMA = 16, GLR_DOWNSAMPLE = 32, GLR_JINC2 = 64, GLR_XBR = 128 };
+enum { GLR_BILINEAR = 1, GLR_SCALED_DITHER = 2, GLR_NO_DITHER = 4, GLR_TRUE_COLOR = 8, GLR_CHROMA = 16, GLR_DOWNSAMPLE = 32, GLR_JINC2 = 64, GLR_XBR = 128, GLR_DEPTH = 256 };
 void glrOptions(struct Glr*, int options);
 // Where primitives are listed as they come (for tests), or NULL.
 extern FILE* glrLogFile;

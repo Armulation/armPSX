@@ -27,6 +27,8 @@ enum {
 	GL_FUNC_REVERSE_SUBTRACT = 0x800B, GL_ZERO = 0, GL_ONE = 1, GL_DST_ALPHA = 0x0304, GL_ONE_MINUS_DST_ALPHA = 0x0305,
 	GL_CONSTANT_COLOR = 0x8001, GL_ARRAY_BUFFER = 0x8892, GL_STREAM_DRAW = 0x88E0, GL_TRIANGLES = 0x0004,
 	GL_VERTEX_SHADER = 0x8B31, GL_FRAGMENT_SHADER = 0x8B30, GL_COMPILE_STATUS = 0x8B81, GL_LINK_STATUS = 0x8B82,
+	GL_RENDERBUFFER = 0x8D41, GL_DEPTH24_STENCIL8 = 0x88F0, GL_DEPTH_STENCIL_ATTACHMENT = 0x821A, GL_DEPTH_TEST = 0x0B71,
+	GL_DEPTH_BUFFER_BIT = 0x0100, GL_LEQUAL = 0x0203, GL_ALWAYS = 0x0207, GL_TRUE = 1,
 	GL_PACK_ALIGNMENT = 0x0D05, GL_UNPACK_ALIGNMENT = 0x0CF5, GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117,
 };
 
@@ -78,6 +80,14 @@ struct Gl {
 	void (*BindBuffer)(GLenum, GLuint);
 	void (*BufferData)(GLenum, GLsizeiptr, const void*, GLenum);
 	void (*VertexAttribIPointer)(GLuint, GLint, GLenum, GLsizei, const void*);
+	void (*GenRenderbuffers)(GLsizei, GLuint*);
+	void (*DeleteRenderbuffers)(GLsizei, const GLuint*);
+	void (*BindRenderbuffer)(GLenum, GLuint);
+	void (*RenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
+	void (*FramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
+	void (*DepthFunc)(GLenum);
+	void (*DepthMask)(GLboolean);
+	void (*ClearDepthf)(float);
 	void (*VertexAttribPointer)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void*);
 	void (*EnableVertexAttribArray)(GLuint);
 	void (*DrawArrays)(GLenum, GLint, GLsizei);
@@ -101,13 +111,15 @@ struct Vertex {
 };
 
 enum { F_TEXTURED = 1, F_RAW = 2, F_DITHER = 4, F_MASK = 8, F_OPAQUE_TEXELS = 16, F_SEMI_TEXELS = 32, F_SCALED = 64, F_SKIP = 128, F_SKIP_ODD = 256, F_QUARTER = 512,
-       F_PRECISE = 1024 };
+       F_PRECISE = 1024, F_PERSPECTIVE = 2048, F_DEPTH = 4096 };
 // Blending: none, the four semi-transparent modes, keeping masked pixels (the mask test without
 // semi-transparency), and the modes with the mask test (BLEND_MASKED + mode; not mode 0).
 enum { BLEND_NONE = -1, BLEND_KEEP_MASKED = 4, BLEND_MASKED = 5 };
 
+// depth: what a run does with the PGXP depth buffer (DEPTH_*)
+enum { DEPTH_FAR, DEPTH_TEST_WRITE, DEPTH_TEST };
 struct Run {
-	int first, count, blend;
+	int first, count, blend, depth;
 	int32_t clip[4];
 };
 
@@ -122,6 +134,8 @@ struct Glr {
 	struct Gl gl;
 	int scale;
 	GLuint target, targetFb, sample, sampleFb, words, picture, pictureFb;
+	GLuint depth;  // the PGXP depth buffer, at scale, beside the target (0: none yet)
+	int32_t depthClip[4];  // the drawing area its depth is for: another starts with none
 	int pictureW, pictureH;
 	GLuint full, fullFb;  // downsampling: the picture at scale, before it's averaged down
 	int fullW, fullH;
@@ -163,9 +177,11 @@ static const char* drawVertex =
 	"void main() {\n"
 	// Pixels are sampled at their top-left corners, as the GPU does
 	"	vec2 p = (vec2(aPos) / 16.0 * uZoom + 0.5) / (vec2(1024.0, 512.0) * uZoom) * 2.0 - 1.0;\n"
-	// PGXP's w gives perspective-correct texture coordinates
-	"	float w = (aFlags & 1024u) != 0u ? aUVW.z : 1.0;\n"
-	"	gl_Position = vec4(p * w, 0.0, w);\n"
+	// PGXP's w gives perspective-correct texture coordinates, and the depth buffer's depth (anything
+	// else as far as it goes)
+	"	float w = (aFlags & 2048u) != 0u ? aUVW.z : 1.0;\n"
+	"	float z = (aFlags & 4096u) != 0u ? clamp(aUVW.z / 65536.0, 0.0, 1.0) * 2.0 - 1.0 : 1.0;\n"
+	"	gl_Position = vec4(p * w, z * w, w);\n"
 	"	vUV = aUVW.xy;\n"
 	"	vRGB = aRGB;\n"
 	"	vBounds = aBounds;\n"
@@ -432,6 +448,9 @@ static GLuint program(struct Gl* gl, const char* vertex, const char* fragment, c
 static bool load(struct Glr* r) {
 	// Only for a context sharing the renderer's (glrPictureShared)
 	(void) (LOAD(FenceSync) && LOAD(WaitSync) && LOAD(DeleteSync) && LOAD(Flush));
+	// Only for the PGXP depth buffer
+	if (!(LOAD(GenRenderbuffers) && LOAD(DeleteRenderbuffers) && LOAD(BindRenderbuffer) && LOAD(RenderbufferStorage) &&
+	      LOAD(FramebufferRenderbuffer) && LOAD(DepthFunc) && LOAD(DepthMask) && LOAD(ClearDepthf))) r->gl.ClearDepthf = NULL;
 	return LOAD(GenTextures) && LOAD(DeleteTextures) && LOAD(BindTexture) && LOAD(ActiveTexture) && LOAD(TexImage2D) &&
 	       LOAD(TexSubImage2D) && LOAD(TexParameteri) && LOAD(GenFramebuffers) && LOAD(DeleteFramebuffers) &&
 	       LOAD(BindFramebuffer) && LOAD(FramebufferTexture2D) && LOAD(CheckFramebufferStatus) && LOAD(BlitFramebuffer) &&
@@ -536,6 +555,7 @@ void glrDestroy(struct Glr* r) {
 		GLuint framebuffers[] = { r->targetFb, r->sampleFb, r->pictureFb, r->fullFb };
 		gl->DeleteTextures(5, textures);
 		gl->DeleteFramebuffers(4, framebuffers);
+		if (r->depth) gl->DeleteRenderbuffers(1, &r->depth);
 		if (r->buffer) gl->DeleteBuffers(1, &r->buffer);
 		if (r->vao) gl->DeleteVertexArrays(1, &r->vao);
 		if (r->draw) gl->DeleteProgram(r->draw);
@@ -571,6 +591,7 @@ static bool isDirty(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h) {
 }
 
 static void flush(struct Glr* r);
+static void depthCleared(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h);
 
 // The sample copy brought up to date with what was drawn.
 static void syncSample(struct Glr* r) {
@@ -667,28 +688,37 @@ static void flush(struct Glr* r) {
 	r->stats[GLR_VERTICES] += (uint64_t) r->vertexCount;
 	r->stats[GLR_DRAWS] += (uint64_t) r->runCount;
 	gl->Enable(GL_SCISSOR_TEST);
-	int blend = -2;
+	int blend = -2, depth = -1;
+	if (r->depth) gl->Enable(GL_DEPTH_TEST);
 	for (int i = 0; i < r->runCount; i++) {
 		const struct Run* run = &r->runs[i];
 		if (run->blend != blend) setBlend(gl, blend = run->blend);
+		if (r->depth && run->depth != depth) {
+			// PGXP's 3D drawn in front of what's nearer is hidden; anything else goes over all and is far
+			depth = run->depth;
+			gl->DepthFunc(depth == DEPTH_FAR ? GL_ALWAYS : GL_LEQUAL);
+			gl->DepthMask(depth != DEPTH_TEST);
+		}
 		gl->Scissor(run->clip[0] * s, run->clip[1] * s, (run->clip[2] - run->clip[0]) * s, (run->clip[3] - run->clip[1]) * s);
 		gl->DrawArrays(GL_TRIANGLES, run->first, run->count);
 	}
 	gl->Disable(GL_BLEND);
 	gl->Disable(GL_SCISSOR_TEST);
+	if (r->depth) gl->Disable(GL_DEPTH_TEST);
 	r->vertexCount = 0;
 	r->runCount = 0;
 }
 
 // Room for n vertices drawn with blend inside the clip rectangle (x0, y0, x1, y1 exclusive).
-static struct Vertex* add(struct Glr* r, int n, int blend, const int32_t clip[4]) {
+static struct Vertex* add(struct Glr* r, int n, int blend, int depth, const int32_t clip[4]) {
 	if (r->vertexCount + n > VERTICES || r->runCount == RUNS) flush(r);
 	struct Run* last = r->runCount ? &r->runs[r->runCount - 1] : NULL;
-	if (!last || last->blend != blend || memcmp(last->clip, clip, sizeof last->clip)) {
+	if (!last || last->blend != blend || last->depth != depth || memcmp(last->clip, clip, sizeof last->clip)) {
 		last = &r->runs[r->runCount++];
 		last->first = r->vertexCount;
 		last->count = 0;
 		last->blend = blend;
+		last->depth = depth;
 		memcpy(last->clip, clip, sizeof last->clip);
 	}
 	last->count += n;
@@ -736,6 +766,15 @@ static void emit(struct Glr* r, const struct GlrState* s, const struct Vertex* v
 		}
 	}
 	int opaque = s->maskEval ? BLEND_KEEP_MASKED : BLEND_NONE;
+	if (r->depth && memcmp(clip, r->depthClip, sizeof r->depthClip)) {
+		// A new drawing area (the next frame's, mostly): nothing in it is near yet
+		flush(r);
+		memcpy(r->depthClip, clip, sizeof r->depthClip);
+		depthCleared(r, clip[0], clip[1], clip[2] - clip[0], clip[3] - clip[1]);
+	}
+	// PGXP's 3D: opaque texels write their depth, blended ones only test it
+	bool deep = (v[0].flags & F_DEPTH) != 0;
+	int depthOpaque = deep ? DEPTH_TEST_WRITE : DEPTH_FAR, depthBlend = deep ? DEPTH_TEST : DEPTH_FAR;
 	struct Vertex skipped[6];
 	if (s->skip >= 0) {
 		memcpy(skipped, v, (size_t) n * sizeof *v);
@@ -743,17 +782,17 @@ static void emit(struct Glr* r, const struct GlrState* s, const struct Vertex* v
 		v = skipped;
 	}
 	if (s->blend < 0) {
-		memcpy(add(r, n, opaque, clip), v, (size_t) n * sizeof *v);
+		memcpy(add(r, n, opaque, depthOpaque, clip), v, (size_t) n * sizeof *v);
 	} else {
 		// Mode 0 with the mask test isn't done: it blends without
 		int blend = s->maskEval && s->blend ? BLEND_MASKED + s->blend : s->blend;
 		uint16_t semi = (uint16_t) ((textured ? F_SEMI_TEXELS : 0) | (s->blend == 0 ? F_SCALED : 0) | (s->blend == 3 ? F_QUARTER : 0));
 		if (textured) {
-			struct Vertex* o = add(r, n, opaque, clip);
+			struct Vertex* o = add(r, n, opaque, depthOpaque, clip);
 			memcpy(o, v, (size_t) n * sizeof *v);
 			for (int i = 0; i < n; i++) o[i].flags |= F_OPAQUE_TEXELS;
 		}
-		struct Vertex* t = add(r, n, blend, clip);
+		struct Vertex* t = add(r, n, blend, depthBlend, clip);
 		memcpy(t, v, (size_t) n * sizeof *v);
 		for (int i = 0; i < n; i++) t[i].flags |= semi;
 	}
@@ -794,12 +833,13 @@ void glrTriangle(struct Glr* r, const struct GlrState* s, const int32_t xy[3][2]
 			v[i].uvw[0] = precise->u[i];
 			v[i].uvw[1] = precise->v[i];
 			v[i].uvw[2] = precise->w[i];
+			v[i].flags = flags | (precise->perspective ? F_PERSPECTIVE : 0) | (precise->depth && r->depth ? F_DEPTH : 0);
 			memcpy(v[i].rgb, precise->rgb[i], sizeof v[i].rgb);
 			px = (int32_t) floorf(precise->x[i]);
 			py = (int32_t) floorf(precise->y[i]);
 		}
 		memcpy(v[i].bounds, bounds, sizeof bounds);
-		v[i].flags = flags;
+		if (!precise) v[i].flags = flags;
 		texInfo(s, &v[i]);
 		setPlanes(&v[i], planes);
 		if (px < x0) x0 = px;
@@ -909,6 +949,17 @@ static int pieces(int32_t x, int32_t y, int32_t w, int32_t h, int32_t out[4][4])
 	return n;
 }
 
+// VRAM written other than by drawing: its depth is as far as it goes (the target framebuffer is bound,
+// the scissor test on)
+static void clearDepth(struct Glr* r, const int32_t p[4]) {
+	struct Gl* gl = &r->gl;
+	int s = r->scale;
+	if (!r->depth) return;
+	gl->ClearDepthf(1.0f);
+	gl->Scissor(p[0] * s, p[1] * s, p[2] * s, p[3] * s);
+	gl->Clear(GL_DEPTH_BUFFER_BIT);
+}
+
 void glrFill(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color, int skip) {
 	if (glrLogFile) fprintf(glrLogFile, "fill %d,%d %dx%d %06x skip %d\n", x, y, w, h, color, skip);
 	r->stats[GLR_FILLS]++;
@@ -929,6 +980,7 @@ void glrFill(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t
 	for (int i = pieces(x, y, w, h, p); i-- > 0;) {
 		gl->Scissor(p[i][0] * s, p[i][1] * s, p[i][2] * s, p[i][3] * s);
 		gl->Clear(GL_COLOR_BUFFER_BIT);
+		clearDepth(r, p[i]);
 		markDirty(r, p[i][0], p[i][1], p[i][0] + p[i][2], p[i][1] + p[i][3]);
 	}
 	gl->Disable(GL_SCISSOR_TEST);
@@ -959,6 +1011,16 @@ static void useBlit(struct Glr* r, GLuint fb) {
 	gl->BindVertexArray(r->vao);
 }
 
+static void depthCleared(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h) {
+	if (!r->depth) return;
+	struct Gl* gl = &r->gl;
+	gl->BindFramebuffer(GL_FRAMEBUFFER, r->targetFb);
+	gl->Enable(GL_SCISSOR_TEST);
+	int32_t p[4][4];
+	for (int i = pieces(x, y, w, h, p); i-- > 0;) clearDepth(r, p[i]);
+	gl->Disable(GL_SCISSOR_TEST);
+}
+
 void glrCopy(struct Glr* r, int32_t sx, int32_t sy, int32_t dx, int32_t dy, int32_t w, int32_t h, bool maskSet, bool maskEval) {
 	if (glrLogFile) fprintf(glrLogFile, "copy %d,%d -> %d,%d %dx%d\n", sx, sy, dx, dy, w, h);
 	r->stats[GLR_COPIES]++;
@@ -972,6 +1034,7 @@ void glrCopy(struct Glr* r, int32_t sx, int32_t sy, int32_t dx, int32_t dy, int3
 		markDirty(r, p[i][0], p[i][1], p[i][0] + p[i][2], p[i][1] + p[i][3]);
 	}
 	r->gl.Disable(GL_BLEND);
+	depthCleared(r, dx, dy, w, h);
 }
 
 void glrUpload(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_t w, int32_t h) {
@@ -996,6 +1059,7 @@ void glrUpload(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_
 		}
 		gl->TexSubImage2D(GL_TEXTURE_2D, 0, p[i][0], p[i][1], p[i][2], p[i][3], GL_RGBA, GL_UNSIGNED_BYTE, row);
 	}
+	depthCleared(r, x, y, w, h);
 	if (r->scale == 1) {
 		for (int i = 0; i < n; i++) markDirty(r, p[i][0], p[i][1], p[i][0] + p[i][2], p[i][1] + p[i][3]);
 		return;
@@ -1007,10 +1071,36 @@ void glrUpload(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_
 	}
 }
 
+// The PGXP depth buffer beside the target, made when first asked for (and while asked, kept)
+static void depthBuffer(struct Glr* r, bool on) {
+	struct Gl* gl = &r->gl;
+	if (!on || r->depth || !gl->ClearDepthf) return;
+	gl->GenRenderbuffers(1, &r->depth);
+	gl->BindRenderbuffer(GL_RENDERBUFFER, r->depth);
+	gl->RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 1024 * r->scale, 512 * r->scale);
+	gl->BindFramebuffer(GL_FRAMEBUFFER, r->targetFb);
+	gl->FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, r->depth);
+	if (gl->CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+		gl->FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+		gl->DeleteRenderbuffers(1, &r->depth);
+		r->depth = 0;
+		return;
+	}
+	gl->ClearDepthf(1.0f);
+	gl->Clear(GL_DEPTH_BUFFER_BIT);
+}
+
 void glrOptions(struct Glr* r, int options) {
 	if (options == r->options) return;
 	flush(r);
 	r->options = options;
+	depthBuffer(r, options & GLR_DEPTH);
+	if (!(options & GLR_DEPTH) && r->depth) {
+		r->gl.BindFramebuffer(GL_FRAMEBUFFER, r->targetFb);
+		r->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+		r->gl.DeleteRenderbuffers(1, &r->depth);
+		r->depth = 0;
+	}
 }
 
 void glrStats(struct Glr* r, uint64_t stats[GLR_STATS]) {

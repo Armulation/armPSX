@@ -111,7 +111,7 @@ void PGXP_pushSXYZ2f(float _x, float _y, float _z, uint32_t _v)
 	
 	SXY2.x		= _x;
 	SXY2.y		= _y;
-	SXY2.z		= (PGXP_GetModes() & PGXP_TEXTURE_CORRECTION) ? _z : 1.f;
+	SXY2.z		= _z;
 	SXY2.value	= _v;
 	SXY2.flags	= VALID_ALL;
 	SXY2.count	= uCount++;

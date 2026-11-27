@@ -584,11 +584,13 @@ static void glTriangle(struct Gpu* g, struct GpuVertex* v, bool gouraud, bool te
 	struct GlrPrecise precise;
 	bool usePrecise = v[0].precise || v[1].precise || v[2].precise;
 	if (usePrecise) {
-		bool perspective = PGXP_texture_correction_enabled() && v[0].validW && v[1].validW && v[2].validW;
+		bool known = v[0].validW && v[1].validW && v[2].validW;
+		precise.perspective = PGXP_texture_correction_enabled() && known;
+		precise.depth = known;
 		for (int i = 0; i < 3; i++) {
 			precise.x[i] = v[i].precise ? v[i].px : (float) v[i].x;
 			precise.y[i] = v[i].precise ? v[i].py : (float) v[i].y;
-			precise.w[i] = perspective ? v[i].pw : 1.0f;
+			precise.w[i] = known ? v[i].pw : 1.0f;
 			precise.u[i] = (float) v[i].u;
 			precise.v[i] = (float) v[i].v;
 			precise.rgb[i][0] = (float) v[i].r + 0.5f;
