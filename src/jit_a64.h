@@ -4,7 +4,7 @@
 // The AArch64 backend of jit.c, instruction for instruction what jit_x64.h emits.
 //
 // Registers: x19 = p, x20 = the frame's limit, x21 = p->cycles, x22 = the limit (the next event or
-// the frame's limit, whichever is first), x23 = RAM, x24 = the block table, x25 = the scratchpad,
+// the frame's limit, whichever is first), x23 = RAM, x24 = the page table (the block table after it), x25 = the scratchpad,
 // x26 = cpu.absorb. w0-w13 are scratch (the state's primitives use w0-w2 only); calls into C keep
 // x19-x28. The Fast and Balanced modes' blocks keep guest registers in x27, x28, w14, w15 and w17.
 
@@ -667,8 +667,7 @@ static void bUnpatchExit(uint8_t* site) {
 static void ramOffset(struct Compile* k, uint8_t** otherSite) {
 	struct Emitter* e = &k->e;
 	aLsrImm(e, X3, X10, 20);
-	aDpImm(e, A_SUB_IMM | W64, X4, X24, PAGES * 8);
-	aLdst(e, L_LDRX, X9, X4, X3, L_UXTW | SCALED);
+	aLdst(e, L_LDRX, X9, X24, X3, L_UXTW | SCALED);
 	aDp(e, A_ADDS | W64, X9, X9, X10, S_LSL, 0);
 	*otherSite = aBcond(e, C_MI, NULL);
 }
@@ -1173,7 +1172,7 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	aMovX(&e, X20, X1);
 	aLdrX(&e, X21, X19, OFF(cycles));
 	aAddImmX(&e, X23, X19, OFF(ram));
-	aMovImm64(&e, X24, (uint64_t) (uintptr_t) j->table);
+	aMovImm64(&e, X24, (uint64_t) (uintptr_t) j->pages);
 	aAddImmX(&e, X25, X19, OFF(scratch));
 	aAddImmX(&e, X26, X19, OFF(cpu.absorb));
 	loadLimit(&e);
@@ -1192,8 +1191,9 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	j->dispatchPc = e.p;
 	aCmpX(&e, X21, X22);
 	aBcond(&e, C_GE, j->leave);
-	aLsrImm(&e, X1, X0, 2);
-	aLogicImm(&e, A_AND_IMM, X1, X1, TABLE_SIZE - 1);
+	// (the block table follows the page table)
+	aUbfx(&e, X1, X0, 2, __builtin_ctz(TABLE_SIZE));
+	aAddImm(&e, X1, X1, PAGES, X3);
 	aLdst(&e, L_LDRX, X2, X24, X1, L_UXTW | SCALED);
 	aCbzX(&e, X2, j->leave);
 	aLdr(&e, X3, X2, (unsigned) offsetof(struct Block, pc));
