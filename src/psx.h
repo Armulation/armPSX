@@ -194,6 +194,7 @@ struct Psx {
 	// time and registers
 	struct Poll {
 		uint32_t pc, events, regs[34];
+		uint64_t hash;
 		int64_t at;
 	} poll[2][4];
 	uint8_t pollNext[2];
