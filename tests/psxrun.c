@@ -358,6 +358,8 @@ int main(int argc, char** argv) {
 	p->sio.pad[0].dualShock = getenv("PSXRUN_DUALSHOCK") && strcmp(getenv("PSXRUN_DUALSHOCK"), "0");
 	p->sio.pad[0].analogMode = getenv("PSXRUN_ANALOG") && strcmp(getenv("PSXRUN_ANALOG"), "0");
 	memset(p->sio.pad[0].axes, 128, sizeof p->sio.pad[0].axes);
+	// PSXRUN_RAM8=1: a development console's 8 MB of RAM
+	psxRam8(p, getenv("PSXRUN_RAM8") && strcmp(getenv("PSXRUN_RAM8"), "0"));
 	psxReset(p);
 	if (image) {
 		FILE* f = fopen(image, "rb");
@@ -566,7 +568,7 @@ int main(int argc, char** argv) {
 			snprintf(path, sizeof path, "%s-%05d.ram", ram, i);
 			FILE* f = fopen(path, "wb");
 			if (f) {
-				fwrite(p->ram, 1, RAM_SIZE, f);
+				fwrite(p->ram, 1, p->ramMask + 1, f);
 				fclose(f);
 			}
 		}

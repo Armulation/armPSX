@@ -20,6 +20,7 @@ struct Psx* psxCreate(void) {
 	p->gpuWorkers = getenv("PSX_GPU_WORKERS") && !strcmp(getenv("PSX_GPU_WORKERS"), "2") ? 2 : 1;
 	p->cdReadSpeed = p->cdSeekSpeed = 1;
 	p->cpuClock = 100;
+	p->ramMask = RAM_SIZE - 1;
 	p->gp0Address = ~0u;
 	p->lightpenLine = -1;
 	const char* jit = getenv("PSX_JIT");
@@ -27,6 +28,12 @@ struct Psx* psxCreate(void) {
 		jitCreate(p);
 	}
 	return p;
+}
+
+void psxRam8(struct Psx* p, bool on) {
+	p->ramMask = (on ? RAM_MAX : RAM_SIZE) - 1;
+	memset(p->codePage, 0, sizeof p->codePage);
+	jitRamSize(p);
 }
 
 // PGXP's modes from a list of words: memory (the GTE's values followed through moves, loads and stores),
@@ -145,7 +152,7 @@ bool psxLoadExe(struct Psx* p, const uint8_t* data, size_t size) {
 		length = size - 0x800;
 	}
 	for (uint32_t i = 0; i < length; i++) {
-		p->ram[(dest + i) & (RAM_SIZE - 1)] = data[0x800 + i];
+		p->ram[(dest + i) & p->ramMask] = data[0x800 + i];
 	}
 	jitFlush(p);
 	p->cpu.pc = pc;
@@ -186,7 +193,7 @@ static void ramState(struct Psx* p, struct SaveState* s) {
 	enum { PIECE = 1 << CODE_SHIFT };
 	if (s->load && s->data) {
 		const uint8_t* ram = s->data + s->pos;
-		for (uint32_t at = 0; at < RAM_SIZE; at += PIECE) {
+		for (uint32_t at = 0; at <= p->ramMask; at += PIECE) {
 			if (!p->codePage[at / PIECE] || !memcmp(p->ram + at, ram + at, PIECE)) continue;
 			for (uint32_t w = at; w < at + PIECE; w += 4) {
 				if (memcmp(p->ram + w, ram + w, 4)) {
@@ -197,7 +204,7 @@ static void ramState(struct Psx* p, struct SaveState* s) {
 			}
 		}
 	}
-	STATE(s, p->ram);
+	stateBytes(s, p->ram, p->ramMask + 1);
 }
 
 static void psxState(struct Psx* p, struct SaveState* s) {

@@ -141,7 +141,7 @@ uint32_t busRead32(struct Psx* p, uint32_t address) {
 	if (a < 0x800000) {
 		p->cycles += 3;
 		uint32_t v;
-		memcpy(&v, p->ram + (a & (RAM_SIZE - 1)), 4);
+		memcpy(&v, p->ram + (a & p->ramMask), 4);
 		return v;
 	}
 	if (a >= 0x1FC00000 && a < 0x1FC80000) {
@@ -166,7 +166,7 @@ uint16_t busRead16(struct Psx* p, uint32_t address) {
 	if (a < 0x800000) {
 		p->cycles += 3;
 		uint16_t v;
-		memcpy(&v, p->ram + (a & (RAM_SIZE - 1)), 2);
+		memcpy(&v, p->ram + (a & p->ramMask), 2);
 		return v;
 	}
 	if (a >= 0x1FC00000 && a < 0x1FC80000) {
@@ -187,7 +187,7 @@ uint8_t busRead8(struct Psx* p, uint32_t address) {
 	uint32_t a = physical(address);
 	if (a < 0x800000) {
 		p->cycles += 3;
-		return p->ram[a & (RAM_SIZE - 1)];
+		return p->ram[a & p->ramMask];
 	}
 	if (a >= 0x1FC00000 && a < 0x1FC80000) {
 		return p->bios[a & (BIOS_SIZE - 1)];
@@ -205,7 +205,7 @@ void busWrite32(struct Psx* p, uint32_t address, uint32_t value) {
 	uint32_t a = physical(address);
 	if (p->watch && (a & 0x1FFFFC) == p->watch && a < 0x800000) fprintf(stderr, "cpu write %08x = %08x pc %08x frame %u\n", address, value, p->cpu.pc, p->frames);
 	if (a < 0x800000) {
-		memcpy(p->ram + (a & (RAM_SIZE - 1)), &value, 4);
+		memcpy(p->ram + (a & p->ramMask), &value, 4);
 		psxCodeWrite(p, a);
 	} else if (a >= 0x1F801000 && a < 0x1F803000) {
 		ioWrite(p, a, value, 4);
@@ -229,7 +229,7 @@ void busWrite16(struct Psx* p, uint32_t address, uint32_t value) {
 	if (p->watch && (a & 0x1FFFFC) == p->watch && a < 0x800000) fprintf(stderr, "cpu write16 %08x = %08x pc %08x frame %u\n", address, value, p->cpu.pc, p->frames);
 	if (a < 0x800000) {
 		uint16_t h = value;
-		memcpy(p->ram + (a & (RAM_SIZE - 1)), &h, 2);
+		memcpy(p->ram + (a & p->ramMask), &h, 2);
 		psxCodeWrite(p, a);
 	} else if (a >= 0x1F801000 && a < 0x1F803000) {
 		ioWrite(p, a, value, 2);
@@ -240,7 +240,7 @@ void busWrite8(struct Psx* p, uint32_t address, uint32_t value) {
 	uint32_t a = physical(address);
 	if (p->watch && (a & 0x1FFFFC) == p->watch && a < 0x800000) fprintf(stderr, "cpu write8 %08x = %08x pc %08x frame %u\n", address, value, p->cpu.pc, p->frames);
 	if (a < 0x800000) {
-		p->ram[a & (RAM_SIZE - 1)] = value;
+		p->ram[a & p->ramMask] = value;
 		psxCodeWrite(p, a);
 	} else if (a >= 0x1F801000 && a < 0x1F803000) {
 		ioWrite(p, a, value, 1);

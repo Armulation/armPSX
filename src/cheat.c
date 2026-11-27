@@ -71,7 +71,7 @@ bool cheatSet(unsigned index, bool enabled, const char* text) {
 }
 
 static uint8_t read8(struct Psx* p, uint32_t a) {
-	return p->ram[a & (RAM_SIZE - 1)];
+	return p->ram[a & p->ramMask];
 }
 
 static uint16_t read16(struct Psx* p, uint32_t a) {
@@ -79,7 +79,7 @@ static uint16_t read16(struct Psx* p, uint32_t a) {
 }
 
 static void write8(struct Psx* p, uint32_t a, uint32_t v) {
-	a &= RAM_SIZE - 1;
+	a &= p->ramMask;
 	if (p->ram[a] == (uint8_t) v) return;
 	p->ram[a] = (uint8_t) v;
 	p->dmaWriting = true;

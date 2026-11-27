@@ -159,6 +159,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_clock", "CPU clock; 100%|50%|75%|125%|150%|175%|200%|250%|300%|350%|400%" },
 		{ "armpsx_region", "Region (restart); Auto|NTSC-U|NTSC-J|PAL" },
 		{ "armpsx_bios", "BIOS (restart; Auto picks the region's); Auto|scph5501.bin|scph5502.bin|scph5500.bin|scph7001.bin|scph7002.bin|scph7000.bin|scph1001.bin|scph1002.bin|scph1000.bin|scph101.bin|scph102.bin|scph100.bin|psxonpsp660.bin" },
+		{ "armpsx_ram", "Console RAM (restart; 8 MB as on a development console, for homebrew and debug builds); 2 MB|8 MB" },
 		{ "armpsx_fast_boot", "Fast boot (skip the BIOS intro); Off|On" },
 		{ "armpsx_cd_read", "CD-ROM data reads (faster loading; restart); 1x|2x|3x|4x|6x|8x|10x" },
 		{ "armpsx_cd_seek", "CD-ROM seeks (restart); 1x|2x|4x|8x|16x" },
@@ -738,6 +739,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 		d->analogMode = analogStart;
 		memset(d->axes, 128, sizeof d->axes);
 	}
+	const char* ram = option("armpsx_ram");
+	psxRam8(psx, ram && !strcmp(ram, "8 MB"));
 	psxReset(psx);
 	psx->fastBoot = psx->disc && isOn("armpsx_fast_boot");
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble)) rumble.set_rumble_state = NULL;
@@ -1108,7 +1111,7 @@ void* retro_get_memory_data(unsigned id) {
 size_t retro_get_memory_size(unsigned id) {
 	switch (id) {
 	case RETRO_MEMORY_SAVE_RAM: return psx && (cardPath[0][0] || !psx->sio.card[0].present) ? 0 : sizeof psx->sio.card[0].data;
-	case RETRO_MEMORY_SYSTEM_RAM: return RAM_SIZE;
+	case RETRO_MEMORY_SYSTEM_RAM: return psx->ramMask + 1;
 	}
 	return 0;
 }

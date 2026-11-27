@@ -12,6 +12,7 @@
 // Clocks: the CPU runs at 33.8688 MHz (44100 * 768); everything is timed in CPU cycles.
 #define CPU_HZ 33868800
 #define RAM_SIZE (2 * 1024 * 1024)
+#define RAM_MAX (8 * 1024 * 1024)  // the 8 MB of a development console's RAM
 #define CODE_SHIFT 8  // codePage's pieces of RAM are 256 bytes
 #define BIOS_SIZE (512 * 1024)
 
@@ -203,7 +204,8 @@ struct Psx {
 	bool dmaWriting;  // RAM's being written by DMA (or a state, or a cheat), not the CPU
 	uint32_t skipPc;  // the instruction the last skip was at, and the cycle it went to
 	int64_t skipAt;
-	uint8_t ram[RAM_SIZE];
+	uint8_t ram[RAM_MAX];
+	uint32_t ramMask;  // RAM_SIZE - 1 (mirrored every 2 MB), or a development console's 8 MB less one
 	uint8_t bios[BIOS_SIZE];
 	uint8_t scratch[1024];
 	uint32_t memControl[9], ramSize, cacheControl;
@@ -225,7 +227,7 @@ struct Psx {
 	int cpuClock;  // the CPU's clock, percent of the hardware's
 	int cdReadSpeed, cdSeekSpeed;  // the CD-ROM's data reads and seeks this many times faster (1: as the hardware)
 	bool cdMute;  // the CD's own audio (CD-DA and XA) silent
-	uint8_t codePage[RAM_SIZE >> CODE_SHIFT];  // 64-byte pieces of RAM the Fast mode's recompiled code came from
+	uint8_t codePage[RAM_MAX >> CODE_SHIFT];  // 64-byte pieces of RAM the Fast mode's recompiled code came from
 	struct Sio sio;
 	struct Disc* disc;
 	uint32_t frames;
@@ -309,6 +311,10 @@ void cpuJitDivide(struct Psx* p, uint32_t s, uint32_t t, int sign);
 bool jitCreate(struct Psx* p);
 void jitFree(struct Psx* p);
 void jitFlush(struct Psx* p);
+// The recompiler after the RAM's size changed
+void jitRamSize(struct Psx* p);
+// A development console's 8 MB of RAM, or the 2 MB (restart)
+void psxRam8(struct Psx* p, bool on);
 bool jitRun(struct Psx* p, int64_t until);
 void jitInvalidate(struct Psx* p, uint32_t offset);
 uint32_t jitDescribe(struct Psx* p, const void* address, uint32_t* instr, int* version);
@@ -454,5 +460,5 @@ void mdecState(struct SaveState* s);
 
 // RAM at offset was written: recompiled code from it is out of date (the Fast mode).
 static inline void psxCodeWrite(struct Psx* p, uint32_t offset) {
-	if (p->codePage[(offset & (RAM_SIZE - 1)) >> CODE_SHIFT]) jitInvalidate(p, offset);
+	if (p->codePage[(offset & p->ramMask) >> CODE_SHIFT]) jitInvalidate(p, offset);
 }

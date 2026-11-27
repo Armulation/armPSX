@@ -23,7 +23,7 @@
 // against the most the block can take before its next instruction through the interpreter, and
 // again after each such instruction; near the limit they hand over to the careful one.
 
-enum { PAGES = 4096, ARENA_SIZE = 64 << 20, BLOCK_MAX = 32, BLOCKS_MAX = 1 << 18, TABLE_SIZE = 1 << 19, NO_LOAD = 34, DYNAMIC = -1 };
+enum { PAGES = 4096, ARENA_SIZE = 64 << 20, BLOCK_MAX = 32, BLOCKS_MAX = 1 << 18, TABLE_SIZE = 1 << 21, NO_LOAD = 34, DYNAMIC = -1 };
 enum { GENERIC, CLEAN, CAREFUL };
 enum { FAST_LOAD_CYCLES = 5 };  // the Fast mode's cycles for a load besides its own: the bus's from RAM
 
@@ -78,6 +78,7 @@ struct Jit {
 	uint64_t stats[6];  // entries, declined, compiled, stale, uncached, flushes
 	int8_t gteCost[64];  // each GTE command's cycles
 	int clock;  // the CPU clock (percent) the blocks were compiled for
+	uint32_t ramMask;  // the RAM's (2 or 8 MB, less one)
 	uint32_t pgxp;  // the PGXP modes they were compiled for
 	// Where a block last left near the limit: it goes on from there in its careful version, so the
 	// places it stops at don't each get a block of their own
@@ -293,8 +294,8 @@ void jitLoop(struct Psx* p, struct Block* b) {
 	regs[35] = p->cpu.ldReg == 34 ? 0 : p->cpu.ldValue;
 	uint32_t sp = p->cpu.r[29], phys = sp & 0x1FFFFFFF;
 	uint8_t* frame = NULL;
-	if ((sp >> 29 == 0 || sp >> 29 == 4 || sp >> 29 == 5) && phys < 0x800000 && !(sp & 3)) frame = p->ram + (phys & (RAM_SIZE - 1));
-	if (frame && (phys & (RAM_SIZE - 1)) + sizeof stack > RAM_SIZE) frame = NULL;
+	if ((sp >> 29 == 0 || sp >> 29 == 4 || sp >> 29 == 5) && phys < 0x800000 && !(sp & 3)) frame = p->ram + (phys & p->ramMask);
+	if (frame && (phys & p->ramMask) + sizeof stack > p->ramMask + 1) frame = NULL;
 	if (frame) memcpy(stack, frame, sizeof stack);
 	bool same = frame && s->block == b && p->cycles - s->at < 1 << 16 && !memcmp(s->regs, regs, sizeof regs);
 	if (same && s->events == p->eventCount) {
@@ -316,7 +317,7 @@ void jitLoop(struct Psx* p, struct Block* b) {
 			if (step > 0 && now > 8 * step && n > 0) {
 				stack[w] = (uint32_t) (now - (int32_t) n * step);
 				memcpy(frame + 4 * w, &stack[w], 4);
-				psxCodeWrite(p, (phys & (RAM_SIZE - 1)) + 4 * w);
+				psxCodeWrite(p, (phys & p->ramMask) + 4 * w);
 				p->cycles += n * stretch;
 			}
 		}
@@ -763,7 +764,7 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 static uint32_t fetchWord(struct Psx* p, uint32_t a) {
 	if (!romUncached(a) && cached(&p->cpu, a) && !fastMode(p)) return cachedWord(&p->cpu, a);
 	uint32_t phys = a & 0x1FFFFFFF, w;
-	memcpy(&w, phys < 0x800000 ? p->ram + (phys & (RAM_SIZE - 1)) : p->bios + (phys & (BIOS_SIZE - 1)), 4);
+	memcpy(&w, phys < 0x800000 ? p->ram + (phys & p->ramMask) : p->bios + (phys & (BIOS_SIZE - 1)), 4);
 	return w;
 }
 
@@ -792,7 +793,7 @@ static bool lineCurrent(struct Cpu* c, struct Block* b, int k) {
 
 static void markCode(struct Psx* p, const struct Block* b) {
 	struct Jit* j = p->jit;
-	uint32_t start = (b->pc & (RAM_SIZE - 1)) >> 2;
+	uint32_t start = (b->pc & p->ramMask) >> 2;
 	for (uint32_t w = start; w < start + (uint32_t) b->count; w++) {
 		uint32_t i = w & (TABLE_SIZE - 1);
 		j->code[i >> 6] |= (uint64_t) 1 << (i & 63);
@@ -1001,6 +1002,23 @@ static uint8_t* enterAt(struct Psx* p, struct Jit* j, uint32_t pc) {
 	return cpuIrqPending(p) ? j->leave : j->dispatch;
 }
 
+// RAM's pages: KUSEG, KSEG0 or KSEG1 below 8 MB, mirrored every 2 MB unless it's 8 MB.
+static void ramPages(struct Psx* p, struct Jit* j) {
+	for (int i = 0; j->pages && i < PAGES; i++) {
+		int seg = i >> 9;
+		bool ram = (seg == 0 || seg == 4 || seg == 5) && (i & 0x1FF) < 8;
+		j->pages[i] = ram ? ((int64_t) (i & (p->ramMask >> 20)) << 20) - ((int64_t) i << 20) : -((int64_t) 1 << 40);
+	}
+	j->ramMask = p->ramMask;
+}
+
+void jitRamSize(struct Psx* p) {
+	struct Jit* j = p->jit;
+	if (!j) return;
+	jitFlush(p);
+	ramPages(p, j);
+}
+
 bool jitCreate(struct Psx* p) {
 	struct Jit* j = calloc(1, sizeof *j);
 	if (!j) return false;
@@ -1008,12 +1026,7 @@ bool jitCreate(struct Psx* p) {
 	j->arena = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	j->pages = calloc(PAGES + TABLE_SIZE, sizeof *j->pages);
 	j->table = j->pages ? (struct Block**) (j->pages + PAGES) : NULL;
-	// RAM: KUSEG, KSEG0 or KSEG1 below 8 MB, mirrored every 2 MB
-	for (int i = 0; j->pages && i < PAGES; i++) {
-		int seg = i >> 9;
-		bool ram = (seg == 0 || seg == 4 || seg == 5) && (i & 0x1FF) < 8;
-		j->pages[i] = ram ? ((int64_t) (i & 1) << 20) - ((int64_t) i << 20) : -((int64_t) 1 << 40);
-	}
+	ramPages(p, j);
 	j->blocks = calloc(BLOCKS_MAX, sizeof *j->blocks);
 	j->code = calloc(TABLE_SIZE / 64, sizeof *j->code);
 	// The GTE's commands take a fixed time each; finding it out here leaves the GTE as psxReset
@@ -1162,7 +1175,7 @@ static void keepCached(struct Psx* p, struct Jit* j, struct Block* b) {
 		for (int w = 0; w < 4; w++) {
 			uint32_t a = line + 4 * (uint32_t) w, word;
 			if (a >= b->pc && a < end) word = b->words[(a - b->pc) >> 2];
-			else memcpy(&word, p->ram + (a & (RAM_SIZE - 1) & 0x1FFFFC), 4);
+			else memcpy(&word, p->ram + (a & p->ramMask & ~3u), 4);
 			c->icache[i * 4 + w].tag = a;
 			c->icache[i * 4 + w].data = word;
 		}
@@ -1194,7 +1207,7 @@ static bool staleCached(struct Psx* p, struct Jit* j) {
 void jitInvalidate(struct Psx* p, uint32_t offset) {
 	enum { PIECE = 1 << (CODE_SHIFT - 2) };
 	struct Jit* j = p->jit;
-	uint32_t word = (offset & (RAM_SIZE - 1)) >> 2;
+	uint32_t word = (offset & p->ramMask) >> 2;
 	if (!j) {
 		p->codePage[word / PIECE] = 0;
 		return;

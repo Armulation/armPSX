@@ -12,6 +12,10 @@ bool jitCreate(struct Psx* p) {
 void jitFree(struct Psx* p) {
 }
 
+void jitRamSize(struct Psx* p) {
+	(void) p;
+}
+
 void jitFlush(struct Psx* p) {
 }
 

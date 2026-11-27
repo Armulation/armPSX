@@ -25,15 +25,15 @@ static void updateIrq(struct Psx* p) {
 
 static uint32_t ramRead(struct Psx* p, uint32_t address) {
 	uint32_t v;
-	memcpy(&v, p->ram + (address & 0x1FFFFC), 4);
+	memcpy(&v, p->ram + (address & p->ramMask & ~3u), 4);
 	return v;
 }
 
 static void ramWrite(struct Psx* p, uint32_t address, uint32_t v) {
 	if (p->watch && (address & 0x1FFFFC) == p->watch) fprintf(stderr, "dma write %06x = %08x frame %u ch? chcr1 %08x madr1 %06x bcr1 %08x\n", address, v, p->frames, p->dma.chcr[1], p->dma.madr[1], p->dma.bcr[1]);
-	memcpy(p->ram + (address & 0x1FFFFC), &v, 4);
+	memcpy(p->ram + (address & p->ramMask & ~3u), &v, 4);
 	p->dmaWriting = true;
-	psxCodeWrite(p, address & 0x1FFFFC);
+	psxCodeWrite(p, address & p->ramMask & ~3u);
 	p->dmaWriting = false;
 }
 
@@ -130,7 +130,7 @@ static void run(struct Psx* p, int channel) {
 		uint32_t count = d->bcr[channel] & 0xFFFF;
 		if (count == 0) count = 0x10000;
 		for (uint32_t i = 0; i < count; i++) {
-			ramWrite(p, address, i == count - 1 ? 0xFFFFFF : (address - 4) & 0x1FFFFC);
+			ramWrite(p, address, i == count - 1 ? 0xFFFFFF : (address - 4) & p->ramMask & ~3u);
 			address -= 4;
 		}
 		words = count;
@@ -164,7 +164,7 @@ static void run(struct Psx* p, int channel) {
 		uint32_t i = 0;
 		// (to the GPU, runs of RAM at once, as a list's nodes go)
 		while (toDevice && channel == GPU && step == 4 && i < count) {
-			uint32_t at = address & 0x1FFFFC, n = (0x200000 - at) / 4;
+			uint32_t at = address & p->ramMask & ~3u, n = (p->ramMask + 1 - at) / 4;
 			if (n > count - i) n = count - i;
 			p->gp0Address = address;
 			gpuGp0Words(p, (const uint32_t*) (p->ram + at), n);

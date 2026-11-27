@@ -76,7 +76,7 @@ static uint32_t fetch(struct Psx* p, uint32_t address) {
 		p->cycles += 4;
 		return busRead32(p, address);
 	}
-	const uint8_t* memory = physical < 0x800000 ? p->ram + (physical & (RAM_SIZE - 1)) : p->bios + (physical & (BIOS_SIZE - 1));
+	const uint8_t* memory = physical < 0x800000 ? p->ram + (physical & p->ramMask) : p->bios + (physical & (BIOS_SIZE - 1));
 	uint32_t instr;
 	if (address >= 0xA0000000 || !(c->biu & 0x800)) {
 		memcpy(&instr, memory, 4);

@@ -882,7 +882,7 @@ static int knownAddress(struct Compile* k, uint32_t instr, int width) {
 	uint32_t a = k->value[rs] + (uint32_t) (int32_t) (int16_t) instr, seg = a >> 29;
 	if (a & (width - 1)) return 0;
 	if ((seg == 0 || seg == 4 || seg == 5) && (a & 0x1FFFFFFF) < 0x800000) {
-		movI(&k->e, X9, a & 0x1FFFFF);
+		movI(&k->e, X9, a & k->j->ramMask);
 		return 1;
 	}
 	if ((a & 0x7FFFFC00) == 0x1F800000 && a < 0xA0000000) {
