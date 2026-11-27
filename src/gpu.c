@@ -353,9 +353,9 @@ static inline void swapVertex(struct GpuVertex* a, struct GpuVertex* b) {
 	*b = t;
 }
 
-// The Fast mode's drawing time for a triangle (sorted by y): its area within the drawing area at the
+// The Fast mode's drawing time for a triangle (from its top to its bottom): its area within the drawing area at the
 // rate drawSpan charges.
-static void roughTriangle(struct Gpu* g, const struct GpuVertex* v, bool gouraud, bool textured, int blend, bool maskEval) {
+static void roughTriangle(struct Gpu* g, const struct GpuVertex* v, int32_t top, int32_t bottom, bool gouraud, bool textured, int blend, bool maskEval) {
 	int64_t area2 = (int64_t) (v[1].x - v[0].x) * (v[2].y - v[0].y) - (int64_t) (v[2].x - v[0].x) * (v[1].y - v[0].y);
 	if (area2 < 0) area2 = -area2;
 	int32_t x0 = v[0].x, x1 = v[0].x;
@@ -363,7 +363,7 @@ static void roughTriangle(struct Gpu* g, const struct GpuVertex* v, bool gouraud
 		if (v[i].x < x0) x0 = v[i].x;
 		if (v[i].x > x1) x1 = v[i].x;
 	}
-	int32_t y0 = v[0].y > g->clipY0 ? v[0].y : g->clipY0, y1 = v[2].y < g->clipY1 + 1 ? v[2].y : g->clipY1 + 1;
+	int32_t y0 = top > g->clipY0 ? top : g->clipY0, y1 = bottom < g->clipY1 + 1 ? bottom : g->clipY1 + 1;
 	if (x0 < g->clipX0) x0 = g->clipX0;
 	if (x1 > g->clipX1 + 1) x1 = g->clipX1 + 1;
 	if (x1 <= x0 || y1 <= y0) return;
@@ -399,13 +399,19 @@ static unsigned sortTriangle(struct GpuVertex* v) {
 
 ALWAYS void drawTriangle(struct Gpu* g, bool draw, struct GpuVertex* v, bool gouraud, bool textured, int blend, bool texMult, int texMode, bool maskEval) {
 	struct Deltas d;
-	unsigned core = sortTriangle(v);
-	if (v[0].y == v[2].y || v[2].y - v[0].y >= 512) return;
 	if (abs(v[2].x - v[0].x) >= 1024 || abs(v[2].x - v[1].x) >= 1024 || abs(v[1].x - v[0].x) >= 1024) return;
 	if (!draw && g->roughTime) {
-		roughTriangle(g, v, gouraud, textured, blend, maskEval);
+		// (the time doesn't need the vertices sorted, only the top and bottom)
+		int32_t top = v[0].y, bottom = v[0].y;
+		for (int i = 1; i < 3; i++) {
+			if (v[i].y < top) top = v[i].y;
+			if (v[i].y > bottom) bottom = v[i].y;
+		}
+		if (top != bottom && bottom - top < 512) roughTriangle(g, v, top, bottom, gouraud, textured, blend, maskEval);
 		return;
 	}
+	unsigned core = sortTriangle(v);
+	if (v[0].y == v[2].y || v[2].y - v[0].y >= 512) return;
 	if (!deltas(&d, &v[0], &v[1], &v[2], gouraud, textured)) return;
 
 	struct Interp ig;
