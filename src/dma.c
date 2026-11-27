@@ -220,26 +220,29 @@ static void run(struct Psx* p, int channel) {
 // and goes on when the other side makes room.
 static void mdecPump(struct Psx* p) {
 	struct Dma* d = &p->dma;
-	bool progress = true;
+	bool progress = true, fast = p->mode == MODE_FAST;
 	while (progress) {
 		progress = false;
 		for (int channel = MDEC_OUT; channel >= MDEC_IN; channel--) {
 			uint32_t moved = 0;
 			int step = d->chcr[channel] & 2 ? -4 : 4;
+			// (the Fast mode runs the MDEC once the words it can take or give have moved)
 			while (d->remaining[channel]) {
 				if (channel == MDEC_IN) {
 					if (!mdecCanWrite(p)) break;
-					mdecDmaWrite(p, ramRead(p, d->cursor[channel]));
+					if (fast) mdecDmaWriteOnly(p, ramRead(p, d->cursor[channel]));
+					else mdecDmaWrite(p, ramRead(p, d->cursor[channel]));
 				} else {
 					if (!mdecCanRead(p)) break;
 					uint32_t offset;
-					uint32_t v = mdecDmaRead(p, &offset);
+					uint32_t v = fast ? mdecDmaReadOnly(p, &offset) : mdecDmaRead(p, &offset);
 					ramWrite(p, d->cursor[channel] + (offset << 2), v);
 				}
 				d->cursor[channel] += step;
 				d->remaining[channel]--;
 				moved++;
 			}
+			if (fast && moved) mdecKick(p);
 			if (moved) {
 				progress = true;
 				d->madr[channel] = d->cursor[channel] & 0xFFFFFF;
