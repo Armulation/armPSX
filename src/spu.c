@@ -1601,10 +1601,10 @@ int32_t SPU_UpdateFromCDC(int32_t clocks)
 
  clock_divider -= clocks;
 
- while(clock_divider <= 0)
+ if(clock_divider <= 0)
  {
-  clock_divider += 768;
-  sample_clocks++;
+  sample_clocks = -clock_divider / 768 + 1;
+  clock_divider += sample_clocks * 768;
  }
 
  if(sample_clocks > 0)

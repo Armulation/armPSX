@@ -1243,7 +1243,10 @@ int64_t CDC_Update(const int64_t timestamp)
   if(PendingCommandCounter > 0 && chunk_clocks > PendingCommandCounter)
    chunk_clocks = PendingCommandCounter;
 
-  if(chunk_clocks > SPUCounter)
+  // The SPU's samples before the chunk's end are made before what the CD-ROM does at its end, the one
+  // at its end after: as made one chunk each (except during the startup delay, which changes the
+  // drive before the chunk is known)
+  if(DiscStartupDelay > 0 && chunk_clocks > SPUCounter)
    chunk_clocks = SPUCounter;
 
   if(DiscStartupDelay > 0)
@@ -1271,6 +1274,9 @@ int64_t CDC_Update(const int64_t timestamp)
    if(CDCReadyReceiveCounter > 0)
     CDCReadyReceiveCounter -= chunk_clocks;
   }
+
+  if(chunk_clocks > 1)
+   SPU_UpdateFromCDC(chunk_clocks - 1);
 
   CheckAIP();
 
@@ -1413,7 +1419,7 @@ int64_t CDC_Update(const int64_t timestamp)
    }
   }
 
-  SPUCounter = SPU_UpdateFromCDC(chunk_clocks);
+  SPUCounter = SPU_UpdateFromCDC(chunk_clocks > 1 ? 1 : chunk_clocks);
 
   clocks -= chunk_clocks;
  } // end while(clocks > 0)
