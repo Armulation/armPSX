@@ -285,6 +285,7 @@ void cpuExecute(struct Psx* p, uint32_t pc, uint32_t instr);
 // Whether PGXP follows this instruction through the interpreter (its CPU mode, or a register move).
 bool cpuPgxpTracked(uint32_t instr);
 int cpuJitExecute(struct Psx* p, uint32_t pc, uint32_t instr, int delay);
+int cpuJitLoad(struct Psx* p, uint32_t pc, uint32_t instr, int delay);
 void cpuJitWaitMuldiv(struct Psx* p);
 void cpuJitDivide(struct Psx* p, uint32_t s, uint32_t t, int sign);
 bool jitCreate(struct Psx* p);

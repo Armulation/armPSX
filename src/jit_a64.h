@@ -422,7 +422,7 @@ static void bLineCheck(struct Compile* k, struct Block* b, int line, int i) {
 	k->lineCount++;
 }
 
-static void bHelper(struct Compile* k, uint32_t pc, uint32_t instr, bool delay) {
+static void bHelper(struct Compile* k, const void* f, uint32_t pc, uint32_t instr, bool delay) {
 	struct Emitter* e = &k->e;
 	cacheFlush(k);
 	aStrX(e, X21, X19, OFF(cycles));
@@ -430,7 +430,7 @@ static void bHelper(struct Compile* k, uint32_t pc, uint32_t instr, bool delay) 
 	movI(e, X1, pc);
 	movI(e, X2, instr);
 	movI(e, X3, delay);
-	callC(e, (const void*) cpuJitExecute);
+	callC(e, f);
 	aLdrX(e, X21, X19, OFF(cycles));
 	uint8_t* stay = aCbz(e, X0, NULL);
 	aB(e, k->j->leave);

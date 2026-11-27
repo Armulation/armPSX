@@ -486,7 +486,7 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		bool after = version != CAREFUL && i + 1 < b->count && !delay && !b->fast;
 		if (!inl[i]) {
 			stFlush(&k);
-			bHelper(&k, a, instr, delay);
+			bHelper(&k, (const void*) cpuJitExecute, a, instr, delay);
 			stUnknown(&k.st);
 			if (after) {
 				bool gte;
@@ -546,7 +546,10 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		k.st = d->before;
 		stFlush(&k);
 		bSlowBegin(&k, b, i);
-		bHelper(&k, b->pc + 4 * i, b->words[i], b->delay && i == b->count - 1);
+		// (a load's slow way is mostly a device's register: cpuJitLoad skips the decoding)
+		int op = b->words[i] >> 26;
+		bool load = op >= 0x20 && op <= 0x25 && op != 0x22;
+		bHelper(&k, load ? (const void*) cpuJitLoad : (const void*) cpuJitExecute, b->pc + 4 * i, b->words[i], b->delay && i == b->count - 1);
 		if (d->commit) bCommitDynamicFast(&k);
 		if (d->after) {
 			bool gte;

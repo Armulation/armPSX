@@ -261,14 +261,14 @@ static void bLineCheck(struct Compile* k, struct Block* b, int line, int i) {
 }
 
 // The instruction through cpuJitExecute (memory holds the state); the block leaves if it has to.
-static void bHelper(struct Compile* k, uint32_t pc, uint32_t instr, bool delay) {
+static void bHelper(struct Compile* k, const void* f, uint32_t pc, uint32_t instr, bool delay) {
 	struct Emitter* e = &k->e;
 	xStore(e, 8, P(cycles), R13);
 	xMovRR(e, 8, RDI, RBX);
 	movI(e, RSI, pc);
 	movI(e, RDX, instr);
 	movI(e, RCX, delay);
-	callC(e, (const void*) cpuJitExecute);
+	callC(e, f);
 	xLoad(e, 8, R13, P(cycles));
 	xTest(e, 4, R(RAX), RAX);
 	uint8_t* stay = xJcc(e, CC_E, NULL);

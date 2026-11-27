@@ -861,6 +861,35 @@ int cpuJitExecute(struct Psx* p, uint32_t pc, uint32_t instr, int delay) {
 	return c->branched || delay || c->pc != pc + 4 || c->icacheChanges != changes || irqPending(p);
 }
 
+// The recompiler's way for a load outside RAM and the scratchpad: what cpuJitExecute does for it,
+// without the decoding (a misaligned one still goes through cpuJitExecute for its exception).
+int cpuJitLoad(struct Psx* p, uint32_t pc, uint32_t instr, int delay) {
+	struct Cpu* c = &p->cpu;
+	int op = instr >> 26;
+	uint32_t rs = instr >> 21 & 31, rt = instr >> 16 & 31;
+	uint32_t a = R[rs] + (uint32_t) (int32_t) (int16_t) instr;
+	if (delay || PGXP_GetModes() || ((op == 0x21 || op == 0x25) && (a & 1)) || (op == 0x23 && (a & 3))) {
+		return cpuJitExecute(p, pc, instr, delay);
+	}
+	c->inDelay = 0;
+	c->branched = false;
+	c->pc = pc + 4;
+	c->next = pc + 8;
+	uses(c, rs);
+	if (c->ldReg == rt) c->ldReg = 0;
+	commitLoad(c);
+	uint32_t v;
+	switch (op) {
+	case 0x20: v = (uint32_t) (int32_t) (int8_t) read8(p, a); break;
+	case 0x21: v = (uint32_t) (int32_t) (int16_t) read16(p, a); break;
+	case 0x23: v = read32(p, a); break;
+	case 0x24: v = read8(p, a); break;
+	default: v = read16(p, a); break;
+	}
+	load(c, rt, v);
+	return irqPending(p);
+}
+
 void cpuRun(struct Psx* p, int64_t until) {
 	while (p->cycles < until) {
 		if (p->cycles >= p->nextEvent) {
