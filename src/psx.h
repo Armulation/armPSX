@@ -189,6 +189,7 @@ struct Psx {
 	int64_t cycles;     // CPU cycles since power-on
 	uint32_t dmaSteal;  // cycles each CPU data read loses while a GPU block transfer runs (Mednafen's)
 	int64_t nextEvent;  // the earliest cycle anything besides the CPU has to run at
+	uint32_t eventCount;  // psxEvents' runs (the recompiler's idle loops see one go by)
 	uint8_t ram[RAM_SIZE];
 	uint8_t bios[BIOS_SIZE];
 	uint8_t scratch[1024];

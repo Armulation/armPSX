@@ -15,6 +15,7 @@
 #define ABSORB_AT(reg) MI(RBX, reg, 1, (int32_t) offsetof(struct Psx, cpu.absorb))
 
 enum { FAST_JIT = 1 };  // this backend has the Fast mode's code
+enum { IDLE_LOOPS = 0 };  // (jitIdle isn't called here yet)
 
 struct Compile {
 	struct Emitter e;

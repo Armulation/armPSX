@@ -46,6 +46,12 @@ struct Block {
 	// that jump straight here (block index * 2 + link, through inNext; -1 ends)
 	uint8_t* exitSite[2];
 	int32_t inHead, inNext[2];
+	// The Fast mode's idle loop (idleLoop): its loads' base registers and offsets; off once one reads
+	// something that changes between events
+	bool idle;
+	uint8_t idleLoads;
+	int8_t idleBase[4];
+	int16_t idleImm[4];
 };
 
 struct Jit {
@@ -69,6 +75,10 @@ struct Jit {
 	struct Block* resumeBlock;
 	int32_t resumeIndex;
 	uint32_t resumeChanges;
+	// The idle loop last seen going round: its cycle count then, and psxEvents' count
+	struct Block* idleBlock;
+	int64_t idleCycles;
+	uint32_t idleEvents;
 };
 
 // What the compiler knows of the interpreter's state at a point in a block.
@@ -183,6 +193,103 @@ static bool lateBranch(struct Block* b, const bool* inl, int i, int pending) {
 	if (pending == DYNAMIC || pending == rs || (two && pending == rt)) return false;
 	int w = written(b->words[i + 1]);
 	return !w || (w != rs && !(two && w == rt));
+}
+
+// The registers an instruction idleLoop allows reads.
+static uint32_t idleReads(uint32_t instr) {
+	int op = instr >> 26, fn = instr & 63, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
+	if (op == 0) return (fn <= 0x03 ? 0 : 1u << rs) | 1u << rt;
+	if (op == 0x02 || op == 0x0F) return 0;
+	if (op == 0x04 || op == 0x05) return 1u << rs | 1u << rt;
+	return 1u << rs;
+}
+
+// The Fast mode: whether the block is a loop on itself that each time round does the same with what
+// it reads, its registers written before they're read and its loads' addresses the same: ALU
+// instructions (not those that trap) and loads, nothing stored. Its loads are noted for jitIdle.
+static bool idleLoop(struct Block* b) {
+	if (!b->fast || !b->delay || b->count > 16) return false;
+	uint32_t pc = b->pc + 4 * (b->count - 2), br = b->words[b->count - 2];
+	int bop = br >> 26, brt = br >> 16 & 31;
+	if (bop == 0x03 || bop == 0 || (bop == 0x01 && (brt & 0x1E) == 0x10)) return false;
+	uint32_t target = bop == 0x02 ? ((pc + 4) & 0xF0000000) | (br & 0x3FFFFFF) << 2 : pc + 4 + ((uint32_t) (int32_t) (int16_t) br << 2);
+	if (target != b->pc) return false;
+	uint32_t all = 0;
+	for (int i = 0; i < b->count; i++) {
+		uint32_t w = b->words[i];
+		int op = w >> 26, fn = w & 63;
+		bool alu = (op == 0 && (fn <= 0x07 || (fn >= 0x21 && fn <= 0x2B && fn != 0x22 && fn != 0x28 && fn != 0x29))) ||
+		           (op >= 0x09 && op <= 0x0F);
+		bool load = op >= 0x20 && op <= 0x25 && op != 0x22;
+		if (i == b->count - 2 ? false : !alu && !load) return false;
+		if (op == 0 && (fn == 0x01 || fn == 0x05)) return false;
+		all |= 1u << written(w);
+	}
+	all &= ~1u;
+	uint32_t so = 0;
+	int inFlight = 0, loads = 0;
+	for (int i = 0; i < b->count; i++) {
+		uint32_t w = b->words[i];
+		int op = w >> 26, rs = w >> 21 & 31, rt = w >> 16 & 31;
+		if (idleReads(w) & all & ~so) return false;
+		so |= 1u << inFlight;
+		inFlight = 0;
+		if (op >= 0x20 && op <= 0x25) {
+			if (i == b->count - 1 || loads == 4) return false;
+			// (its base the same at the end of the loop, as jitIdle reads it)
+			for (int k = i; k < b->count; k++) {
+				if (written(b->words[k]) == rs && rs) return false;
+			}
+			b->idleBase[loads] = (int8_t) rs;
+			b->idleImm[loads++] = (int16_t) w;
+			inFlight = rt;
+		} else {
+			so |= 1u << written(w);
+		}
+	}
+	b->idleLoads = (uint8_t) loads;
+	return true;
+}
+
+// What an idle loop may read: memory and registers that change only when psxEvents runs.
+static bool idleAddress(uint32_t a) {
+	uint32_t phys = a & 0x1FFFFFFF;
+	if (a >= 0xC0000000) return false;
+	if (phys < 0x800000 || (phys >= 0x1FC00000 && phys < 0x1FC80000)) return true;
+	if ((a & 0x7FFFFC00) == 0x1F800000 && a < 0xA0000000) return true;
+	return (phys >= 0x1F801044 && phys < 0x1F801050) ||  // the pads' status, mode, control, baud
+	       (phys >= 0x1F801070 && phys < 0x1F801078) ||  // the interrupt status and mask
+	       (phys >= 0x1F801080 && phys < 0x1F801100) ||  // DMA
+	       phys == 0x1F801800 || phys == 0x1F801803;     // the CD-ROM's status and interrupt flags
+}
+
+// An idle loop's way back to itself: the second time round with no psxEvents between, each time
+// round takes as many cycles and reads the same, so the count goes on to just before the next event,
+// in whole times round.
+void jitIdle(struct Psx* p, struct Block* b, int64_t limit) {
+	struct Jit* j = p->jit;
+	if (j->idleBlock != b || j->idleEvents != p->eventCount) {
+		j->idleBlock = b;
+		j->idleCycles = p->cycles;
+		j->idleEvents = p->eventCount;
+		return;
+	}
+	int64_t round = p->cycles - j->idleCycles;
+	j->idleCycles = p->cycles;
+	if (round <= 0 || round > 4096) return;
+	for (int k = 0; k < b->idleLoads; k++) {
+		if (!idleAddress(p->cpu.r[b->idleBase[k]] + (uint32_t) (int32_t) b->idleImm[k])) {
+			b->idle = false;
+			return;
+		}
+	}
+	// (the pads' DSR line drops without an event)
+	if (p->sio.dsrUntil > p->cycles && p->sio.dsrUntil < limit) limit = p->sio.dsrUntil;
+	int64_t n = (limit - p->cycles) / round - 1;
+	if (n > 0) {
+		p->cycles += n * round;
+		j->idleCycles = p->cycles;
+	}
 }
 
 static bool aluInlinable(uint32_t instr) {
@@ -624,6 +731,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	b->dead = false;
 	b->exitSite[0] = b->exitSite[1] = NULL;
 	b->inHead = -1;
+	b->idle = false;
 	for (uint32_t a = pc; b->count < BLOCK_MAX - 1; a += 4) {
 		if (!(b->uncached ? romUncached(a) : fetchable(a)) || (a != pc && special(p, a))) break;
 		uint32_t instr = fetchWord(p, a);
@@ -640,6 +748,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	}
 	if (!b->count) return NULL;
 	b->lines = ((pc + 4 * b->count - 4) >> 4) - (pc >> 4) + 1;
+	b->idle = IDLE_LOOPS && idleLoop(b);
 	for (int i = 0; i < b->lines; i++) {
 		// A line the cache doesn't hold as the block has it yet gets a generation that can't match
 		b->gen[i] = c->icacheGen[((pc >> 4) + i) & 255] - !lineHeld(c, b, i);
@@ -818,6 +927,7 @@ void jitFlush(struct Psx* p) {
 	memset(j->code, 0, TABLE_SIZE / 8);
 	j->blockCount = 0;
 	j->resumeBlock = NULL;
+	j->idleBlock = NULL;
 	j->stats[5]++;
 	emitShared(p, j);
 	flushCode(j->arena, j->arena + j->used);

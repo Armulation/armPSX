@@ -96,6 +96,7 @@ void psxIrq(struct Psx* p, int irq) {
 
 // Brings everything besides the CPU up to the CPU's cycle; each part schedules its next event.
 void psxEvents(struct Psx* p) {
+	p->eventCount++;
 	p->nextEvent = p->cycles + 4096;
 	if (p->lightpenAt) {
 		if (p->cycles >= p->lightpenAt) {

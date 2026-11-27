@@ -87,6 +87,7 @@ static void loadGpr(struct Emitter* e, int host, int reg) {
 }
 
 enum { FAST_JIT = 1 };  // this backend has the Fast and Balanced modes' code
+enum { IDLE_LOOPS = 1 };  // an idle loop's way back to itself calls jitIdle
 
 struct Compile {
 	struct Emitter e;
@@ -499,6 +500,23 @@ static void linkTo(struct Compile* k, struct Block* b, int s, uint32_t pc, int v
 	aBr(e, X0);
 }
 
+void jitIdle(struct Psx* p, struct Block* b, int64_t limit);
+
+// An idle loop going round again (memory has the state): jitIdle, while it's on.
+static void idleRound(struct Compile* k, struct Block* b) {
+	struct Emitter* e = &k->e;
+	if (!b->idle) return;
+	aMovImm64(e, X1, (uint64_t) (uintptr_t) b);
+	aLdrb(e, X0, X1, (unsigned) offsetof(struct Block, idle));
+	uint8_t* off = aCbz(e, X0, NULL);
+	aStrX(e, X21, X19, OFF(cycles));
+	aMovX(e, X0, X19);
+	aMovX(e, X2, X22);
+	callC(e, (const void*) jitIdle);
+	aLdrX(e, X21, X19, OFF(cycles));
+	patchHere(e, off);
+}
+
 // The Fast mode's way on to pc: a branch straight to the linked block once there is one (on to the
 // next instruction until then), and memory gets pc, next and branched only on the way through the
 // link's cell or out.
@@ -535,11 +553,13 @@ static void bEnd(struct Compile* k, struct Block* b, int version) {
 	if (k->fast && op != 0x00) {
 		uint32_t after = pc + 8, target = pc + 4 + ((uint32_t) (int32_t) (int16_t) instr << 2);
 		if (op == 0x02 || op == 0x03) {
+			idleRound(k, b);
 			linkFast(k, b, 0, ((pc + 4) & 0xF0000000) | (instr & 0x3FFFFFF) << 2);
 		} else if (target == after) {
 			linkFast(k, b, 0, target);
 		} else if (k->late) {
 			uint8_t* other = aBcond(e, branchCompare(k, instr, NO_LOAD) ^ 1, NULL);
+			idleRound(k, b);
 			linkFast(k, b, 0, target);
 			patchHere(e, other);
 			linkFast(k, b, 1, after);
@@ -548,6 +568,7 @@ static void bEnd(struct Compile* k, struct Block* b, int version) {
 			movI(e, X1, target);
 			aCmp(e, X0, X1);
 			uint8_t* other = aBcond(e, C_NE, NULL);
+			idleRound(k, b);
 			linkFast(k, b, 0, target);
 			patchHere(e, other);
 			linkFast(k, b, 1, after);
