@@ -112,6 +112,9 @@ struct Compile {
 	// to, and the register a load of its own cancels the one in flight for (-1 for none)
 	struct { uint8_t* site; uint8_t* back; int cancel; } entries[4];
 	int entryCount, cancel;
+	// The Fast block's exits' ways out, for after its end
+	struct Out { uint8_t* store; uint8_t* site; int s; uint32_t pc; } outs[2];
+	int outCount;
 };
 
 // The Fast and Balanced modes' blocks keep their most used guest registers in host registers, which
@@ -541,20 +544,35 @@ static void idleRound(struct Compile* k, struct Block* b) {
 // The Fast mode's way on to pc: a branch straight to the linked block once there is one (on to the
 // next instruction until then), and memory gets pc, next and branched only on the way through the
 // link's cell or out.
+// A Fast block's exit: on to the linked block, or (past the limit, or not linked yet: the exit's
+// branch goes on to the next instruction) to its way out after the block's end, which bEnd adds.
 static void linkFast(struct Compile* k, struct Block* b, int s, uint32_t pc) {
 	struct Emitter* e = &k->e;
 	aCmpX(e, X21, X22);
 	uint8_t* store = aBcond(e, C_GE, NULL);
 	b->exitSite[s] = aB(e, NULL);
 	patchHere(e, b->exitSite[s]);
-	patchHere(e, store);
-	storeWordI(e, OFF(cpu.pc), pc);
-	storeWordI(e, OFF(cpu.next), pc + 4);
-	aStrb(e, ZR, X19, OFF(cpu.branched));
-	linkTo(k, b, s, pc, GENERIC);
+	k->outs[k->outCount++] = (struct Out) { store, aB(e, NULL), s, pc };
 }
 
+static void bEndExits(struct Compile* k, struct Block* b, int version);
+
 static void bEnd(struct Compile* k, struct Block* b, int version) {
+	struct Emitter* e = &k->e;
+	k->outCount = 0;
+	bEndExits(k, b, version);
+	for (int i = 0; i < k->outCount; i++) {
+		const struct Out* o = &k->outs[i];
+		patchHere(e, o->store);
+		patchHere(e, o->site);
+		storeWordI(e, OFF(cpu.pc), o->pc);
+		storeWordI(e, OFF(cpu.next), o->pc + 4);
+		aStrb(e, ZR, X19, OFF(cpu.branched));
+		linkTo(k, b, o->s, o->pc, GENERIC);
+	}
+}
+
+static void bEndExits(struct Compile* k, struct Block* b, int version) {
 	struct Emitter* e = &k->e;
 	cacheFlush(k);
 	if (!b->delay && k->fast) {
