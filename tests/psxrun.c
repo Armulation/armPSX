@@ -324,6 +324,8 @@ int main(int argc, char** argv) {
 	sioFormatCard(&p->sio.card[0]);
 	// PSXRUN_PROGRESSIVE=1: 480i drawn and shown whole
 	p->gpu.progressive = getenv("PSXRUN_PROGRESSIVE") && strcmp(getenv("PSXRUN_PROGRESSIVE"), "0");
+	// PSXRUN_CROP=top,bottom,left,right: the line and pixel offsets (the GL picture's)
+	if (getenv("PSXRUN_CROP")) sscanf(getenv("PSXRUN_CROP"), "%d,%d,%d,%d", &p->cropLines[0], &p->cropLines[1], &p->cropDots[0], &p->cropDots[1]);
 	// PSXRUN_NTSC=1: a PAL game at NTSC timing
 	if (getenv("PSXRUN_NTSC")) {
 		p->pal = false;

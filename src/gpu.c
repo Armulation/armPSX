@@ -1582,8 +1582,14 @@ struct Glr* gpuGlFrame(struct Psx* p) {
 	int32_t width = (g->displayMode & 0x40) ? 368 : widths[g->displayMode & 3];
 	int32_t height = (int32_t) g->vEnd - (int32_t) g->vStart;
 	if (height <= 0 || height > (p->pal ? 288 : 240)) height = p->pal ? 256 : 240;
-	if ((g->displayMode & 0x24) == 0x24) height *= 2;
-	uint32_t w[6] = { g->displayX, g->displayY, (uint32_t) width, (uint32_t) height, (g->displayMode & 0x10) != 0, g->displayOff };
+	int interlace = (g->displayMode & 0x24) == 0x24;
+	height <<= interlace;
+	// The line and pixel offsets cut the picture's edges
+	int32_t top = p->cropLines[0] << interlace, cut = top + (p->cropLines[1] << interlace), left = p->cropDots[0], across = left + p->cropDots[1];
+	if (cut < height) height -= cut; else top = 0;
+	if (across < width) width -= across; else left = 0;
+	if (g->displayMode & 0x10) left = left * 3 / 2;
+	uint32_t w[6] = { (g->displayX + (uint32_t) left) & 1023, (g->displayY + (uint32_t) top) & 511, (uint32_t) width, (uint32_t) height, (g->displayMode & 0x10) != 0, g->displayOff };
 	glJob(p, JOB_FRAME, w, 6, 0);
 	glWait(gl);
 	return gl->g.glr;

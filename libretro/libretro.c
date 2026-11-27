@@ -175,6 +175,10 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_aspect", "Aspect ratio; 4:3|16:9|Native pixels" },
 		{ "armpsx_rotation", "Screen rotation (vertical games); Off|90 clockwise|180|90 counterclockwise" },
 		{ "armpsx_crop", "Crop (software renderer): the overscan, or to the game's display area; Off|Overscan|Borders" },
+		{ "armpsx_crop_top", "Line offset: lines cut at the top; 0|1|2|3|4|5|6|7|8|10|12|14|16|20|24" },
+		{ "armpsx_crop_bottom", "Line offset: lines cut at the bottom; 0|1|2|3|4|5|6|7|8|10|12|14|16|20|24" },
+		{ "armpsx_crop_left", "Pixels cut at the left; 0|1|2|3|4|5|6|7|8|10|12|14|16|20|24" },
+		{ "armpsx_crop_right", "Pixels cut at the right; 0|1|2|3|4|5|6|7|8|10|12|14|16|20|24" },
 		{ "armpsx_movie_4_3", "24-bit movies at 4:3 with the widescreen hack; On|Off" },
 		{ "armpsx_progressive", "Interlaced games drawn and shown whole, without combing (restart); Off|On" },
 		{ "armpsx_ntsc", "PAL games at NTSC timing, 60 Hz (restart); Off|On" },
@@ -347,6 +351,13 @@ static void rotation(void) {
 static void liveOptions(void) {
 	rotation();
 	glOptions();
+	static const char* const crops[4] = { "armpsx_crop_top", "armpsx_crop_bottom", "armpsx_crop_left", "armpsx_crop_right" };
+	for (int i = 0; i < 4; i++) {
+		const char* value = option(crops[i]);
+		int n = value ? atoi(value) : 0;
+		if (i < 2) psx->cropLines[i] = n;
+		else psx->cropDots[i - 2] = n;
+	}
 	const char* audio = option("armpsx_cd_audio");
 	psx->cdMute = audio && !strcmp(audio, "Off");
 	const char* clock = option("armpsx_clock");
@@ -1027,6 +1038,12 @@ void retro_run(void) {
 		frame += (size_t) y * pitch + (size_t) x * (psx->picture565 ? 2 : 4);
 		w -= x * 2;
 		h -= y * 2;
+	}
+	int interlace = h > 288, top = psx->cropLines[0] << interlace, cut = top + (psx->cropLines[1] << interlace), across = psx->cropDots[0] + psx->cropDots[1];
+	if (cut < h && across < w) {
+		frame += (size_t) top * pitch + (size_t) psx->cropDots[0] * (psx->picture565 ? 2 : 4);
+		h -= cut;
+		w -= across;
 	}
 	if (!psx->picture565 && (psx->gpu.displayMode & 0x10) && isOn("armpsx_chroma")) frame = smoothChroma(frame, w, h, &pitch);
 	float ratio = aspect(w, h);
