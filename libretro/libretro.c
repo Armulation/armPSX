@@ -988,7 +988,13 @@ void retro_run(void) {
 	}
 	int w, h, pitch;
 	const uint8_t* frame = gpuPicture(psx, &w, &h, &pitch);
-	if (isOn("armpsx_crosshair")) softCrosshairs((uint8_t*) frame, w, h, pitch);
+	// The picture as last time: the frontend shows that one again
+	bool changed = gpuPictureChanged(psx);
+	if (isOn("armpsx_crosshair")) {
+		softCrosshairs((uint8_t*) frame, w, h, pitch);
+		gpuPictureForget(psx);
+		changed = true;
+	}
 	const char* crop = option("armpsx_crop");
 	if (crop && !strcmp(crop, "Borders")) {
 		int x, y;
@@ -1012,8 +1018,17 @@ void retro_run(void) {
 		environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
 		lastW = w;
 		lastH = h;
+		changed = true;
 	}
-	video_cb(frame, w, h, (size_t) pitch);
+	static const uint8_t* lastFrame;
+	if (frame != lastFrame) changed = true;
+	lastFrame = frame;
+	static int canDupe = -1;
+	if (canDupe < 0) {
+		bool can = false;
+		canDupe = environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &can) && can;
+	}
+	video_cb(changed || !canDupe ? frame : NULL, w, h, (size_t) pitch);
 	int n = spuSamples(audio);
 	if (n > 0) audio_batch_cb(audio, n);
 }

@@ -1051,7 +1051,7 @@ static inline uint32_t fifoPop(struct Gpu* g) {
 
 // The GPU's drawing thread: it draws what the emulation's thread runs through only for its time, in
 // the same order, with a GPU of its own whose VRAM is the real one meanwhile.
-enum { JOB_COMMAND, JOB_QUAD, JOB_POLYLINE, JOB_POLYLINE_END, JOB_VRAM_WRITE, JOB_LINE, JOB_GP1, JOBS = 4096 };
+enum { JOB_COMMAND, JOB_QUAD, JOB_POLYLINE, JOB_POLYLINE_END, JOB_VRAM_WRITE, JOB_LINE, JOB_GP1, JOBS = 4096, LINES = 576 };
 
 struct GpuJob {
 	uint8_t type, len;
@@ -1089,6 +1089,13 @@ struct GpuThread {
 	int writeCount;
 	uint16_t writeFrom, writeRows;  // the VRAM rows the CPU-to-VRAM transfer writes
 	uint16_t rowFrom[JOBS], rows[JOBS];  // the VRAM rows each job may write (rows 512: any)
+	// The picture's lines as last drawn: each VRAM row written since its line was, the picture row
+	// that read each VRAM row last and each picture row's line job; a line the same is kept
+	uint64_t dirty[8];
+	uint32_t marked;  // the rows marked dirty last, while no line was drawn since
+	bool forget, pictureChanged;
+	uint16_t reader[512];
+	uint32_t lineWords[LINES][7];
 	struct GpuJob jobs[JOBS];
 	struct Gpu g, g1;
 };
@@ -1141,7 +1148,15 @@ static struct GpuJob* reserve(struct GpuThread* t) {
 	return &t->jobs[tail % JOBS];
 }
 
+static void markRows(uint64_t* rows, uint32_t from, uint32_t count);
+
 static void publish(struct GpuThread* t) {
+	unsigned q = t->queued % JOBS;
+	uint32_t area = t->rowFrom[q] | (uint32_t) t->rows[q] << 16;
+	if (t->rows[q] && area != t->marked) {
+		markRows(t->dirty, t->rowFrom[q], t->rows[q]);
+		t->marked = area;
+	}
 	if (++t->queued % 8 == 0) passOn(t);
 }
 
@@ -1993,6 +2008,7 @@ static void startDrawThread(struct Psx* p) {
 			t->g1.drawParity = 1;
 		}
 		t->frame = p->gpu.frame;
+		t->forget = true;
 	}
 }
 
@@ -2218,6 +2234,25 @@ static void linePixels(uint32_t* dest, const uint16_t* src, int32_t xs, int32_t 
 	for (int32_t x = xe; x < dmw; x++) dest[x] = 0;
 }
 
+// Whether the picture's row still has the line: its VRAM row unwritten since this row read it last,
+// with the same job. Otherwise the line is drawn anew.
+static bool lineKept(struct GpuThread* t, uint32_t row, const uint32_t* w) {
+	uint32_t y = w[1] & 511;
+	if (t->forget) {
+		memset(t->reader, 0xFF, sizeof t->reader);
+		memset(t->lineWords, 0xFF, sizeof t->lineWords);
+		t->forget = false;
+	}
+	if (row >= LINES) return false;
+	if (!(t->dirty[y >> 6] >> (y & 63) & 1) && t->reader[y] == row && !memcmp(t->lineWords[row], w, sizeof t->lineWords[row])) return true;
+	t->dirty[y >> 6] &= ~(1ull << (y & 63));
+	t->marked = 0;
+	t->reader[y] = (uint16_t) row;
+	memcpy(t->lineWords[row], w, sizeof t->lineWords[row]);
+	t->pictureChanged = true;
+	return false;
+}
+
 static void outputLine(struct Psx* p) {
 	struct Gpu* g = &p->gpu;
 	uint32_t dmc = (g->displayMode & 0x40) ? 4 : (g->displayMode & 3);
@@ -2247,9 +2282,10 @@ static void outputLine(struct Psx* p) {
 		uint32_t at = other ? (uint32_t) ((line ^ 1) * FB_WIDTH + (DRXBO - dmpa)) : offset;
 		uint32_t y = other ? (g->curLineY - g->fieldReadout + !g->fieldReadout) & 0x1FF : g->curLineY;
 		if (p->gpuGl && !p->softPicture) {
+			if (p->gpuThread) p->gpuThread->forget = true;
 		} else if (p->gpuThread) {
 			uint32_t w[7] = { at, y, (uint32_t) xs, (uint32_t) xe, (uint32_t) dmw, (uint32_t) fbx, mode24 | p->picture565 << 1 };
-			queueJob(p, JOB_LINE, w, 7, 0);
+			if (!lineKept(p->gpuThread, at / FB_WIDTH, w)) queueJob(p, JOB_LINE, w, 7, 0);
 		} else if (p->picture565) {
 			linePixels565((uint16_t*) g->frame + at, &g->vram[y * 1024], xs, xe, dmw, fbx, mode24);
 		} else {
@@ -2436,6 +2472,20 @@ const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch) {
 	return g->frame + g->frameX;
 }
 
+// Whether a line of the picture was drawn anew since the last time this was asked.
+bool gpuPictureChanged(struct Psx* p) {
+	struct GpuThread* t = p->gpuThread;
+	if (!t || p->gpuGl) return true;
+	bool changed = t->pictureChanged;
+	t->pictureChanged = false;
+	return changed;
+}
+
+// The picture was drawn on: each line is drawn anew.
+void gpuPictureForget(struct Psx* p) {
+	if (p->gpuThread) p->gpuThread->forget = true;
+}
+
 void gpuDisplayArea(struct Psx* p, int* x, int* y, int* width, int* height) {
 	const struct Gpu* g = &p->gpu;
 	uint32_t dmc = (g->displayMode & 0x40) ? 4 : (g->displayMode & 3);
@@ -2544,6 +2594,7 @@ void gpuState(struct Psx* p, struct SaveState* s) {
 	g->glr = glr;
 	if (t) {
 		gpuSync(p);
+		t->forget = true;
 		gpuPartner(&t->g, g);
 		if (t->two) gpuPartner(&t->g1, g);
 	}
