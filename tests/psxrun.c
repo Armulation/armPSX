@@ -606,6 +606,7 @@ int main(int argc, char** argv) {
 	}
 	if (picsum) fprintf(stderr, "picsum %016llx\n", (unsigned long long) pictureSum);
 	countReport();
+	if (p->libcryptMissing) fprintf(stderr, "LibCrypt disc without its .sbi: the game fails its copy check\n");
 	fprintf(stderr, "%d frames in %.2f s (%.1f fps), %.2f s CPU, pc %08x\n", frames, secs, (from > first ? frames - from + 1 : frames) / secs, cpu, p->cpu.pc);
 	if (getenv("PSXRUN_STATE")) {
 		fprintf(stderr, "sr %08x cause %08x epc %08x istat %03x imask %03x dicr %08x\n", p->cpu.sr, p->cpu.cause, p->cpu.epc, p->iStat, p->iMask, p->dma.dicr);

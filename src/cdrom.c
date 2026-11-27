@@ -2228,6 +2228,17 @@ static int32_t Command_GetlocP(const int arg_count, const uint8_t *args)
 
  WriteIRQ(CDCIRQ_ACKNOWLEDGE);
 
+ // LibCrypt reads Q at these sectors (nocash's table, absolute frames); an image without its
+ // subchannel fails the check, as a copied disc does.
+ static const uint16_t libcrypt[16] = { 14105, 14231, 14485, 14579, 14649, 14899, 15056, 15130,
+                                        15242, 15312, 15378, 15628, 15919, 16031, 16101, 16167 };
+ int32_t at = (BCD_to_U8(SubQBuf_Safe[0x7]) * 60 + BCD_to_U8(SubQBuf_Safe[0x8])) * 75 + BCD_to_U8(SubQBuf_Safe[0x9]);
+ for(int i = 0; i < 16; i++)
+  if(at >= libcrypt[i] - 2 && at <= libcrypt[i] + 8)
+   P->libcryptSeen |= 1 << i;
+ if(!P->libcryptMissing && __builtin_popcount(P->libcryptSeen) >= 2 && !discHasSubq(Cur_CDIF))
+  P->libcryptMissing = true;
+
  return(0);
 }
 

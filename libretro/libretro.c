@@ -952,6 +952,13 @@ void retro_run(void) {
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) liveOptions();
 	psxRunFrame(psx);
+	static bool libcryptShown;
+	if (psx->libcryptMissing && !libcryptShown) {
+		struct retro_message message = { "LibCrypt disc: put its .sbi file next to the image, or the game fails its copy check", 600 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		log_cb(RETRO_LOG_WARN, "armPSX: %s\n", message.msg);
+		libcryptShown = true;
+	}
 	cardFrame();
 	padRumble();
 	if (psx->gpuGl) {

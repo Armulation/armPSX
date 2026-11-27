@@ -1538,3 +1538,11 @@ char discRegion(struct Disc* d) {
 	}
 	return 0;
 }
+
+bool discHasSubq(struct Disc* d) {
+	if (d->subqCount || d->sub) return true;
+	for (int i = 0; i < 100; i++) {
+		if (d->tracks[i].subMode != SUB_NONE) return true;
+	}
+	return false;
+}

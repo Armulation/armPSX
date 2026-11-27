@@ -245,6 +245,8 @@ struct Psx {
 	int ttyLength;
 	bool ttyOut;  // PSX_TTY: the BIOS's console output goes to stderr
 	uint32_t gp0Address;  // the RAM address of the GP0 words a DMA transfer is writing (~0: none)
+	uint16_t libcryptSeen;  // LibCrypt's sectors whose subchannel Q the game has read
+	bool libcryptMissing;  // a LibCrypt check ran on an image without its subchannel (no .sbi)
 	// A Justifier's light pen: the line (-1: none) and GPU clocks into it the beam lights its sensor,
 	// and the cycle that IRQ is due (0: none)
 	int lightpenLine;

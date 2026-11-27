@@ -20,5 +20,7 @@ void discToc(struct Disc* d, struct Toc* toc);
 void discReadRaw(struct Disc* d, int32_t lba, uint8_t* buf);
 void discReadPw(struct Disc* d, int32_t lba, uint8_t* pw);
 char discRegion(struct Disc* d);
+// Whether the image gives its own subchannel Q (a .sbi beside it, or recorded subchannel).
+bool discHasSubq(struct Disc* d);
 
 #endif
