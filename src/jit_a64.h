@@ -10,6 +10,7 @@
 
 #include "a64/emit.h"
 
+enum { SPLIT_COLD = 1 };
 enum { X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15, X16, X17, X19 = 19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29, X30 };
 
 #define OFF(f) ((unsigned) offsetof(struct Psx, f))
@@ -112,6 +113,12 @@ struct Compile {
 	// to, and the register a load of its own cancels the one in flight for (-1 for none)
 	struct { uint8_t* site; uint8_t* back; int cancel; } entries[4];
 	int entryCount, cancel;
+	// The Fast block's code that seldom runs (ways out, slow paths) goes to coldP, before coldEnd; hotEnd
+	// is where the rest ended (NULL until then), overflow says it didn't fit
+	uint8_t* coldP;
+	uint8_t* coldEnd;
+	uint8_t* hotEnd;
+	bool overflow;
 	// The Fast block's exits' ways out, for after its end
 	struct Out { uint8_t* store; uint8_t* site; int s; uint32_t pc; } outs[2];
 	int outCount;
@@ -557,10 +564,22 @@ static void linkFast(struct Compile* k, struct Block* b, int s, uint32_t pc) {
 
 static void bEndExits(struct Compile* k, struct Block* b, int version);
 
+// Code from here on goes to the cold part, away from the code that runs.
+static void bColdBegin(struct Compile* k) {
+	if (!k->coldP || k->hotEnd) return;
+	k->hotEnd = k->e.p;
+	k->overflow = k->e.p > k->e.end;
+	k->e.p = k->coldP;
+	// (when the code that runs didn't fit, its branches' sites past the end are in the cold part: nothing more is
+	// written or patched, and the block goes to a new chunk)
+	k->e.end = k->overflow ? k->e.start : k->coldEnd;
+}
+
 static void bEnd(struct Compile* k, struct Block* b, int version) {
 	struct Emitter* e = &k->e;
 	k->outCount = 0;
 	bEndExits(k, b, version);
+	if (k->fast) bColdBegin(k);
 	for (int i = 0; i < k->outCount; i++) {
 		const struct Out* o = &k->outs[i];
 		patchHere(e, o->store);
@@ -709,7 +728,7 @@ static uint8_t* bFinish(struct Compile* k, struct Block* b) {
 		}
 		aB(e, k->j->leave);
 	}
-	return e->p > e->end ? NULL : e->p;
+	return e->p > e->end || k->overflow ? NULL : e->p;
 }
 
 static void flushCode(uint8_t* start, uint8_t* end) {
@@ -1373,4 +1392,5 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	aStrb(&e, ZR, X19, OFF(cpu.branched));
 	aB(&e, j->dispatchPc);
 	j->used = (size_t) (e.p - j->arena + 15) & ~(size_t) 15;
+	j->chunkEnd = 0;
 }

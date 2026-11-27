@@ -62,6 +62,7 @@ struct Jit {
 	uint8_t* leave;     // stores the cycle count and returns
 	uint8_t* dispatch;  // on to the block at cpu.pc, or out
 	uint8_t* dispatchPc;  // the same with cpu.pc in the first argument register (AArch64)
+	size_t hot, cold, chunkEnd;  // the chunk Fast blocks go to (SPLIT_COLD): its hot and cold parts' next code, its end
 	uint8_t* dispatchJr;  // a Fast block's jump to a register: the target in it, cpu.pc and cpu.next as they were (AArch64)
 	int64_t* pages;  // for each 1 MB page, what an address in it adds to make its RAM offset (negative when it isn't RAM); then the block table
 	struct Block** table;
@@ -617,10 +618,12 @@ static void stKnown(struct Compile* k, uint32_t instr) {
 
 // One version of a block's code, from start; NULL when it doesn't fit before end. The careful one
 // is compiled first: the others hand over to it near the limit.
-static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* start, uint8_t* end) {
+static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* start, uint8_t* end, uint8_t* cold, uint8_t* coldEnd, uint8_t** hotEnd) {
 	struct Compile k;
 	k.late = false;
 	bBegin(&k, j, start, end);
+	k.coldP = cold;
+	k.coldEnd = coldEnd;
 	k.fast = b->fast;
 	k.balanced = b->balanced;
 	k.codePages = b->fast || b->uncached;
@@ -745,7 +748,9 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		bJumpTo(&k, d->back);
 	}
 	k.st = atEnd;
-	return bFinish(&k, b);
+	uint8_t* done = bFinish(&k, b);
+	*hotEnd = k.hotEnd ? k.hotEnd : done;
+	return done;
 }
 
 // What a fetch at a runs: the cache's word when it holds it, otherwise memory's, which a fill brings in.
@@ -791,6 +796,18 @@ static void markCode(struct Psx* p, const struct Block* b) {
 
 // A block compiled into the arena; NULL when it doesn't fit and flushing isn't allowed (the
 // recompiled code is running).
+// A chunk's first CHUNK_HOT bytes take its blocks' code that runs, the rest the code that seldom runs:
+// the code that runs stays close together, and every branch between the parts reaches (TBNZ's 32 KB).
+enum { CHUNK = 32 * 1024, CHUNK_COLD = 24 * 1024 };
+
+static void newChunk(struct Jit* j) {
+	size_t base = (j->used + CHUNK - 1) & ~(size_t) (CHUNK - 1);
+	j->hot = base;
+	j->cold = base + CHUNK - CHUNK_COLD;
+	j->chunkEnd = base + CHUNK;
+	j->used = j->chunkEnd;
+}
+
 static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, bool mayFlush) {
 	struct Cpu* c = &p->cpu;
 	if (j->blockCount == BLOCKS_MAX || j->used + 64 * 1024 > ARENA_SIZE) {
@@ -835,8 +852,32 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	static const int order[3] = { CAREFUL, GENERIC, CLEAN };
 	for (int o = b->fast ? 1 : 0; o < (b->fast ? 2 : 3); o++) {
 		int version = order[o];
+		if (SPLIT_COLD && b->fast) {
+			// The code that runs to the chunk's hot part, the rest to its cold part (a new chunk if full)
+			uint8_t *start, *end, *hotEnd;
+			for (int tries = 0;; tries++) {
+				if (!j->chunkEnd) newChunk(j);
+				start = j->arena + j->hot;
+				end = emitBlock(j, b, version, start, j->arena + j->chunkEnd - CHUNK_COLD, j->arena + j->cold, j->arena + j->chunkEnd, &hotEnd);
+				if (end) break;
+				if (tries || j->used + 64 * 1024 > ARENA_SIZE) {
+					if (mayFlush) jitFlush(p);
+					return NULL;
+				}
+				newChunk(j);
+			}
+			flushCode(start, hotEnd);
+			flushCode(j->arena + j->cold, end);
+			j->hot = (size_t) (hotEnd - j->arena + 15) & ~(size_t) 15;
+			j->cold = (size_t) (end - j->arena + 15) & ~(size_t) 15;
+			b->body[version] = start;
+			b->end[version] = hotEnd;
+			if (jitCompiled) jitCompiled(b->pc, b->count, b->words, start, hotEnd, b->at[version]);
+			continue;
+		}
 		uint8_t* start = j->arena + j->used;
-		uint8_t* end = emitBlock(j, b, version, start, j->arena + ARENA_SIZE);
+		uint8_t* hotEnd;
+		uint8_t* end = emitBlock(j, b, version, start, j->arena + ARENA_SIZE, NULL, NULL, &hotEnd);
 		if (!end) {
 			if (mayFlush) jitFlush(p);
 			return NULL;

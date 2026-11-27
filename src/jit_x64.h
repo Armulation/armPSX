@@ -17,6 +17,8 @@
 enum { FAST_JIT = 1 };  // this backend has the Fast mode's code
 enum { IDLE_LOOPS = 0 };  // (jitIdle isn't called here yet)
 
+enum { SPLIT_COLD = 0 };
+
 struct Compile {
 	struct Emitter e;
 	struct Jit* j;
@@ -26,6 +28,9 @@ struct Compile {
 	bool immediate;  // the Fast mode: this load writes its register at once (the next instruction doesn't read it)
 	bool late;  // (unused here: the AArch64 backend decides such a block's branch at its end)
 	uint32_t known, value[32];  // (unused here: jit.c's stKnown, for the AArch64 backend)
+	uint8_t* coldP;  // (unused here: the AArch64 backend's cold code)
+	uint8_t* coldEnd;
+	uint8_t* hotEnd;
 	bool codePages;  // stores check RAM's code pages (the Fast and Balanced modes' blocks, and the BIOS ROM's)
 	uint8_t* stubSites[BLOCK_MAX + 1];  // the check before instruction i that leaves near the limit
 	uint8_t* slows[BLOCK_MAX * 2];
@@ -994,4 +999,5 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	patchHere(&e, fast);
 	xJmpM(&e, M(RDX, (int32_t) offsetof(struct Block, body[GENERIC])));
 	j->used = (size_t) (e.p - j->arena + 15) & ~(size_t) 15;
+	j->chunkEnd = 0;
 }
