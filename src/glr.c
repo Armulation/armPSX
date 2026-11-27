@@ -84,6 +84,7 @@ struct Gl {
 	void (*DeleteRenderbuffers)(GLsizei, const GLuint*);
 	void (*BindRenderbuffer)(GLenum, GLuint);
 	void (*RenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
+	void (*RenderbufferStorageMultisample)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
 	void (*FramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
 	void (*DepthFunc)(GLenum);
 	void (*DepthMask)(GLboolean);
@@ -136,6 +137,11 @@ struct Glr {
 	GLuint target, targetFb, sample, sampleFb, words, picture, pictureFb;
 	GLuint depth;  // the PGXP depth buffer, at scale, beside the target (0: none yet)
 	int32_t depthClip[4];  // the drawing area its depth is for: another starts with none
+	// MSAA: polygons are drawn into a multisampled VRAM (msaaFb), resolved into the target after each
+	// batch; what else writes the target (stale tiles) goes into it before the next batch
+	GLuint msaaColor, msaaFb;
+	int samples;
+	uint32_t stale[512 / TILE_H];
 	int pictureW, pictureH;
 	GLuint full, fullFb;  // downsampling: the picture at scale, before it's averaged down
 	int fullW, fullH;
@@ -451,6 +457,8 @@ static bool load(struct Glr* r) {
 	// Only for the PGXP depth buffer
 	if (!(LOAD(GenRenderbuffers) && LOAD(DeleteRenderbuffers) && LOAD(BindRenderbuffer) && LOAD(RenderbufferStorage) &&
 	      LOAD(FramebufferRenderbuffer) && LOAD(DepthFunc) && LOAD(DepthMask) && LOAD(ClearDepthf))) r->gl.ClearDepthf = NULL;
+	// Only for MSAA
+	(void) LOAD(RenderbufferStorageMultisample);
 	return LOAD(GenTextures) && LOAD(DeleteTextures) && LOAD(BindTexture) && LOAD(ActiveTexture) && LOAD(TexImage2D) &&
 	       LOAD(TexSubImage2D) && LOAD(TexParameteri) && LOAD(GenFramebuffers) && LOAD(DeleteFramebuffers) &&
 	       LOAD(BindFramebuffer) && LOAD(FramebufferTexture2D) && LOAD(CheckFramebufferStatus) && LOAD(BlitFramebuffer) &&
@@ -556,6 +564,8 @@ void glrDestroy(struct Glr* r) {
 		gl->DeleteTextures(5, textures);
 		gl->DeleteFramebuffers(4, framebuffers);
 		if (r->depth) gl->DeleteRenderbuffers(1, &r->depth);
+		if (r->msaaColor) gl->DeleteRenderbuffers(1, &r->msaaColor);
+		if (r->msaaFb) gl->DeleteFramebuffers(1, &r->msaaFb);
 		if (r->buffer) gl->DeleteBuffers(1, &r->buffer);
 		if (r->vao) gl->DeleteVertexArrays(1, &r->vao);
 		if (r->draw) gl->DeleteProgram(r->draw);
@@ -668,11 +678,52 @@ static void setBlend(struct Gl* gl, int blend) {
 	}
 }
 
+// Where polygons are drawn: the multisampled VRAM with MSAA, otherwise the target
+static GLuint drawFb(const struct Glr* r) {
+	return r->msaaFb ? r->msaaFb : r->targetFb;
+}
+
+static int pieces(int32_t x, int32_t y, int32_t w, int32_t h, int32_t out[4][4]);
+
+// The target written other than by drawing: the multisampled VRAM takes it before the next batch.
+static void markStale(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h) {
+	if (!r->msaaFb) return;
+	int32_t p[4][4];
+	for (int i = pieces(x, y, w, h, p); i-- > 0;) {
+		uint32_t bits = (uint32_t) ((1ull << ((p[i][0] + p[i][2] + TILE_W - 1) / TILE_W)) - (1ull << (p[i][0] / TILE_W)));
+		for (int32_t ty = p[i][1] / TILE_H; ty < (p[i][1] + p[i][3] + TILE_H - 1) / TILE_H; ty++) r->stale[ty] |= bits;
+	}
+}
+
+static void useBlit(struct Glr* r, GLuint fb);
+static void blitPass(struct Glr* r, int kind, int32_t x, int32_t y, int32_t w, int32_t h, int32_t sx, int32_t sy, bool mask);
+
+// The stale tiles copied from the target into the multisampled VRAM (each sample the pixel's colour).
+static void msaaSync(struct Glr* r) {
+	struct Gl* gl = &r->gl;
+	bool any = false;
+	for (int ty = 0; ty < 512 / TILE_H && !any; ty++) any = r->stale[ty] != 0;
+	if (!any) return;
+	useBlit(r, r->msaaFb);
+	gl->BindTexture(GL_TEXTURE_2D, r->target);
+	for (int ty = 0; ty < 512 / TILE_H; ty++) {
+		for (int tx = 0; tx < 16; tx++) {
+			if (!(r->stale[ty] >> tx & 1)) continue;
+			int t0 = tx;
+			while (tx + 1 < 16 && r->stale[ty] >> (tx + 1) & 1) tx++;
+			blitPass(r, 1, t0 * TILE_W, ty * TILE_H, (tx - t0 + 1) * TILE_W, TILE_H, t0 * TILE_W, ty * TILE_H, false);
+		}
+		r->stale[ty] = 0;
+	}
+	gl->BindTexture(GL_TEXTURE_2D, r->sample);
+}
+
 static void flush(struct Glr* r) {
 	if (!r->vertexCount) return;
 	struct Gl* gl = &r->gl;
 	int s = r->scale;
-	gl->BindFramebuffer(GL_FRAMEBUFFER, r->targetFb);
+	if (r->msaaFb) msaaSync(r);
+	gl->BindFramebuffer(GL_FRAMEBUFFER, drawFb(r));
 	gl->Viewport(0, 0, 1024 * s, 512 * s);
 	gl->UseProgram(r->draw);
 	gl->Uniform1f(r->drawZoom, (float) s);
@@ -705,6 +756,22 @@ static void flush(struct Glr* r) {
 	gl->Disable(GL_BLEND);
 	gl->Disable(GL_SCISSOR_TEST);
 	if (r->depth) gl->Disable(GL_DEPTH_TEST);
+	if (r->msaaFb) {
+		// Resolved into the target over the batch's drawing areas
+		int32_t x0 = 1024, y0 = 512, x1 = 0, y1 = 0;
+		for (int i = 0; i < r->runCount; i++) {
+			const int32_t* c = r->runs[i].clip;
+			if (c[0] < x0) x0 = c[0];
+			if (c[1] < y0) y0 = c[1];
+			if (c[2] > x1) x1 = c[2];
+			if (c[3] > y1) y1 = c[3];
+		}
+		if (x1 > x0 && y1 > y0) {
+			gl->BindFramebuffer(GL_READ_FRAMEBUFFER, r->msaaFb);
+			gl->BindFramebuffer(GL_DRAW_FRAMEBUFFER, r->targetFb);
+			gl->BlitFramebuffer(x0 * s, y0 * s, x1 * s, y1 * s, x0 * s, y0 * s, x1 * s, y1 * s, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		}
+	}
 	r->vertexCount = 0;
 	r->runCount = 0;
 }
@@ -980,10 +1047,11 @@ void glrFill(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t
 	for (int i = pieces(x, y, w, h, p); i-- > 0;) {
 		gl->Scissor(p[i][0] * s, p[i][1] * s, p[i][2] * s, p[i][3] * s);
 		gl->Clear(GL_COLOR_BUFFER_BIT);
-		clearDepth(r, p[i]);
 		markDirty(r, p[i][0], p[i][1], p[i][0] + p[i][2], p[i][1] + p[i][3]);
 	}
 	gl->Disable(GL_SCISSOR_TEST);
+	depthCleared(r, x, y, w, h);
+	markStale(r, x, y, w, h);
 }
 
 // A blit program pass over the target pixels of rectangle (x, y, w, h) in VRAM pixels.
@@ -1014,7 +1082,7 @@ static void useBlit(struct Glr* r, GLuint fb) {
 static void depthCleared(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h) {
 	if (!r->depth) return;
 	struct Gl* gl = &r->gl;
-	gl->BindFramebuffer(GL_FRAMEBUFFER, r->targetFb);
+	gl->BindFramebuffer(GL_FRAMEBUFFER, drawFb(r));
 	gl->Enable(GL_SCISSOR_TEST);
 	int32_t p[4][4];
 	for (int i = pieces(x, y, w, h, p); i-- > 0;) clearDepth(r, p[i]);
@@ -1035,6 +1103,7 @@ void glrCopy(struct Glr* r, int32_t sx, int32_t sy, int32_t dx, int32_t dy, int3
 	}
 	r->gl.Disable(GL_BLEND);
 	depthCleared(r, dx, dy, w, h);
+	markStale(r, dx, dy, w, h);
 }
 
 void glrUpload(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_t w, int32_t h) {
@@ -1060,6 +1129,7 @@ void glrUpload(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_
 		gl->TexSubImage2D(GL_TEXTURE_2D, 0, p[i][0], p[i][1], p[i][2], p[i][3], GL_RGBA, GL_UNSIGNED_BYTE, row);
 	}
 	depthCleared(r, x, y, w, h);
+	markStale(r, x, y, w, h);
 	if (r->scale == 1) {
 		for (int i = 0; i < n; i++) markDirty(r, p[i][0], p[i][1], p[i][0] + p[i][2], p[i][1] + p[i][3]);
 		return;
@@ -1071,36 +1141,61 @@ void glrUpload(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_
 	}
 }
 
-// The PGXP depth buffer beside the target, made when first asked for (and while asked, kept)
-static void depthBuffer(struct Glr* r, bool on) {
+// The surfaces the options ask for: the multisampled VRAM (MSAA) and the PGXP depth buffer (beside
+// what polygons are drawn into). Made anew when those options change.
+static void surfaces(struct Glr* r, int samples, bool depth) {
 	struct Gl* gl = &r->gl;
-	if (!on || r->depth || !gl->ClearDepthf) return;
-	gl->GenRenderbuffers(1, &r->depth);
-	gl->BindRenderbuffer(GL_RENDERBUFFER, r->depth);
-	gl->RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 1024 * r->scale, 512 * r->scale);
-	gl->BindFramebuffer(GL_FRAMEBUFFER, r->targetFb);
-	gl->FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, r->depth);
-	if (gl->CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+	if (r->msaaFb) gl->DeleteFramebuffers(1, &r->msaaFb);
+	if (r->msaaColor) gl->DeleteRenderbuffers(1, &r->msaaColor);
+	if (r->depth) {
+		gl->BindFramebuffer(GL_FRAMEBUFFER, r->targetFb);
 		gl->FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
 		gl->DeleteRenderbuffers(1, &r->depth);
-		r->depth = 0;
-		return;
 	}
-	gl->ClearDepthf(1.0f);
-	gl->Clear(GL_DEPTH_BUFFER_BIT);
+	r->msaaFb = r->msaaColor = r->depth = 0;
+	r->samples = 1;
+	int w = 1024 * r->scale, h = 512 * r->scale;
+	if (samples > 1 && gl->RenderbufferStorageMultisample && gl->GenRenderbuffers) {
+		gl->GenRenderbuffers(1, &r->msaaColor);
+		gl->BindRenderbuffer(GL_RENDERBUFFER, r->msaaColor);
+		gl->RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, w, h);
+		gl->GenFramebuffers(1, &r->msaaFb);
+		gl->BindFramebuffer(GL_FRAMEBUFFER, r->msaaFb);
+		gl->FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, r->msaaColor);
+		if (gl->CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+			gl->DeleteFramebuffers(1, &r->msaaFb);
+			gl->DeleteRenderbuffers(1, &r->msaaColor);
+			r->msaaFb = r->msaaColor = 0;
+		} else {
+			r->samples = samples;
+			memset(r->stale, 0xFF, sizeof r->stale);
+		}
+	}
+	if (depth && gl->ClearDepthf) {
+		gl->GenRenderbuffers(1, &r->depth);
+		gl->BindRenderbuffer(GL_RENDERBUFFER, r->depth);
+		if (r->msaaFb) gl->RenderbufferStorageMultisample(GL_RENDERBUFFER, r->samples, GL_DEPTH24_STENCIL8, w, h);
+		else gl->RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+		gl->BindFramebuffer(GL_FRAMEBUFFER, drawFb(r));
+		gl->FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, r->depth);
+		if (gl->CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+			gl->FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+			gl->DeleteRenderbuffers(1, &r->depth);
+			r->depth = 0;
+		} else {
+			gl->ClearDepthf(1.0f);
+			gl->Clear(GL_DEPTH_BUFFER_BIT);
+		}
+	}
+	memset(r->depthClip, 0, sizeof r->depthClip);
 }
 
 void glrOptions(struct Glr* r, int options) {
 	if (options == r->options) return;
 	flush(r);
+	int was = r->options;
 	r->options = options;
-	depthBuffer(r, options & GLR_DEPTH);
-	if (!(options & GLR_DEPTH) && r->depth) {
-		r->gl.BindFramebuffer(GL_FRAMEBUFFER, r->targetFb);
-		r->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
-		r->gl.DeleteRenderbuffers(1, &r->depth);
-		r->depth = 0;
-	}
+	if ((was ^ options) & (GLR_DEPTH | GLR_MSAA_MASK)) surfaces(r, 1 << (options >> GLR_MSAA_SHIFT & 3), options & GLR_DEPTH);
 }
 
 void glrStats(struct Glr* r, uint64_t stats[GLR_STATS]) {

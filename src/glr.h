@@ -81,7 +81,8 @@ void glrWaitShared(struct Glr*, void* sync);
 enum { GLR_FRAMES, GLR_FLUSHES, GLR_DRAWS, GLR_VERTICES, GLR_SYNCS, GLR_FILLS, GLR_COPIES, GLR_UPLOADS, GLR_STATS };
 void glrStats(struct Glr*, uint64_t stats[GLR_STATS]);
 // How it draws: GLR_* together (0: as the GPU does).
-enum { GLR_BILINEAR = 1, GLR_SCALED_DITHER = 2, GLR_NO_DITHER = 4, GLR_TRUE_COLOR = 8, GLR_CHROMA = 16, GLR_DOWNSAMPLE = 32, GLR_JINC2 = 64, GLR_XBR = 128, GLR_DEPTH = 256 };
+enum { GLR_BILINEAR = 1, GLR_SCALED_DITHER = 2, GLR_NO_DITHER = 4, GLR_TRUE_COLOR = 8, GLR_CHROMA = 16, GLR_DOWNSAMPLE = 32, GLR_JINC2 = 64, GLR_XBR = 128, GLR_DEPTH = 256,
+       GLR_MSAA_SHIFT = 9, GLR_MSAA_MASK = 3 << 9 };  // MSAA: 2, 4 or 8 samples (1-3 << GLR_MSAA_SHIFT)
 void glrOptions(struct Glr*, int options);
 // Where primitives are listed as they come (for tests), or NULL.
 extern FILE* glrLogFile;
