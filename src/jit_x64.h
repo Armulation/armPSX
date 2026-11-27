@@ -25,6 +25,7 @@ struct Compile {
 	bool balanced;  // the Balanced mode: a cycle per instruction plus the bus's time
 	bool immediate;  // the Fast mode: this load writes its register at once (the next instruction doesn't read it)
 	bool late;  // (unused here: the AArch64 backend decides such a block's branch at its end)
+	uint32_t known, value[32];  // (unused here: jit.c's stKnown, for the AArch64 backend)
 	bool codePages;  // stores check RAM's code pages (the Fast and Balanced modes' blocks, and the BIOS ROM's)
 	uint8_t* stubSites[BLOCK_MAX + 1];  // the check before instruction i that leaves near the limit
 	uint8_t* slows[BLOCK_MAX * 2];

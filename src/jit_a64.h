@@ -97,6 +97,8 @@ struct Compile {
 	bool balanced;
 	bool immediate;
 	bool late;  // the block's conditional branch is decided at its end (jit.c's lateBranch)
+	// The Fast and Balanced modes: the guest registers known to hold value[r] here (jit.c's stKnown)
+	uint32_t known, value[32];
 	bool codePages;  // stores check RAM's code pages (the Fast and Balanced modes' blocks, and the BIOS ROM's)
 	uint8_t* stubSites[BLOCK_MAX + 1];
 	uint8_t* slows[BLOCK_MAX * 2];
@@ -814,9 +816,32 @@ static void lwc2Pass(struct Compile* k, uint32_t instr, int pending, int pass) {
 	}
 }
 
+// A memory instruction's address known when compiled: 1 for RAM, 2 for the scratchpad (x9 = the
+// offset), 0 otherwise.
+static int knownAddress(struct Compile* k, uint32_t instr, int width) {
+	int rs = instr >> 21 & 31;
+	if (!(k->known >> rs & 1)) return 0;
+	uint32_t a = k->value[rs] + (uint32_t) (int32_t) (int16_t) instr, seg = a >> 29;
+	if (a & (width - 1)) return 0;
+	if ((seg == 0 || seg == 4 || seg == 5) && (a & 0x1FFFFFFF) < 0x800000) {
+		movI(&k->e, X9, a & 0x1FFFFF);
+		return 1;
+	}
+	if ((a & 0x7FFFFC00) == 0x1F800000 && a < 0xA0000000) {
+		movI(&k->e, X9, a & 0x3FF);
+		return 2;
+	}
+	return 0;
+}
+
 static void emitLoad(struct Compile* k, uint32_t instr, int pending) {
 	int op = instr >> 26;
 	int width = op == 0x23 ? 4 : (op == 0x21 || op == 0x25) ? 2 : 1;
+	int known = knownAddress(k, instr, width);
+	if (known) {
+		loadPass(k, instr, pending, known - 1);
+		return;
+	}
 	address(k, instr, width, pending);
 	uint8_t* otherSite;
 	ramOffset(k, &otherSite);
@@ -829,14 +854,22 @@ static void emitStore(struct Compile* k, uint32_t instr, int pending) {
 	struct Emitter* e = &k->e;
 	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
 	int width = op == 0x2B ? 4 : op == 0x29 ? 2 : 1;
-	address(k, instr, width, pending);
+	int known = knownAddress(k, instr, width);
+	if (!known) address(k, instr, width, pending);
 	aLdr(e, X0, X19, OFF(cpu.sr));
 	slowAt(k, aTbnz(e, X0, 16, NULL));
-	uint8_t* otherSite;
-	ramOffset(k, &otherSite);
-	codePageCheck(k);
-	aDp(e, A_ADD | W64, X11, X23, X9, S_LSL, 0);
-	coldHere(k, COLD_STORE, otherSite, instr, pending, k->st);
+	if (known == 1) {
+		codePageCheck(k);
+		aDp(e, A_ADD | W64, X11, X23, X9, S_LSL, 0);
+	} else if (known == 2) {
+		aDp(e, A_ADD | W64, X11, X25, X9, S_LSL, 0);
+	} else {
+		uint8_t* otherSite;
+		ramOffset(k, &otherSite);
+		codePageCheck(k);
+		aDp(e, A_ADD | W64, X11, X23, X9, S_LSL, 0);
+		coldHere(k, COLD_STORE, otherSite, instr, pending, k->st);
+	}
 	int v = gprIn(k, X5, rt, pending);
 	stUses(k, rs);
 	stUses(k, rt);

@@ -542,6 +542,19 @@ static void stFlush(struct Compile* k) {
 	}
 }
 
+// The Fast and Balanced modes: the registers known after instr (LUI, then ADDIU and ORI of known
+// ones); any other write makes its register unknown.
+static void stKnown(struct Compile* k, uint32_t instr) {
+	int op = instr >> 26, rs = instr >> 21 & 31, fn = instr & 63;
+	int w = op == 0x03 ? 31 : op == 0 && fn == 0x09 ? instr >> 11 & 31 : written(instr);
+	if (!w) return;
+	bool known = op == 0x0F || ((op == 0x09 || op == 0x0D) && (k->known >> rs & 1));
+	k->known &= ~(1u << w);
+	if (!known) return;
+	k->value[w] = op == 0x0F ? (instr & 0xFFFF) << 16 : op == 0x09 ? k->value[rs] + (uint32_t) (int32_t) (int16_t) instr : k->value[rs] | (instr & 0xFFFF);
+	k->known |= 1u << w;
+}
+
 // One version of a block's code, from start; NULL when it doesn't fit before end. The careful one
 // is compiled first: the others hand over to it near the limit.
 static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* start, uint8_t* end) {
@@ -556,6 +569,8 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		inl[i] = inlinable(b, i);
 	}
 	bCacheBegin(&k, b);
+	k.known = 1;
+	k.value[0] = 0;
 	stUnknown(&k.st);
 	if (version == CLEAN) {
 		memset(k.st.absorb, 0, sizeof k.st.absorb);
@@ -633,6 +648,8 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		}
 		pending = k.immediate ? NO_LOAD : leavesLoad(instr);
 		k.immediate = false;
+		if (b->fast) stKnown(&k, instr);
+		else k.known = 1;
 	}
 	stFlush(&k);
 	struct State atEnd = k.st;
