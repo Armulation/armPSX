@@ -576,6 +576,10 @@ static void bEnd(struct Compile* k, struct Block* b, int version) {
 		return;
 	}
 	aLdr(e, X0, X19, OFF(cpu.next));
+	if (k->fast && op == 0x00) {
+		aB(e, k->j->dispatchJr);
+		return;
+	}
 	aStr(e, X0, X19, OFF(cpu.pc));
 	aDpImm(e, A_ADD_IMM, X1, X0, 4);
 	aStr(e, X1, X19, OFF(cpu.next));
@@ -866,6 +870,11 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 	// first, or an overflow's exception wants dst as it was
 	bool trap = op == 0x08 || (op == 0 && (fn == 0x20 || fn == 0x22));
 	int out = k->cache[dst] && pending != dst && pending != DYNAMIC && !trap ? k->cache[dst] : X5;
+	if (!instr) {
+		stUses(k, 0); stUses(k, 0);
+		stCommit(k, pending);
+		return;
+	}
 	if (op == 0) {
 		switch (fn) {
 		case 0x00: case 0x02: case 0x03: {
@@ -1267,5 +1276,29 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	patchHere(&e, fast);
 	aLdrX(&e, X3, X2, (unsigned) offsetof(struct Block, body[GENERIC]));
 	aBr(&e, X3);
+	// A Fast block found here needs neither cpu.pc nor cpu.next; anything else gets them first
+	j->dispatchJr = e.p;
+	aCmpX(&e, X21, X22);
+	uint8_t* jrLate = aBcond(&e, C_GE, NULL);
+	aUbfx(&e, X1, X0, 2, __builtin_ctz(TABLE_SIZE));
+	aAddImm(&e, X1, X1, PAGES, X3);
+	aLdst(&e, L_LDRX, X2, X24, X1, L_UXTW | SCALED);
+	uint8_t* jrNone = aCbzX(&e, X2, NULL);
+	aLdr(&e, X3, X2, (unsigned) offsetof(struct Block, pc));
+	aCmp(&e, X0, X3);
+	uint8_t* jrOther = aBcond(&e, C_NE, NULL);
+	aLdrb(&e, X5, X2, (unsigned) offsetof(struct Block, fast));
+	uint8_t* jrSlow = aCbz(&e, X5, NULL);
+	aLdrX(&e, X3, X2, (unsigned) offsetof(struct Block, body[GENERIC]));
+	aBr(&e, X3);
+	patchHere(&e, jrLate);
+	patchHere(&e, jrNone);
+	patchHere(&e, jrOther);
+	patchHere(&e, jrSlow);
+	aStr(&e, X0, X19, OFF(cpu.pc));
+	aDpImm(&e, A_ADD_IMM, X1, X0, 4);
+	aStr(&e, X1, X19, OFF(cpu.next));
+	aStrb(&e, ZR, X19, OFF(cpu.branched));
+	aB(&e, j->dispatchPc);
 	j->used = (size_t) (e.p - j->arena + 15) & ~(size_t) 15;
 }

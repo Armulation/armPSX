@@ -61,6 +61,7 @@ struct Jit {
 	uint8_t* leave;     // stores the cycle count and returns
 	uint8_t* dispatch;  // on to the block at cpu.pc, or out
 	uint8_t* dispatchPc;  // the same with cpu.pc in the first argument register (AArch64)
+	uint8_t* dispatchJr;  // a Fast block's jump to a register: the target in it, cpu.pc and cpu.next as they were (AArch64)
 	int64_t* pages;  // for each 1 MB page, what an address in it adds to make its RAM offset (negative when it isn't RAM); then the block table
 	struct Block** table;
 	uint64_t* code;  // a bit for each RAM word the Fast mode's blocks came from
