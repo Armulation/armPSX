@@ -18,6 +18,8 @@ else()
 endif()
 # (miniz's deflate writes the dumped textures' PNGs)
 set(MINIZ_DEFLATE_APIS ON CACHE BOOL "" FORCE)
+# (and its archive reader zipped discs)
+set(MINIZ_ARCHIVE_APIS ON CACHE BOOL "" FORCE)
 add_subdirectory(deps/libchdr EXCLUDE_FROM_ALL)
 
 add_library(armpsx STATIC
@@ -42,6 +44,7 @@ add_library(armpsx STATIC
 	src/psx.c
 	src/sio.c
 	src/texrep.c
+	src/zipdisc.c
 	src/spu.c
 	src/timers.c
 )

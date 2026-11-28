@@ -20,6 +20,7 @@
 #include "gles.h"
 #include "glr.h"
 #include "texrep.h"
+#include "zipdisc.h"
 
 // psxrun bios frames [exe]: runs headless; PSXRUN_SHOTS=dir/prefix saves pictures at PSXRUN_AT=frame,frame...
 // PSXRUN_PRESS="from-to:buttons,..." holds pad 1 buttons (hex, pad order: 0x0008 Start, 0x4000 Cross,
@@ -296,6 +297,11 @@ static void glTexrep(struct Glr* glr, void* t) {
 	glrTexrep(glr, t);
 }
 
+static char zipFolderAtExit[256];
+static void removeUnzipped(void) {
+	zipRemove(zipFolderAtExit);
+}
+
 int main(int argc, char** argv) {
 	if (argc < 3) {
 		fprintf(stderr, "usage: psxrun bios frames [exe]\n");
@@ -308,6 +314,20 @@ int main(int argc, char** argv) {
 	}
 	const char* image = argc > 3 ? argv[3] : NULL;
 	size_t n = image ? strlen(image) : 0;
+	// A zipped disc: unpacked into /dev/shm for the run
+	static char unzipped[4096], zipFolder[256];
+	if (image && n > 4 && !strcasecmp(image + n - 4, ".zip")) {
+		char error[256];
+		snprintf(zipFolder, sizeof zipFolder, "/dev/shm/armpsx-zip-%d", (int) getpid());
+		if (!zipUnpack(image, zipFolder, unzipped, sizeof unzipped, error, sizeof error)) {
+			fprintf(stderr, "%s: %s\n", image, error);
+			return 1;
+		}
+		snprintf(zipFolderAtExit, sizeof zipFolderAtExit, "%s", zipFolder);
+		atexit(removeUnzipped);
+		image = unzipped;
+		n = strlen(image);
+	}
 	if (image && !(n > 4 && !strcasecmp(image + n - 4, ".exe"))) {
 		p->disc = discOpen(image);
 		if (!p->disc) {

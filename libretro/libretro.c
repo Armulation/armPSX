@@ -4,12 +4,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
 #include "libretro.h"
 #include "psx.h"
 #include "disc.h"
 #include "gles.h"
 #include "glr.h"
 #include "texrep.h"
+#include "zipdisc.h"
 #ifdef ARMPSX_VULKAN
 #include "vkgl.h"
 #include "libretro_vulkan.h"
@@ -63,7 +66,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof *info);
 	info->library_name = "armPSX";
 	info->library_version = "0.1";
-	info->valid_extensions = "cue|chd|ccd|pbp|ecm|mds|m3u|exe";
+	info->valid_extensions = "cue|chd|ccd|pbp|ecm|mds|m3u|exe|zip";
 	info->need_fullpath = true;
 	info->block_extract = false;
 }
@@ -83,8 +86,68 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 static const char* option(const char* key);
 
 // The disc image in memory when that's asked for.
+// A zipped disc's files, unpacked when it's loaded (RAM: a memory-backed folder) and removed after
+static char zipFolder[4096];
+static bool zipInRam;
+
+static void showMessage(const char* text, unsigned frames) {
+	struct retro_message message = { text, frames };
+	environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+	log_cb(RETRO_LOG_INFO, "armPSX: %s\n", text);
+}
+
+// (also when the frontend exits without unloading the game)
+static void zipRemoveAtExit(void) {
+	if (zipFolder[0]) zipRemove(zipFolder);
+}
+
+static bool unzipDisc(const char* zip) {
+	static bool atExit;
+	if (!atExit) atexit(zipRemoveAtExit);
+	atExit = true;
+	uint64_t size = 0;
+	if (!zipSize(zip, &size)) {
+		showMessage("Can't read this zip", 300);
+		return false;
+	}
+	// Into RAM unless asked otherwise, and only when the system has room for it besides what it needs
+	const char* where = option("armpsx_zip");
+	bool ram = !where || strcmp(where, "Storage");
+	const char* base = "/dev/shm";
+	if (ram) {
+		struct statvfs shm;
+		uint64_t shmFree = !statvfs("/dev/shm", &shm) ? (uint64_t) shm.f_bavail * shm.f_frsize : 0, available = zipMemoryAvailable();
+		if (size + (256ull << 20) > available || size > shmFree) {
+			char text[300];
+			snprintf(text, sizeof text, "Not enough RAM for this zipped disc (it needs %u MB, %u MB are free). Convert it to CHD, or unpack zips to storage",
+			         (unsigned) (size >> 20), (unsigned) ((available < shmFree ? available : shmFree) >> 20));
+			showMessage(text, 600);
+			return false;
+		}
+	} else if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &base) || !base) {
+		base = "/tmp";
+	}
+	zipRemoveStale(base);
+	snprintf(zipFolder, sizeof zipFolder, "%s/armpsx-zip-%d", base, (int) getpid());
+	zipRemove(zipFolder);
+	char error[256];
+	if (!zipUnpack(zip, zipFolder, gamePath, sizeof gamePath, error, sizeof error)) {
+		char text[300];
+		snprintf(text, sizeof text, "Zipped disc: %s", error);
+		showMessage(text, 300);
+		zipFolder[0] = 0;
+		return false;
+	}
+	zipInRam = ram;
+	showMessage(ram ? "Zipped disc unpacked into RAM. As a CHD it would start at once (chdman createcd)"
+	                : "Zipped disc unpacked to storage. As a CHD it would start at once (chdman createcd)", 480);
+	return true;
+}
+
 static void preload(void) {
 	const char* value = option("armpsx_cd_preload");
+	// (a zipped disc unpacked into RAM is there already)
+	if (zipInRam) return;
 	if (psx->disc && value && !strcmp(value, "On") && !discPreload(psx->disc)) {
 		log_cb(RETRO_LOG_WARN, "armPSX: not enough memory to preload the disc; it's read as it goes\n");
 	}
@@ -166,6 +229,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_fast_boot", "Fast boot (skip the BIOS intro); Off|On" },
 		{ "armpsx_cd_read", "CD-ROM data reads (faster loading; restart); 1x|2x|3x|4x|6x|8x|10x" },
 		{ "armpsx_cd_seek", "CD-ROM seeks (restart); 1x|2x|4x|8x|16x" },
+		{ "armpsx_zip", "Zipped discs unpacked into (RAM refuses a disc it has no room for; CHDs need neither); RAM|Storage" },
 		{ "armpsx_cd_preload", "Preload the disc image into memory (restart); Off|On" },
 		{ "armpsx_cd_audio", "CD audio (the disc's music and voices); On|Off" },
 		{ "armpsx_renderer", "Renderer (restart); Software|OpenGL|Vulkan" },
@@ -724,6 +788,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (psx->cdSeekSpeed < 1) psx->cdSeekSpeed = 1;
 	liveOptions();
 	snprintf(gamePath, sizeof gamePath, "%s", game->path);
+	zipInRam = false;
+	if (hasExtension(game->path, ".zip") && !unzipDisc(game->path)) return false;
 	if (hasExtension(game->path, ".exe")) {
 		FILE* f = fopen(game->path, "rb");
 		if (!f) return false;
@@ -738,11 +804,11 @@ bool retro_load_game(const struct retro_game_info* game) {
 		fclose(f);
 		discs = 0;
 	} else {
-		discs = discCount(game->path);
+		discs = discCount(gamePath);
 		discIndex = 0;
-		psx->disc = discOpenIndex(game->path, 0);
+		psx->disc = discOpenIndex(gamePath, 0);
 		if (!psx->disc) {
-			log_cb(RETRO_LOG_ERROR, "armPSX: can't read %s\n", game->path);
+			log_cb(RETRO_LOG_ERROR, "armPSX: can't read %s\n", gamePath);
 			return false;
 		}
 		preload();
@@ -810,6 +876,8 @@ void retro_unload_game(void) {
 	spuFree(psx);
 	free(psx);
 	psx = NULL;
+	if (zipFolder[0]) zipRemove(zipFolder);
+	zipFolder[0] = 0;
 }
 
 unsigned retro_get_region(void) {
