@@ -452,6 +452,18 @@ static int memClose(void* cookie) {
 	return 0;
 }
 
+#ifdef __ANDROID__
+// (Android has fopencookie only from API 32, funopen64 from 24)
+static int memRead64(void* cookie, char* buf, int n) {
+	return (int) memRead(cookie, buf, (size_t) n);
+}
+
+static fpos64_t memSeek64(void* cookie, fpos64_t offset, int whence) {
+	off64_t at = offset;
+	return memSeek(cookie, &at, whence) ? -1 : at;
+}
+#endif
+
 FILE* zipOpen(const char* path, const char* mode) {
 	if (strncmp(path, MEM_FOLDER "/", sizeof MEM_FOLDER) || strchr(mode, 'w') || strchr(mode, 'a')) return NULL;
 	for (size_t i = 0; i < memCount; i++) {
@@ -461,8 +473,12 @@ FILE* zipOpen(const char* path, const char* mode) {
 		r->file = &memFiles[i];
 		r->at = 0;
 		r->cached = (size_t) -1;
+#ifdef __ANDROID__
+		FILE* f = funopen64(r, memRead64, NULL, memSeek64, memClose);
+#else
 		cookie_io_functions_t io = { memRead, NULL, memSeek, memClose };
 		FILE* f = fopencookie(r, mode, io);
+#endif
 		if (!f) free(r);
 		return f;
 	}
