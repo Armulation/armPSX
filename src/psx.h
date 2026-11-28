@@ -148,9 +148,9 @@ struct Pad {
 	int32_t aimClocks;  // GPU clocks into the line
 	// Or a Jogcon (a DualShock that reports ID E3): the jog wheel's position, the motor command the
 	// game sends with each poll (mode bits 4-5, strength bits 0-3, requests 6-7), and its state
-	// (the requests acknowledged)
+	// (the requests acknowledged, bits 6-7; turned left or right since the last poll, bits 0-1)
 	bool jogcon;
-	int16_t jogPos;
+	int16_t jogPos, jogWas;
 	uint8_t jogCommand, jogState;
 };
 

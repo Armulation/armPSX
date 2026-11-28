@@ -271,7 +271,9 @@ static void dualShockByte(struct Pad* d, uint8_t in) {
 	} else if (phase == 0x4200) {
 		if (d->jogcon && !d->config) {
 			// Its buttons, the wheel's position (signed, little-endian) and its state
-			const uint8_t a[6] = { b0, b1, (uint8_t) d->jogPos, (uint8_t) (d->jogPos >> 8), d->jogState, 0 };
+			uint8_t turned = d->jogPos < d->jogWas ? 1 : d->jogPos > d->jogWas ? 2 : 0;
+			const uint8_t a[6] = { b0, b1, (uint8_t) d->jogPos, (uint8_t) (d->jogPos >> 8), (uint8_t) (d->jogState | turned), 0 };
+			d->jogWas = d->jogPos;
 			queue(d, a, 6);
 		} else if (d->analogMode || d->config) {
 			const uint8_t a[6] = { b0, b1, d->axes[0][0], d->axes[0][1], d->axes[1][0], d->axes[1][1] };
