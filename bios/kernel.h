@@ -332,6 +332,7 @@ extern int lastError;
 /* cdrom.c */
 int cdInit(void);
 int cdRemove(void);
+void cdOpenEvents(void);
 void cdInstall(void);
 int cdEnqueue(int priority);
 int cdDequeue(void);

@@ -174,32 +174,42 @@ uint32_t openEvent(uint32_t class, uint32_t spec, uint32_t mode, void (*handler)
 	return (uint32_t) slot | 0xf1000000;
 }
 
+// An event by its handle; a handle past the table's end gets a spare (some calls close stale handles)
+static struct EventInfo* eventOf(uint32_t event) {
+	static struct EventInfo spare;
+	if ((event & 0xffff) >= globals.eventsSize / sizeof(struct EventInfo)) {
+		memset(&spare, 0, sizeof spare);
+		return &spare;
+	}
+	return &globals.events[event & 0xffff];
+}
+
 int closeEvent(uint32_t event) {
-	globals.events[event & 0xffff].flags = EVENT_FREE;
+	eventOf(event)->flags = EVENT_FREE;
 	return 1;
 }
 
 int enableEvent(uint32_t event) {
-	struct EventInfo* e = &globals.events[event & 0xffff];
+	struct EventInfo* e = eventOf(event);
 	if (e->flags) e->flags = EVENT_ENABLED;
 	return 1;
 }
 
 static int disableEvent(uint32_t event) {
-	struct EventInfo* e = &globals.events[event & 0xffff];
+	struct EventInfo* e = eventOf(event);
 	if (e->flags) e->flags = EVENT_DISABLED;
 	return 1;
 }
 
 int testEvent(uint32_t event) {
-	struct EventInfo* e = &globals.events[event & 0xffff];
+	struct EventInfo* e = eventOf(event);
 	if (e->flags != EVENT_PENDING) return 0;
 	e->flags = EVENT_ENABLED;
 	return 1;
 }
 
 int waitEvent(uint32_t event) {
-	volatile struct EventInfo* e = &globals.events[event & 0xffff];
+	volatile struct EventInfo* e = eventOf(event);
 	if (e->flags == EVENT_PENDING) {
 		e->flags = EVENT_ENABLED;
 		return 1;

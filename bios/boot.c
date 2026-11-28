@@ -137,6 +137,7 @@ void bootMain(void) {
 		}
 	}
 	kernelSetup((int) threads, (int) events, stack);
+	cdOpenEvents();
 	// User RAM cleared, all of it (what a game reads before writing is zero)
 	for (uint32_t* p = (uint32_t*) 0xa0010000; (uint32_t) p < 0xa0200000; p++) *p = 0;
 	spuHandOff();

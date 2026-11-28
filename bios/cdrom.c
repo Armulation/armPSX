@@ -105,11 +105,25 @@ int cdInit(void) {
 	CD_REG(3) = 0;
 	bool ok = cdLong(0x0a, NULL, 0);
 	interruptsBack(sr);
+	cdOpenEvents();
 	addCdDevice();
 	return ok;
 }
 
+// The CD's five events (HwCdRom: data, done, acknowledge, end, error), taken when the CD starts. Removing
+// the CD closes these handles each time, also once games have been given them again.
+static uint32_t cdEvents[5];
+
+void cdOpenEvents(void) {
+	static const uint32_t specs[5] = { 0x10, 0x20, 0x40, 0x80, 0x8000 };
+	for (int i = 0; i < 5; i++) {
+		cdEvents[i] = openEvent(0xf0000003, specs[i], EVENT_MODE_NO_CALLBACK, NULL);
+		enableEvent(cdEvents[i]);
+	}
+}
+
 int cdRemove(void) {
+	for (int i = 0; i < 5; i++) closeEvent(cdEvents[i]);
 	return 1;
 }
 
