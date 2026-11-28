@@ -7,6 +7,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 #include "libretro.h"
+#include "options.h"
 #include "psx.h"
 #include "disc.h"
 #include "gles.h"
@@ -230,6 +231,219 @@ static bool addImage(void) {
 	return false;
 }
 
+#define OFF_ON { { "Off", NULL }, { "On", NULL }, { NULL, NULL } }
+#define PERCENTS { { "90%", NULL }, { "95%", NULL }, { "100%", NULL }, { "105%", NULL }, { "110%", NULL }, { "115%", NULL }, { "120%", NULL }, { NULL, NULL } }
+#define CROPS                                                                                                                                     \
+	{ { "0", NULL }, { "1", NULL }, { "2", NULL }, { "3", NULL }, { "4", NULL }, { "5", NULL }, { "6", NULL }, { "7", NULL }, { "8", NULL }, \
+	  { "10", NULL }, { "12", NULL }, { "14", NULL }, { "16", NULL }, { "20", NULL }, { "24", NULL }, { NULL, NULL } }
+#define CARDS(perGame) { { perGame, "Per Game" }, { "Shared", NULL }, { "Off", NULL }, { NULL, NULL } }
+
+static struct retro_core_option_v2_definition optionDefinitions[] = {
+	{ "armpsx_mode", "Accuracy", NULL,
+		"Exact times the CPU, GPU and DMA most closely. Balanced and Fast time them more coarsely, for speed. "
+		"Applies when a game next starts.",
+		NULL, "system", { { "Fast", NULL }, { "Balanced", NULL }, { "Exact", NULL }, { NULL, NULL } }, "Fast" },
+	{ "armpsx_cpu", "CPU Emulation", NULL,
+		"The recompiler is much faster; the interpreter is there for checking a problem. Applies when a game "
+		"next starts.",
+		NULL, "system", { { "Recompiler", NULL }, { "Interpreter", NULL }, { NULL, NULL } }, "Recompiler" },
+	{ "armpsx_clock", "CPU Clock", NULL,
+		"The CPU's speed against the real console's. Above 100% can smooth games that slow down; some "
+		"games break.",
+		NULL, "system",
+		{ { "50%", NULL }, { "75%", NULL }, { "100%", NULL }, { "125%", NULL }, { "150%", NULL }, { "175%", NULL }, { "200%", NULL },
+		  { "250%", NULL }, { "300%", NULL }, { "350%", NULL }, { "400%", NULL }, { NULL, NULL } },
+		"100%" },
+	{ "armpsx_region", "Region", NULL, "Auto takes it from the disc. Applies when a game next starts.", NULL, "system",
+		{ { "Auto", NULL }, { "NTSC-U", "NTSC-U (America)" }, { "NTSC-J", "NTSC-J (Japan)" }, { "PAL", "PAL (Europe)" }, { NULL, NULL } }, "Auto" },
+	{ "armpsx_bios", "BIOS", NULL,
+		"The BIOS file in the system folder. Auto picks one for the game's region. Applies when a game next "
+		"starts.",
+		NULL, "system",
+		{ { "Auto", NULL }, { "scph5501.bin", NULL }, { "scph5502.bin", NULL }, { "scph5500.bin", NULL }, { "scph7001.bin", NULL },
+		  { "scph7002.bin", NULL }, { "scph7000.bin", NULL }, { "scph1001.bin", NULL }, { "scph1002.bin", NULL }, { "scph1000.bin", NULL },
+		  { "scph101.bin", NULL }, { "scph102.bin", NULL }, { "scph100.bin", NULL }, { "psxonpsp660.bin", NULL }, { NULL, NULL } },
+		"Auto" },
+	{ "armpsx_ram", "Console RAM", NULL,
+		"8 MB as on a development console, for homebrew and debug builds. Applies when a game next starts.", NULL, "system",
+		{ { "2 MB", NULL }, { "8 MB", NULL }, { NULL, NULL } }, "2 MB" },
+	{ "armpsx_fast_boot", "Fast Boot", NULL, "Skips the BIOS intro.", NULL, "system", OFF_ON, "Off" },
+
+	{ "armpsx_cd_read", "CD Read Speed", NULL,
+		"Faster loading. Applies when a game next starts.", NULL, "cdrom",
+		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "6x", NULL }, { "8x", NULL }, { "10x", NULL }, { NULL, NULL } }, "1x" },
+	{ "armpsx_cd_seek", "CD Seek Speed", NULL, "Faster seeks between files. Applies when a game next starts.", NULL, "cdrom",
+		{ { "1x", NULL }, { "2x", NULL }, { "4x", NULL }, { "8x", NULL }, { "16x", NULL }, { NULL, NULL } }, "1x" },
+#ifdef ARMPSX_ARCHIVES
+	{ "armpsx_zip", "Unpack Archives To", NULL,
+		"Where a disc in a .zip or .7z goes before it plays. RAM refuses a disc it has no room for; "
+		"Compressed RAM needs about a quarter less. A CHD inside goes to RAM as it is.",
+		NULL, "cdrom", { { "RAM", NULL }, { "RAM, compressed", "Compressed RAM" }, { "Storage", NULL }, { NULL, NULL } }, "RAM" },
+#endif
+	{ "armpsx_cd_preload", "Preload Disc into RAM", NULL,
+		"Reads the whole disc image into memory first, for slow cards and drives. Applies when a game next "
+		"starts.",
+		NULL, "cdrom", OFF_ON, "Off" },
+	{ "armpsx_cd_audio", "CD Audio", NULL, "The disc's music and voices.", NULL, "cdrom", OFF_ON, "On" },
+
+	{ "armpsx_renderer", "Renderer", NULL,
+		"Software matches the console. OpenGL and Vulkan draw on the GPU, with higher resolutions and the "
+		"enhancements. Applies when a game next starts.",
+		NULL, "video", { { "Software", NULL }, { "OpenGL", NULL }, { "Vulkan", NULL }, { NULL, NULL } }, "Software" },
+	{ "armpsx_draw_threads", "Software Renderer Threads", NULL,
+		"2 draws on another core, faster in games that draw a lot. Fast and Balanced only. Applies when a game "
+		"next starts.",
+		NULL, "video", { { "1", NULL }, { "2", NULL }, { NULL, NULL } }, "1" },
+	{ "armpsx_colors", "Software Picture Depth", NULL,
+		"24-bit shows movies in full color; 16-bit is less for the frontend to copy. Applies when a game next "
+		"starts.",
+		NULL, "video", { { "16-bit", NULL }, { "24-bit", NULL }, { NULL, NULL } }, "16-bit" },
+	{ "armpsx_progressive", "Progressive 480i", NULL,
+		"Interlaced games drawn and shown whole, without combing. Applies when a game next starts.", NULL, "video", OFF_ON, "Off" },
+	{ "armpsx_ntsc", "Force 60 Hz (NTSC)", NULL,
+		"PAL games at NTSC timing. Most run faster, as on an NTSC console. Applies when a game next starts.", NULL, "video", OFF_ON, "Off" },
+	{ "armpsx_chroma", "Movie Chroma Smoothing", NULL,
+		"Smooths the color blocks in 24-bit movies. Software needs Software Picture Depth at 24-bit.", NULL, "video", OFF_ON, "Off" },
+
+	{ "armpsx_resolution", "Internal Resolution", NULL, "Above 8x needs a large GPU.", NULL, "enhancements",
+		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "5x", NULL }, { "6x", NULL }, { "7x", NULL }, { "8x", NULL },
+		  { "10x", NULL }, { "12x", NULL }, { "16x", NULL }, { NULL, NULL } },
+		"1x" },
+	{ "armpsx_filter", "Texture Filtering", NULL, "JINC2 is smoother; xBR keeps edges sharp.", NULL, "enhancements",
+		{ { "Nearest", NULL }, { "Bilinear", NULL }, { "JINC2", NULL }, { "xBR", NULL }, { NULL, NULL } }, "Nearest" },
+	{ "armpsx_dither", "Dithering", NULL, "Scaled is finer at high resolutions.", NULL, "enhancements",
+		{ { "Native", NULL }, { "Scaled", NULL }, { "Off", NULL }, { NULL, NULL } }, "Native" },
+	{ "armpsx_true_color", "True Color", NULL, "Smooth shading in full color, without dithering.", NULL, "enhancements", OFF_ON, "Off" },
+	{ "armpsx_msaa", "Multisample Anti-Aliasing", NULL, "Smooths polygon edges.", NULL, "enhancements",
+		{ { "Off", NULL }, { "2x", NULL }, { "4x", NULL }, { "8x", NULL }, { NULL, NULL } }, "Off" },
+	{ "armpsx_downsample", "Supersampling", NULL,
+		"Draws at the internal resolution and shows it scaled down to the console's, for smooth edges.", NULL, "enhancements", OFF_ON, "Off" },
+
+	{ "armpsx_pgxp", "PGXP", NULL,
+		"Precise 3D: polygons without wobble. Memory + CPU follows more of the game's own math; it is slower "
+		"and steadier.",
+		NULL, "pgxp", { { "Off", NULL }, { "Memory", NULL }, { "Memory + CPU", NULL }, { NULL, NULL } }, "Off" },
+	{ "armpsx_pgxp_perspective", "Perspective-Correct Textures", NULL, "Textures without warping.", NULL, "pgxp", OFF_ON, "On" },
+	{ "armpsx_pgxp_cache", "Vertex Cache", NULL, "Finds more vertices; may misplace some.", NULL, "pgxp", OFF_ON, "Off" },
+	{ "armpsx_pgxp_depth", "Depth Buffer", NULL,
+		"Fewer polygons drawn in the wrong order. Helps some games; others lose parts of the picture.", NULL, "pgxp", OFF_ON, "Off" },
+	{ "armpsx_pgxp_culling", "Culling", NULL, "Fewer missing small triangles.", NULL, "pgxp", OFF_ON, "Off" },
+
+	{ "armpsx_texture_replace", "Texture Replacement", NULL, "PNGs from system/armpsx/textures/<game>.", NULL, "textures", OFF_ON, "Off" },
+	{ "armpsx_texture_preload", "Preload Replacements", NULL,
+		"Loads them all when the game starts: no pause when one is first used, more memory.", NULL, "textures", OFF_ON, "Off" },
+	{ "armpsx_texture_dump", "Dump Textures", NULL, "Into system/armpsx/texture-dump/<game>, for making replacements.", NULL, "textures",
+		OFF_ON, "Off" },
+
+	{ "armpsx_widescreen", "Widescreen Hack", NULL, "3D scenes drawn wider. 2D parts stretch.", NULL, "display",
+		{ { "Off", NULL }, { "16:9", NULL }, { "16:10", NULL }, { "18:9", NULL }, { "19:9", NULL }, { "20:9", NULL }, { "21:9", NULL },
+		  { "32:9", NULL }, { NULL, NULL } },
+		"Off" },
+	{ "armpsx_movie_4_3", "Keep Movies 4:3", NULL, "24-bit movies shown at 4:3 with the widescreen hack on.", NULL, "display", OFF_ON, "On" },
+	{ "armpsx_aspect", "Aspect Ratio", NULL, "Square Pixels shows each pixel 1:1.", NULL, "display",
+		{ { "4:3", NULL }, { "16:9", NULL }, { "Native pixels", "Square Pixels (1:1)" }, { NULL, NULL } }, "4:3" },
+	{ "armpsx_rotation", "Screen Rotation", NULL, "For vertical games.", NULL, "display",
+		{ { "Off", NULL }, { "90 clockwise", "90° Clockwise" }, { "180", "180°" }, { "90 counterclockwise", "90° Counterclockwise" }, { NULL, NULL } },
+		"Off" },
+	{ "armpsx_crop", "Crop", NULL, "Overscan cuts the edges TVs hid; To Picture cuts to the area the game shows.", NULL, "display",
+		{ { "Off", NULL }, { "Overscan", NULL }, { "Borders", "To Picture" }, { NULL, NULL } }, "Off" },
+	{ "armpsx_crop_top", "Crop Top (lines)", NULL, NULL, NULL, "display", CROPS, "0" },
+	{ "armpsx_crop_bottom", "Crop Bottom (lines)", NULL, NULL, NULL, "display", CROPS, "0" },
+	{ "armpsx_crop_left", "Crop Left (pixels)", NULL, NULL, NULL, "display", CROPS, "0" },
+	{ "armpsx_crop_right", "Crop Right (pixels)", NULL, NULL, NULL, "display", CROPS, "0" },
+
+	{ "armpsx_analog_start", "DualShock Starts in Analog", NULL, "Applies when a game next starts.", NULL, "input", OFF_ON, "Off" },
+	{ "armpsx_analog_combo", "Analog Button Combo (L3+R3)", NULL, "Holding L3 and R3 for about a second presses the DualShock's Analog button.", NULL, "input",
+		OFF_ON, "On" },
+	{ "armpsx_multitap", "Multitap", NULL,
+		"Players 1-4 on port 1, the next ones on port 2. Applies when a game next starts.", NULL, "input",
+		{ { "Off", NULL }, { "Port 1", NULL }, { "Port 2", NULL }, { "Both", NULL }, { NULL, NULL } }, "Off" },
+	{ "armpsx_rumble_bias", "Rumble Bias", NULL, "The large motor's weakest strength.", NULL, "input",
+		{ { "0%", NULL }, { "10%", NULL }, { "20%", NULL }, { "30%", NULL }, { "40%", NULL }, { "50%", NULL }, { NULL, NULL } }, "0%" },
+	{ "armpsx_deadzone", "Analog Deadzone", NULL, "DualShock sticks, the NeGcon twist and the Jogcon wheel.", NULL, "input",
+		{ { "0%", NULL }, { "5%", NULL }, { "10%", NULL }, { "15%", NULL }, { "20%", NULL }, { "25%", NULL }, { "30%", NULL }, { NULL, NULL } },
+		"0%" },
+	{ "armpsx_sensitivity", "Analog Sensitivity", NULL, NULL, NULL, "input",
+		{ { "100%", NULL }, { "105%", NULL }, { "110%", NULL }, { "115%", NULL }, { "120%", NULL }, { "125%", NULL }, { "130%", NULL },
+		  { "140%", NULL }, { "150%", NULL }, { NULL, NULL } },
+		"100%" },
+	{ "armpsx_analog_dpad", "Left Stick as D-Pad", NULL, "On the digital pad, or a DualShock in digital mode.", NULL, "input", OFF_ON, "Off" },
+
+	{ "armpsx_crosshair", "Light Gun Crosshair", NULL, NULL, NULL, "guns", OFF_ON, "On" },
+	{ "armpsx_guncon_scale", "Light Gun X Calibration", NULL, "Stretches the aim across, for a gun that hits off to the side.", NULL, "guns",
+		PERCENTS, "100%" },
+	{ "armpsx_guncon_scale_y", "Light Gun Y Calibration", NULL, "Stretches the aim up and down.", NULL, "guns", PERCENTS, "100%" },
+
+	{ "armpsx_card1", "Memory Card 1", NULL,
+		"Per Game is the frontend's save file for the game. Shared is one card for every game. Applies when a "
+		"game next starts.",
+		NULL, "cards", CARDS("Libretro save"), "Libretro save" },
+	{ "armpsx_card2", "Memory Card 2", NULL,
+		"Per Game is a card file for the game in the save folder. Shared is one card for every game. Applies "
+		"when a game next starts.",
+		NULL, "cards", CARDS("Per game"), "Off" },
+	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
+};
+
+static struct retro_core_option_v2_category categories[] = {
+	{ "system", "System", "Accuracy, the CPU, the region and BIOS." },
+	{ "cdrom", "CD-ROM", "Disc speeds, preloading and CD audio." },
+	{ "video", "Video", "The renderer and the picture it makes." },
+	{ "enhancements", "Enhancements", "Resolution, filtering and anti-aliasing (OpenGL and Vulkan)." },
+	{ "pgxp", "PGXP", "Precise 3D (OpenGL and Vulkan)." },
+	{ "textures", "Textures", "Replacement and dumping (OpenGL and Vulkan)." },
+	{ "display", "Display", "The picture's shape, widescreen, rotation and cropping." },
+	{ "input", "Input", "The DualShock, multitap, rumble and sticks." },
+	{ "guns", "Light Guns", "The GunCon and Justifier. Shown when one is plugged in." },
+	{ "cards", "Memory Cards", "Which card files the game sees." },
+	{ NULL, NULL, NULL },
+};
+
+static struct retro_core_options_v2 options = { categories, optionDefinitions };
+
+static bool optionSet(const char* key, const char* value) {
+	const char* v = option(key);
+	return v && !strcmp(v, value);
+}
+
+// Options that do nothing with the others' values hidden.
+static bool showOptions(void) {
+	bool gpu = !optionSet("armpsx_renderer", "Software"), pgxp = gpu && !optionSet("armpsx_pgxp", "Off");
+	bool guns = !psx;
+	for (int i = 0; i < 8; i++) guns |= padKind[i] == PAD_GUNCON || padKind[i] == PAD_JUSTIFIER;
+	const struct {
+		const char* key;
+		bool show;
+	} shown[] = {
+		{ "armpsx_draw_threads", !gpu && !optionSet("armpsx_mode", "Exact") },
+		{ "armpsx_colors", !gpu },
+		{ "armpsx_crop", !gpu },
+		{ "armpsx_resolution", gpu },
+		{ "armpsx_filter", gpu },
+		{ "armpsx_dither", gpu },
+		{ "armpsx_true_color", gpu },
+		{ "armpsx_msaa", gpu },
+		{ "armpsx_downsample", gpu },
+		{ "armpsx_pgxp", gpu },
+		{ "armpsx_pgxp_perspective", pgxp },
+		{ "armpsx_pgxp_cache", pgxp },
+		{ "armpsx_pgxp_depth", pgxp },
+		{ "armpsx_pgxp_culling", pgxp },
+		{ "armpsx_texture_replace", gpu },
+		{ "armpsx_texture_preload", gpu && optionSet("armpsx_texture_replace", "On") },
+		{ "armpsx_texture_dump", gpu },
+		{ "armpsx_movie_4_3", !optionSet("armpsx_widescreen", "Off") },
+		{ "armpsx_crosshair", guns },
+		{ "armpsx_guncon_scale", guns },
+		{ "armpsx_guncon_scale_y", guns },
+	};
+	for (size_t i = 0; i < sizeof shown / sizeof *shown; i++) {
+		struct retro_core_option_display display = { shown[i].key, shown[i].show };
+		environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &display);
+	}
+	return true;
+}
+
 void retro_set_environment(retro_environment_t cb) {
 	environ_cb = cb;
 	static struct retro_log_callback logging;
@@ -260,65 +474,9 @@ void retro_set_environment(retro_environment_t cb) {
 		{ pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { NULL, 0 },
 	};
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) ports);
-	static const struct retro_variable options[] = {
-		{ "armpsx_mode", "Mode (restart); Fast|Balanced|Exact" },
-		{ "armpsx_cpu", "CPU (restart); Recompiler|Interpreter" },
-		{ "armpsx_clock", "CPU clock; 100%|50%|75%|125%|150%|175%|200%|250%|300%|350%|400%" },
-		{ "armpsx_region", "Region (restart); Auto|NTSC-U|NTSC-J|PAL" },
-		{ "armpsx_bios", "BIOS (restart; Auto picks the region's); Auto|scph5501.bin|scph5502.bin|scph5500.bin|scph7001.bin|scph7002.bin|scph7000.bin|scph1001.bin|scph1002.bin|scph1000.bin|scph101.bin|scph102.bin|scph100.bin|psxonpsp660.bin" },
-		{ "armpsx_ram", "Console RAM (restart; 8 MB as on a development console, for homebrew and debug builds); 2 MB|8 MB" },
-		{ "armpsx_fast_boot", "Fast boot (skip the BIOS intro); Off|On" },
-		{ "armpsx_cd_read", "CD-ROM data reads (faster loading; restart); 1x|2x|3x|4x|6x|8x|10x" },
-		{ "armpsx_cd_seek", "CD-ROM seeks (restart); 1x|2x|4x|8x|16x" },
-#ifdef ARMPSX_ARCHIVES
-		{ "armpsx_zip", "Discs in archives unpacked into (RAM refuses a disc it has no room for; compressed needs about a quarter less; CHDs need neither); RAM|RAM, compressed|Storage" },
-#endif
-		{ "armpsx_cd_preload", "Preload the disc image into memory (restart); Off|On" },
-		{ "armpsx_cd_audio", "CD audio (the disc's music and voices); On|Off" },
-		{ "armpsx_renderer", "Renderer (restart); Software|OpenGL|Vulkan" },
-		{ "armpsx_draw_threads", "Drawing threads (software renderer, Fast and Balanced; 2 is faster in games that draw a lot, on another core; restart); 1|2" },
-		{ "armpsx_resolution", "Internal resolution (OpenGL and Vulkan; above 8x needs a large GPU); 1x|2x|3x|4x|5x|6x|7x|8x|10x|12x|16x" },
-		{ "armpsx_pgxp", "PGXP: precise 3D (OpenGL and Vulkan; Memory + CPU is slower, steadier); Off|Memory|Memory + CPU" },
-		{ "armpsx_pgxp_perspective", "PGXP perspective-correct textures; On|Off" },
-		{ "armpsx_pgxp_cache", "PGXP vertex cache (finds more vertices, may misplace some); Off|On" },
-		{ "armpsx_pgxp_depth", "PGXP depth buffer (fewer polygons in the wrong order; some games only, others lose parts of the picture); Off|On" },
-		{ "armpsx_pgxp_culling", "PGXP culling (fewer missing small triangles); Off|On" },
-		{ "armpsx_widescreen", "Widescreen hack (3D only); Off|16:9|16:10|18:9|19:9|20:9|21:9|32:9" },
-		{ "armpsx_aspect", "Aspect ratio; 4:3|16:9|Native pixels" },
-		{ "armpsx_rotation", "Screen rotation (vertical games); Off|90 clockwise|180|90 counterclockwise" },
-		{ "armpsx_crop", "Crop (software renderer): the overscan, or to the game's display area; Off|Overscan|Borders" },
-		{ "armpsx_crop_top", "Line offset: lines cut at the top; 0|1|2|3|4|5|6|7|8|10|12|14|16|20|24" },
-		{ "armpsx_crop_bottom", "Line offset: lines cut at the bottom; 0|1|2|3|4|5|6|7|8|10|12|14|16|20|24" },
-		{ "armpsx_crop_left", "Pixels cut at the left; 0|1|2|3|4|5|6|7|8|10|12|14|16|20|24" },
-		{ "armpsx_crop_right", "Pixels cut at the right; 0|1|2|3|4|5|6|7|8|10|12|14|16|20|24" },
-		{ "armpsx_movie_4_3", "24-bit movies at 4:3 with the widescreen hack; On|Off" },
-		{ "armpsx_progressive", "Interlaced games drawn and shown whole, without combing (restart); Off|On" },
-		{ "armpsx_ntsc", "PAL games at NTSC timing, 60 Hz (restart); Off|On" },
-		{ "armpsx_filter", "Texture filtering (OpenGL and Vulkan; JINC2 is smoother, xBR keeps edges sharp); Nearest|Bilinear|JINC2|xBR" },
-		{ "armpsx_dither", "Dithering (OpenGL and Vulkan; Scaled is finer at high resolutions); Native|Scaled|Off" },
-		{ "armpsx_true_color", "True color (OpenGL and Vulkan; smooth shading, no dithering); Off|On" },
-		{ "armpsx_texture_replace", "Texture replacement (OpenGL and Vulkan; PNGs in system/armpsx/textures/<game>); Off|On" },
-		{ "armpsx_texture_preload", "Preload replacement textures (no pause when one is first used; more memory); Off|On" },
-		{ "armpsx_texture_dump", "Dump textures (to system/armpsx/texture-dump/<game>, for making replacements); Off|On" },
-		{ "armpsx_msaa", "Multisample anti-aliasing (OpenGL and Vulkan); Off|2x|4x|8x" },
-		{ "armpsx_downsample", "Downsample to native resolution (supersampling anti-aliasing; OpenGL and Vulkan); Off|On" },
-		{ "armpsx_chroma", "Chroma smoothing for 24-bit movies; Off|On" },
-		{ "armpsx_colors", "Picture colours (restart; 24-bit for movies' full colour); 16-bit|24-bit" },
-		{ "armpsx_analog_start", "DualShock starts in analog mode (restart); Off|On" },
-		{ "armpsx_multitap", "Multitap (players 1-4 on port 1, the next on port 2; restart); Off|Port 1|Port 2|Both" },
-		{ "armpsx_crosshair", "GunCon crosshair; On|Off" },
-		{ "armpsx_guncon_scale", "GunCon X calibration; 100%|90%|95%|105%|110%|115%|120%" },
-		{ "armpsx_guncon_scale_y", "GunCon Y calibration; 100%|90%|95%|105%|110%|115%|120%" },
-		{ "armpsx_rumble_bias", "Rumble bias (the large motor's weakest strength); 0%|10%|20%|30%|40%|50%" },
-		{ "armpsx_analog_combo", "DualShock Analog button: hold L3+R3; On|Off" },
-		{ "armpsx_deadzone", "Analog deadzone (DualShock sticks, NeGcon twist); 0%|5%|10%|15%|20%|25%|30%" },
-		{ "armpsx_sensitivity", "Analog sensitivity; 100%|105%|110%|115%|120%|125%|130%|140%|150%" },
-		{ "armpsx_analog_dpad", "Left stick as the d-pad (digital pad, or DualShock in digital mode); Off|On" },
-		{ "armpsx_card1", "Memory card 1 (restart); Libretro save|Shared|Off" },
-		{ "armpsx_card2", "Memory card 2 (restart); Off|Per game|Shared" },
-		{ NULL, NULL },
-	};
-	cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*) options);
+	optionsGive(cb, &options);
+	static struct retro_core_options_update_display_callback update = { showOptions };
+	cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK, &update);
 }
 
 void retro_set_video_refresh(retro_video_refresh_t cb) { video_cb = cb; }
@@ -342,6 +500,7 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {
 	powerNotch[port] = brakeNotch[port] = 0;
 	struct Pad* d = psx ? sioPlayer(psx, (int) port) : NULL;
 	if (d) setKind(d, device);
+	showOptions();
 }
 
 void retro_init(void) {}
@@ -900,6 +1059,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		log_cb(RETRO_LOG_WARN, "armPSX: the frontend has no Vulkan context for the core; the software renderer draws\n");
 	}
 #endif
+	showOptions();
 	return true;
 }
 
