@@ -97,7 +97,8 @@ int fileSeek(int fd, int offset, int whence) {
 
 int fileRead(int fd, void* buffer, int size) {
 	struct File* f = fileOf(fd);
-	if (!f || !(f->flags & FILE_READ) || !f->device->read) {
+	// (the mode it was opened with isn't checked: games write files opened for reading)
+	if (!f || !f->device->read) {
 		lastError = EBADF;
 		return -1;
 	}
@@ -110,7 +111,7 @@ int fileRead(int fd, void* buffer, int size) {
 
 int fileWrite(int fd, void* buffer, int size) {
 	struct File* f = fileOf(fd);
-	if (!f || !(f->flags & FILE_WRITE) || !f->device->write) {
+	if (!f || !f->device->write) {
 		lastError = EBADF;
 		return -1;
 	}

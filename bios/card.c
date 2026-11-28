@@ -24,6 +24,7 @@ _Static_assert(sizeof(struct Frame) == 128, "a directory frame is a sector");
 int cardTransfer(int port, int device, int op, int sector, uint8_t* buffer, uint8_t* flag);
 
 static struct Frame dir[2][15];
+static bool dirRead[2];  // the directory above is the card's (until a new card or an error)
 static int buOperation[2];  // 1 info, 4 the directory, 0 none (a game's own low-level call)
 static int autoFormat;
 static uint8_t buffer[2][128];
@@ -38,31 +39,50 @@ static void checksum(uint8_t* s) {
 	s[127] = c;
 }
 
-static bool sectorRead(int device, int sector, uint8_t* to) {
+// A sector moved with interrupts off (the vertical blank's pad reads would cut into it), ending with
+// the card's own event as each low-level transfer does.
+static bool sectorMove(int device, int op, int sector, uint8_t* data) {
 	uint8_t flag;
-	for (int tries = 0; tries < 3; tries++) {
-		if (cardTransfer(portOf(device), device, 2, sector, to, &flag) > 0) return true;
-	}
-	return false;
+	uint32_t sr = interruptsOff();
+	bool ok = false;
+	for (int tries = 0; tries < 3 && !ok; tries++) ok = cardTransfer(portOf(device), device, op, sector, data, &flag) > 0;
+	interruptsBack(sr);
+	deliverEvent(EVENT_HWCARD, ok ? 0x0004 : 0x8000);
+	return ok;
+}
+
+static bool sectorRead(int device, int sector, uint8_t* to) {
+	return sectorMove(device, 2, sector, to);
 }
 
 static bool sectorWrite(int device, int sector, uint8_t* from) {
-	uint8_t flag;
-	for (int tries = 0; tries < 3; tries++) {
-		if (cardTransfer(portOf(device), device, 4, sector, from, &flag) > 0) return true;
-	}
-	return false;
+	return sectorMove(device, 4, sector, from);
 }
 
 // The directory read in: false without a formatted card.
 static bool loadDirectory(int device) {
 	int port = portOf(device);
 	uint8_t* b = buffer[port];
+	dirRead[port] = false;
 	if (!sectorRead(device, 0, b) || b[0] != 'M' || b[1] != 'C') return false;
 	for (int i = 0; i < 15; i++) {
 		if (!sectorRead(device, i + 1, (uint8_t*) &dir[port][i])) return false;
 	}
+	dirRead[port] = true;
 	return true;
+}
+
+static bool format(int device);
+
+// The card checked (its first sector) and its directory read when it isn't yet.
+static bool checkCard(int device) {
+	int port = portOf(device);
+	uint8_t* b = buffer[port];
+	if (!sectorRead(device, 0, b) || b[0] != 'M' || b[1] != 'C') {
+		dirRead[port] = false;
+		if (b[0] == 'M' || !autoFormat || !format(device)) return false;
+	}
+	return dirRead[port] || loadDirectory(device);
 }
 
 static bool saveFrame(int device, int index) {
@@ -118,6 +138,7 @@ void cardTimeout(void) {
 
 void cardNewError(void) {
 	int port = portOf(cardLastPort());
+	dirRead[port] = false;
 	if (buOperation[port]) unitEnd(port, 0x2000);
 }
 
@@ -192,7 +213,7 @@ static int sectorOf(int port, int first, uint32_t offset) {
 
 static int busOpen(struct File* f, const char* name, int mode) {
 	int port = portOf((int) f->deviceId);
-	if (!loadDirectory((int) f->deviceId)) {
+	if (!checkCard((int) f->deviceId)) {
 		f->error = EBUSY;
 		return -1;
 	}
@@ -272,7 +293,7 @@ static int busClose(struct File* f) {
 
 static int busErase(struct File* f, const char* name) {
 	int port = portOf((int) f->deviceId);
-	if (!loadDirectory((int) f->deviceId)) return 0;
+	if (!checkCard((int) f->deviceId)) return 0;
 	int i = findFile(port, name);
 	if (i < 0) return 0;
 	while (i >= 0 && i < 15) {
@@ -291,7 +312,7 @@ static int busFormat(struct File* f) {
 
 static int busRename(struct File* from, const char* oldName, struct File* to, const char* newName) {
 	int port = portOf((int) from->deviceId);
-	if (!loadDirectory((int) from->deviceId)) return 0;
+	if (!checkCard((int) from->deviceId)) return 0;
 	int i = findFile(port, oldName);
 	if (i < 0 || findFile(port, newName) >= 0) return 0;
 	memset(dir[port][i].name, 0, sizeof dir[port][i].name);
@@ -319,7 +340,7 @@ static struct DirEntry* busNext(struct File* f, struct DirEntry* out) {
 
 static struct DirEntry* busFirst(struct File* f, const char* pattern, struct DirEntry* out) {
 	listPort = portOf((int) f->deviceId);
-	if (!loadDirectory((int) f->deviceId)) return NULL;
+	if (!checkCard((int) f->deviceId)) return NULL;
 	strncpy(listPattern, pattern && *pattern ? pattern : "*", sizeof listPattern - 1);
 	listNext = 0;
 	return busNext(f, out);

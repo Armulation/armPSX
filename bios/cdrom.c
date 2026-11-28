@@ -74,7 +74,7 @@ static void cdStop(void) {
 // Sectors read (2048 bytes each), the CD's interrupts kept to this; false on an error.
 int cdReadSectors(uint32_t lba, int count, void* buffer) {
 	uint8_t* to = buffer;
-	bool critical = enterCritical();
+	uint32_t sr = interruptsOff();
 	bool ok = false;
 	for (int attempt = 0; attempt < 3 && !ok; attempt++) {
 		uint8_t mode = 0x80;
@@ -92,19 +92,19 @@ int cdReadSectors(uint32_t lba, int count, void* buffer) {
 		ok = done == count;
 	}
 	cdError = ok ? 0 : 1;
-	if (critical) leaveCritical();
+	interruptsBack(sr);
 	return ok;
 }
 
 int cdInit(void) {
-	bool critical = enterCritical();
+	uint32_t sr = interruptsOff();
 	cdIndex(1);
 	CD_REG(3) = 0x1f;
 	CD_REG(2) = 0x1f;
 	cdIndex(0);
 	CD_REG(3) = 0;
 	bool ok = cdLong(0x0a, NULL, 0);
-	if (critical) leaveCritical();
+	interruptsBack(sr);
 	addCdDevice();
 	return ok;
 }

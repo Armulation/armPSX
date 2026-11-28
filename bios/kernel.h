@@ -207,6 +207,18 @@ extern struct Configuration configuration;
 #define FILES 16
 #define DEVICES 10
 
+// Interrupts off (and back as they were) without a syscall, so it works inside exception handlers too.
+static inline uint32_t interruptsOff(void) {
+	uint32_t sr;
+	__asm__ volatile("mfc0 %0, $12\n\tnop" : "=r"(sr));
+	__asm__ volatile("mtc0 %0, $12\n\tnop\n\tnop" : : "r"(sr & ~0x401u) : "memory");
+	return sr;
+}
+
+static inline void interruptsBack(uint32_t sr) {
+	__asm__ volatile("mtc0 %0, $12\n\tnop\n\tnop" : : "r"(sr) : "memory");
+}
+
 /* start.S */
 void exceptionHandler(void);
 void returnFromException(void) __attribute__((noreturn));
