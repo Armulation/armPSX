@@ -83,13 +83,25 @@ void retro_get_system_info(struct retro_system_info* info) {
 #endif
 }
 
+static int scaleOption(void);
+
+// The GPU renderer's internal resolution the frontend's framebuffer was last sized for.
+static int sizedScale;
+
 void retro_get_system_av_info(struct retro_system_av_info* info) {
 	bool pal = psx && psx->pal;
 	info->geometry.base_width = 320;
 	info->geometry.base_height = pal ? 288 : 240;
 	int scale = psx && psx->softScale > 1 ? psx->softScale : 1;
-	info->geometry.max_width = hw.context_type ? 1024 * 16 : 768 * scale;
-	info->geometry.max_height = hw.context_type ? 576 * 16 : 576 * scale;
+	// (a GPU renderer's at its internal resolution: the frontend makes its framebuffer this large, and
+	// many GPUs can't make one at 16x)
+	if (hw.context_type) {
+		scale = scaleOption();
+		scale = scale < 1 ? 1 : scale > 16 ? 16 : scale;
+		sizedScale = scale;
+	}
+	info->geometry.max_width = 768 * scale;
+	info->geometry.max_height = 576 * scale;
 	info->geometry.aspect_ratio = 4.0f / 3.0f;
 	// Mednafen's rates: 53693182 / (3412.5 * 262.5) NTSC, 53203425 / (3405 * 312.5) PAL
 	info->timing.fps = pal ? 53203425.0 / (3405.0 * 312.5) : 53693182.0 / (3412.5 * 262.5);
@@ -1376,7 +1388,13 @@ void retro_run(void) {
 	cardFrame();
 	padRumble();
 	if (psx->gpuGl) {
-		if (scaleOption() != glScale) {
+		if (scaleOption() > sizedScale) {
+			// A larger framebuffer first: the frontend makes the context again, the renderer starting at
+			// the new scale
+			struct retro_system_av_info info;
+			retro_get_system_av_info(&info);
+			environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &info);
+		} else if (psx->gpuGl && scaleOption() != glScale) {
 			// The renderer again at the new scale, on the same context
 			gpuGlStop(psx);
 			char error[256] = "";
@@ -1405,7 +1423,7 @@ void retro_run(void) {
 		glrPictureFramebuffer(glr, &w, &h);
 		float ratio = aspect(w, h);
 		if (w != lastW || h != lastH || ratio != lastAspect) {
-			struct retro_game_geometry g = { w, h, 1024 * 16, 576 * 16, ratio };
+			struct retro_game_geometry g = { w, h, 768 * sizedScale, 576 * sizedScale, ratio };
 			lastAspect = ratio;
 			environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
 			lastW = w;
