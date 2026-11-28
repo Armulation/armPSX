@@ -312,8 +312,8 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Smooths the color blocks in 24-bit movies. Software needs Software Picture Depth at 24-bit.", NULL, "video", OFF_ON, "Off" },
 
 	{ "armpsx_resolution", "Internal Resolution", NULL,
-		"Above 8x needs a large GPU. The software renderer goes up to 4x, on one thread, and applies it when a game "
-		"next starts.",
+		"Above 8x needs a large GPU. The software renderer goes up to 4x, drawing on all of the device's cores but "
+		"one, and applies it when a game next starts.",
 		NULL, "video",
 		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "5x", NULL }, { "6x", NULL }, { "7x", NULL }, { "8x", NULL },
 		  { "10x", NULL }, { "12x", NULL }, { "16x", NULL }, { NULL, NULL } },
