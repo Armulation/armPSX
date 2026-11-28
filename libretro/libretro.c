@@ -624,6 +624,8 @@ static void textureFolders(void) {
 }
 
 // The GL renderer's drawing options.
+static void pictureWhereShown(void);
+
 static void glOptions(void) {
 	if (!psx || !psx->gpuGl) return;
 	textureFolders();
@@ -637,6 +639,7 @@ static void glOptions(void) {
 	int samples = msaa ? atoi(msaa) : 0;
 	options |= (samples == 2 ? 1 : samples == 4 ? 2 : samples == 8 ? 3 : 0) << GLR_MSAA_SHIFT;
 	gpuGlPost(psx, glOptionsAt, (void*) (intptr_t) options);
+	pictureWhereShown();
 }
 
 // A 24-bit picture (XRGB8888) with its color smoothed: each pixel's brightness with its and its
@@ -815,11 +818,14 @@ static struct {
 	void (*WaitSync)(void*, unsigned, uint64_t);
 	void (*DeleteSync)(void*);
 	void (*Flush)(void);
+	void (*GetFramebufferAttachmentParameteriv)(unsigned, unsigned, unsigned, int*);
 } fgl;
 
 #define FGL(name) (*(void**) &fgl.name = glProc("gl" #name), fgl.name != NULL)
 
 static bool loadShowGl(void) {
+	// (optional: without it the picture is copied in)
+	FGL(GetFramebufferAttachmentParameteriv);
 	return FGL(GenFramebuffers) && FGL(DeleteFramebuffers) && FGL(BindFramebuffer) && FGL(FramebufferTexture2D) &&
 	       FGL(BlitFramebuffer) && FGL(FenceSync) && FGL(WaitSync) && FGL(DeleteSync) && FGL(Flush);
 }
@@ -1007,26 +1013,54 @@ static void waitShared(struct Glr* glr, void* sync) {
 	glrWaitShared(glr, sync);
 }
 
+static void pictureInto(struct Glr* glr, void* arg) {
+	struct SharedPicture* picture = arg;
+	picture->sync = glrPictureInto(glr, picture->texture);
+}
+
+static void pictureLater(struct Glr* glr, void* later) {
+	glrPictureLater(glr, later != NULL);
+}
+
+// The picture made where it's shown, when the frontend's framebuffer is a texture the renderer's
+// context shares.
+static void pictureWhereShown(void) {
+	gpuGlPost(psx, pictureLater, shared && fgl.GetFramebufferAttachmentParameteriv ? (void*) 1 : NULL);
+}
+
 enum {
 	GL_READ_FRAMEBUFFER = 0x8CA8, GL_DRAW_FRAMEBUFFER = 0x8CA9, GL_FRAMEBUFFER = 0x8D40, GL_COLOR_ATTACHMENT0 = 0x8CE0,
 	GL_TEXTURE_2D = 0x0DE1, GL_COLOR_BUFFER_BIT = 0x4000, GL_NEAREST = 0x2600, GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117,
+	GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE = 0x8CD0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME = 0x8CD1, GL_TEXTURE = 0x1702,
 };
 
 // The picture the renderer's thread finished, copied into the frontend's framebuffer bottom row
 // first; the renderer draws on once the copy is done.
 static void showShared(int w, int h) {
 	struct SharedPicture picture;
+	unsigned framebuffer = (unsigned) hw.get_current_framebuffer();
+	// Drawn straight into the texture behind the frontend's framebuffer, when there is one
+	int type = 0, name = 0;
+	if (fgl.GetFramebufferAttachmentParameteriv) {
+		fgl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+		fgl.GetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+		if (type == GL_TEXTURE) fgl.GetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+	}
+	if (name) {
+		picture.texture = (unsigned) name;
+		gpuGlRun(psx, pictureInto, &picture);
+		fgl.WaitSync(picture.sync, 0, UINT64_MAX);
+		fgl.DeleteSync(picture.sync);
+		return;
+	}
 	gpuGlRun(psx, pictureShared, &picture);
 	fgl.WaitSync(picture.sync, 0, UINT64_MAX);
 	fgl.DeleteSync(picture.sync);
-	unsigned framebuffer = (unsigned) hw.get_current_framebuffer();
 	fgl.BindFramebuffer(GL_READ_FRAMEBUFFER, showFb);
 	fgl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, picture.texture, 0);
 	fgl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
 	fgl.BlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 	fgl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-	gpuGlPost(psx, waitShared, fgl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
-	fgl.Flush();
 }
 
 // RAM and the scratchpad at their addresses, for achievements (the scratchpad is past RAM in their
@@ -1434,6 +1468,11 @@ void retro_run(void) {
 		if (shared) showShared(w, h);
 		else gpuGlRun(psx, show, &hw);
 		video_cb(pictureGiven ? RETRO_HW_FRAME_BUFFER_VALID : NULL, w, h, 0);
+		// (the renderer draws the next picture once the frontend has drawn this one)
+		if (shared) {
+			gpuGlPost(psx, waitShared, fgl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
+			fgl.Flush();
+		}
 		int n = spuSamples(audio);
 		if (n > 0) audio_batch_cb(audio, n);
 		return;

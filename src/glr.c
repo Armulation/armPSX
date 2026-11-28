@@ -151,7 +151,13 @@ struct Glr {
 	GLuint full, fullFb;  // downsampling: the picture at scale, before it's averaged down
 	int fullW, fullH;
 	GLuint draw, blit, vao, buffer;
-	GLint drawScale, drawZoom, drawVram, drawOptions, blitWords, blitVram, blitScale, blitKind, blitMask, blitRect;
+	GLint drawScale, drawZoom, drawVram, drawOptions, blitWords, blitVram, blitScale, blitKind, blitMask, blitRect, blitFlip;
+	// The picture made where the frontend asks for it (glrPictureInto): the last one's place and kind,
+	// until it is; and the framebuffer it's drawn into there
+	bool later, pending;
+	int32_t pictureX, pictureY;
+	bool picture24, pictureOff;
+	GLuint intoFb;
 	int options;  // GLR_* for the drawing
 	struct Vertex* vertices;
 	int vertexCount;
@@ -376,7 +382,7 @@ static const char* blitFragment =
 	"precision highp int;\n"
 	"uniform highp sampler2D uWords;\n"
 	"uniform highp sampler2D uVram;\n"
-	"uniform int uScale, uKind, uMask;\n"
+	"uniform int uScale, uKind, uMask, uFlip;\n"
 	"uniform ivec4 uRect;\n"
 	"out vec4 oColor;\n"
 	"int word(int x, int y) {\n"
@@ -392,6 +398,8 @@ static const char* blitFragment =
 	"}\n"
 	"void main() {\n"
 	"	ivec2 d = ivec2(gl_FragCoord.xy), uOrigin = uRect.xy, uSrc = uRect.zw;\n"
+	// (a picture drawn upside down, uFlip lines high)
+	"	if (uFlip > 0) d.y = uFlip - 1 - d.y;\n"
 	"	ivec2 size = ivec2(1024, 512) * uScale;\n"
 	"	if (uKind == 0) {\n"
 	"		vec4 w = texelFetch(uWords, d / uScale, 0);\n"
@@ -561,6 +569,7 @@ struct Glr* glrCreate(struct Gles* gles, int scale, char* error, size_t errorSiz
 	r->blitKind = gl->GetUniformLocation(r->blit, "uKind");
 	r->blitMask = gl->GetUniformLocation(r->blit, "uMask");
 	r->blitRect = gl->GetUniformLocation(r->blit, "uRect");
+	r->blitFlip = gl->GetUniformLocation(r->blit, "uFlip");
 
 	gl->GenVertexArrays(1, &r->vao);
 	gl->BindVertexArray(r->vao);
@@ -583,9 +592,9 @@ void glrDestroy(struct Glr* r) {
 	struct Gl* gl = &r->gl;
 	if (gl->DeleteProgram) {
 		GLuint textures[] = { r->target, r->sample, r->words, r->picture, r->full };
-		GLuint framebuffers[] = { r->targetFb, r->sampleFb, r->pictureFb, r->fullFb };
+		GLuint framebuffers[] = { r->targetFb, r->sampleFb, r->pictureFb, r->fullFb, r->intoFb };
 		gl->DeleteTextures(5, textures);
-		gl->DeleteFramebuffers(4, framebuffers);
+		gl->DeleteFramebuffers(r->intoFb ? 5 : 4, framebuffers);
 		if (r->depth) gl->DeleteRenderbuffers(1, &r->depth);
 		if (r->msaaColor) gl->DeleteRenderbuffers(1, &r->msaaColor);
 		if (r->msaaFb) gl->DeleteFramebuffers(1, &r->msaaFb);
@@ -1108,6 +1117,7 @@ static void useBlit(struct Glr* r, GLuint fb) {
 	gl->BindFramebuffer(GL_FRAMEBUFFER, fb);
 	gl->UseProgram(r->blit);
 	gl->Uniform1i(r->blitScale, r->scale);
+	gl->Uniform1i(r->blitFlip, 0);
 	gl->Uniform1i(r->blitWords, 1);
 	gl->Uniform1i(r->blitVram, 0);
 	gl->ActiveTexture(GL_TEXTURE0 + 1);
@@ -1312,6 +1322,35 @@ void glrStats(struct Glr* r, uint64_t stats[GLR_STATS]) {
 	memcpy(stats, r->stats, sizeof r->stats);
 }
 
+// The picture into framebuffer fb (flip lines high, upside down, unless 0), at scale.
+static void picturePass(struct Glr* r, GLuint fb, int flip) {
+	struct Gl* gl = &r->gl;
+	if (r->pictureOff) {
+		gl->BindFramebuffer(GL_FRAMEBUFFER, fb);
+		gl->ClearColor(0, 0, 0, 1);
+		gl->Clear(GL_COLOR_BUFFER_BIT);
+		return;
+	}
+	bool down = (r->options & GLR_DOWNSAMPLE) && r->scale > 1;
+	int w = down ? r->fullW : r->pictureW, h = down ? r->fullH : r->pictureH;
+	// The picture reads VRAM's image itself
+	useBlit(r, fb);
+	gl->BindTexture(GL_TEXTURE_2D, r->target);
+	gl->Viewport(0, 0, w, h);
+	gl->Uniform1i(r->blitKind, r->picture24 ? (r->options & GLR_CHROMA ? 4 : 3) : 2);
+	gl->Uniform1i(r->blitMask, 0);
+	gl->Uniform1i(r->blitFlip, flip);
+	gl->Uniform4iv(r->blitRect, 1, (const GLint[4]) { 0, 0, r->pictureX & 1023, r->pictureY & 511 });
+	gl->DrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+// The picture made now if it was left for later.
+static void pictureMade(struct Glr* r) {
+	if (!r->pending) return;
+	picturePass(r, r->pictureFb, 0);
+	r->pending = false;
+}
+
 void glrPicture(struct Glr* r, int32_t x, int32_t y, int32_t width, int32_t height, bool mode24, bool off) {
 	r->stats[GLR_FRAMES]++;
 	flush(r);
@@ -1342,20 +1381,11 @@ void glrPicture(struct Glr* r, int32_t x, int32_t y, int32_t width, int32_t heig
 		r->full = texture(gl, GL_RGBA8, r->fullW, r->fullH, GL_RGBA, GL_UNSIGNED_BYTE);
 		r->fullFb = framebuffer(gl, r->full);
 	}
-	if (off) {
-		gl->BindFramebuffer(GL_FRAMEBUFFER, r->pictureFb);
-		gl->ClearColor(0, 0, 0, 1);
-		gl->Clear(GL_COLOR_BUFFER_BIT);
-		return;
-	}
-	// The picture reads VRAM's image itself
-	useBlit(r, down ? r->fullFb : r->pictureFb);
-	gl->BindTexture(GL_TEXTURE_2D, r->target);
-	gl->Viewport(0, 0, width * s, height * s);
-	gl->Uniform1i(r->blitKind, mode24 ? (r->options & GLR_CHROMA ? 4 : 3) : 2);
-	gl->Uniform1i(r->blitMask, 0);
-	gl->Uniform4iv(r->blitRect, 1, (const GLint[4]) { 0, 0, x & 1023, y & 511 });
-	gl->DrawArrays(GL_TRIANGLES, 0, 3);
+	r->pictureX = x, r->pictureY = y, r->picture24 = mode24, r->pictureOff = off;
+	// (made where the frontend asks for it)
+	r->pending = r->later && !down;
+	if (r->pending) return;
+	picturePass(r, down ? r->fullFb : r->pictureFb, 0);
 	if (down) {
 		gl->BindFramebuffer(GL_FRAMEBUFFER, r->pictureFb);
 		gl->BindTexture(GL_TEXTURE_2D, r->full);
@@ -1368,6 +1398,7 @@ void glrPicture(struct Glr* r, int32_t x, int32_t y, int32_t width, int32_t heig
 void glrCrosshair(struct Glr* r, float x, float y, uint32_t color) {
 	struct Gl* gl = &r->gl;
 	if (!r->picture) return;
+	pictureMade(r);
 	int cx = (int) (x * (float) r->pictureW), cy = (int) (y * (float) r->pictureH);
 	int arm = r->pictureH / 40 + 2, thick = r->scale > 1 ? r->scale : 1;
 	gl->BindFramebuffer(GL_FRAMEBUFFER, r->pictureFb);
@@ -1387,8 +1418,29 @@ unsigned glrPictureFramebuffer(struct Glr* r, int* width, int* height) {
 	return r->pictureFb;
 }
 
+void glrPictureLater(struct Glr* r, bool later) {
+	r->later = later;
+}
+
+void* glrPictureInto(struct Glr* r, unsigned texture) {
+	struct Gl* gl = &r->gl;
+	if (!r->intoFb) gl->GenFramebuffers(1, &r->intoFb);
+	gl->BindFramebuffer(GL_FRAMEBUFFER, r->intoFb);
+	gl->FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+	if (r->pending) {
+		picturePass(r, r->intoFb, r->pictureH);
+		r->pending = false;
+	} else {
+		glrShow(r, r->intoFb, true);
+	}
+	void* sync = gl->FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	gl->Flush();
+	return sync;
+}
+
 unsigned glrPictureShared(struct Glr* r, void** sync) {
 	struct Gl* gl = &r->gl;
+	pictureMade(r);
 	*sync = gl->FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 	gl->Flush();
 	return r->picture;
@@ -1402,6 +1454,7 @@ void glrWaitShared(struct Glr* r, void* sync) {
 
 void glrShow(struct Glr* r, unsigned framebuffer, bool flip) {
 	struct Gl* gl = &r->gl;
+	pictureMade(r);
 	gl->BindFramebuffer(GL_READ_FRAMEBUFFER, r->pictureFb);
 	gl->BindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
 	gl->BlitFramebuffer(0, 0, r->pictureW, r->pictureH, 0, flip ? r->pictureH : 0, r->pictureW, flip ? 0 : r->pictureH,
@@ -1411,6 +1464,7 @@ void glrShow(struct Glr* r, unsigned framebuffer, bool flip) {
 
 void glrReadPicture(struct Glr* r, uint32_t* pixels) {
 	struct Gl* gl = &r->gl;
+	pictureMade(r);
 	gl->BindFramebuffer(GL_FRAMEBUFFER, r->pictureFb);
 	gl->PixelStorei(GL_PACK_ALIGNMENT, 4);
 	gl->ReadPixels(0, 0, r->pictureW, r->pictureH, GL_RGBA, GL_UNSIGNED_BYTE, pixels);

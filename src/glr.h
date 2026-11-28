@@ -82,6 +82,11 @@ void glrShow(struct Glr*, unsigned framebuffer, bool flip);
 // waits for before reading it. glrWaitShared has the renderer wait for that context's sync before
 // drawing on.
 unsigned glrPictureShared(struct Glr*, void** sync);
+// With later set, glrPicture leaves the picture to be made where it's shown: glrPictureInto draws it
+// (upside down, as the frontend has it) into a texture of a context sharing the renderer's, and
+// returns the sync that context waits for. Anything else reading the picture makes it first.
+void glrPictureLater(struct Glr*, bool later);
+void* glrPictureInto(struct Glr*, unsigned texture);
 void glrWaitShared(struct Glr*, void* sync);
 // Counts of what the renderer asked of GL (for tests).
 enum { GLR_FRAMES, GLR_FLUSHES, GLR_DRAWS, GLR_VERTICES, GLR_SYNCS, GLR_FILLS, GLR_COPIES, GLR_UPLOADS, GLR_STATS };
