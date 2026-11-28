@@ -186,7 +186,7 @@ static int padByte(struct Pad* d, uint8_t in, uint8_t* out) {
 		if (in != 0x01) {
 			d->phase = -1;
 		} else {
-			d->tx[0] = 0x41;
+			d->tx[0] = d->dualAnalog ? 0x73 : 0x41;
 			d->txPos = 0;
 			d->txCount = 1;
 			d->phase++;
@@ -199,8 +199,9 @@ static int padByte(struct Pad* d, uint8_t in, uint8_t* out) {
 		if (in == 0x42) {
 			d->tx[1] = 0xFF ^ (uint8_t) d->buttons;
 			d->tx[2] = 0xFF ^ (uint8_t) (d->buttons >> 8);
+			memcpy(&d->tx[3], d->axes, 4);
 			d->txPos = 0;
-			d->txCount = 3;
+			d->txCount = d->dualAnalog ? 7 : 3;
 		} else {
 			d->phase = -1;
 			d->txPos = 0;
@@ -473,6 +474,7 @@ void sioPowerPads(struct Psx* p) {
 		memset(d, 0, sizeof *d);
 		d->buttons = keep.buttons;
 		d->dualShock = keep.dualShock;
+		d->dualAnalog = keep.dualAnalog;
 		d->mouse = keep.mouse;
 		d->negcon = keep.negcon;
 		d->gun = keep.gun;

@@ -47,6 +47,7 @@ static float lastAspect;
 #define PAD_POPN RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 1)
 #define PAD_TRAIN RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 2)
 #define PAD_JOGCON RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1)
+#define PAD_DUALANALOG RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 3)
 static unsigned padKind[8] = { PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL };
 static struct retro_rumble_interface rumble;
 // Each Densha de Go! controller's handles: power N, P1-P5 (0-5); brake released, B1-B8, emergency (0-9)
@@ -360,7 +361,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		{ { "Off", NULL }, { "Port 1", NULL }, { "Port 2", NULL }, { "Both", NULL }, { NULL, NULL } }, "Off" },
 	{ "armpsx_rumble_bias", "Rumble Bias", NULL, "The large motor's weakest strength.", NULL, "input",
 		{ { "0%", NULL }, { "10%", NULL }, { "20%", NULL }, { "30%", NULL }, { "40%", NULL }, { "50%", NULL }, { NULL, NULL } }, "0%" },
-	{ "armpsx_deadzone", "Analog Deadzone", NULL, "DualShock sticks, the NeGcon twist and the Jogcon wheel.", NULL, "input",
+	{ "armpsx_deadzone", "Analog Deadzone", NULL, "The DualShock and Dual Analog sticks, the NeGcon twist and the Jogcon wheel.", NULL, "input",
 		{ { "0%", NULL }, { "5%", NULL }, { "10%", NULL }, { "15%", NULL }, { "20%", NULL }, { "25%", NULL }, { "30%", NULL }, { NULL, NULL } },
 		"0%" },
 	{ "armpsx_sensitivity", "Analog Sensitivity", NULL, NULL, NULL, "input",
@@ -462,6 +463,7 @@ void retro_set_environment(retro_environment_t cb) {
 	static const struct retro_controller_description pads[] = {
 		{ "PlayStation Controller", PAD_DIGITAL },
 		{ "DualShock", PAD_DUALSHOCK },
+		{ "Dual Analog", PAD_DUALANALOG },
 		{ "PlayStation Mouse", PAD_MOUSE },
 		{ "NeGcon", PAD_NEGCON },
 		{ "GunCon", PAD_GUNCON },
@@ -471,7 +473,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "Jogcon", PAD_JOGCON },
 	};
 	static const struct retro_controller_info ports[] = {
-		{ pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { NULL, 0 },
+		{ pads, 10 }, { pads, 10 }, { pads, 10 }, { pads, 10 }, { pads, 10 }, { pads, 10 }, { pads, 10 }, { pads, 10 }, { NULL, 0 },
 	};
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) ports);
 	optionsGive(cb, &options);
@@ -491,6 +493,7 @@ static void setKind(struct Pad* d, unsigned kind) {
 	d->gun = kind == PAD_GUNCON;
 	d->justifier = kind == PAD_JUSTIFIER;
 	d->jogcon = kind == PAD_JOGCON;
+	d->dualAnalog = kind == PAD_DUALANALOG;
 }
 
 // Each player's controller: the digital pad unless another is chosen.
@@ -1112,7 +1115,7 @@ static uint16_t readPad(unsigned port) {
 	}
 	const char* dpad = option("armpsx_analog_dpad");
 	const struct Pad* d = sioPlayer(psx, (int) port);
-	if (dpad && !strcmp(dpad, "On") && !(d->dualShock && d->analogMode)) {
+	if (dpad && !strcmp(dpad, "On") && !(d->dualShock && d->analogMode) && !d->dualAnalog) {
 		int x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
 		int y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
 		if (y < -16384) buttons |= 1 << 4;
@@ -1139,13 +1142,18 @@ static uint8_t padAxis(unsigned port, unsigned stick, unsigned axis) {
 	return (uint8_t) (((v + 32768) * 255 + 32767) / 65535);
 }
 
-// A DualShock's sticks, and its Analog button: L3 and R3 held about a second (when that's on).
-static void readDualShock(unsigned port, struct Pad* d) {
-	static int held[8];
+// A DualShock's or Dual Analog's sticks.
+static void readSticks(unsigned port, struct Pad* d) {
 	d->axes[0][0] = padAxis(port, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X);
 	d->axes[0][1] = padAxis(port, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y);
 	d->axes[1][0] = padAxis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
 	d->axes[1][1] = padAxis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+}
+
+// A DualShock's, and its Analog button: L3 and R3 held about a second (when that's on).
+static void readDualShock(unsigned port, struct Pad* d) {
+	static int held[8];
+	readSticks(port, d);
 	struct retro_variable combo = { "armpsx_analog_combo", NULL };
 	bool on = !environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &combo) || !combo.value || strcmp(combo.value, "Off");
 	held[port] = on && (d->buttons & 6) == 6 ? held[port] + 1 : 0;
@@ -1289,6 +1297,7 @@ void retro_run(void) {
 		if (padKind[port] == PAD_POPN) d->buttons |= 0x00E0;
 		if (padKind[port] == PAD_TRAIN) d->buttons = readTrain(port, d->buttons);
 		if (d->dualShock) readDualShock(port, d);
+		if (d->dualAnalog) readSticks(port, d);
 		if (d->mouse) readMouse(port, d);
 		if (d->negcon) readNegcon(port, d);
 		// (a Jogcon's wheel turned as far as the left stick is, a full turn of the stick 128 steps either way)

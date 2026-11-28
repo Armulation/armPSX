@@ -383,6 +383,7 @@ int main(int argc, char** argv) {
 		p->sio.pad[0].gun = !strcmp(getenv("PSXRUN_PAD"), "gun");
 		p->sio.pad[0].justifier = !strcmp(getenv("PSXRUN_PAD"), "justifier");
 		p->sio.pad[0].jogcon = !strcmp(getenv("PSXRUN_PAD"), "jogcon");
+		p->sio.pad[0].dualAnalog = !strcmp(getenv("PSXRUN_PAD"), "dualanalog");
 		p->sio.pad[0].twist = 128;
 	}
 	// PSXRUN_DUALSHOCK=1: a DualShock in port 1 (PSXRUN_ANALOG=1: in analog mode), sticks centred

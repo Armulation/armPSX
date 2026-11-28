@@ -120,6 +120,7 @@ struct Gpu {
 struct Pad {
 	uint16_t buttons;     // pressed bits in the pad's order (bit 0 Select ... bit 15 Square)
 	bool dualShock;       // a DualShock (SCPH-1200) rather than the digital pad
+	bool dualAnalog;      // a Dual Analog (SCPH-1180): the sticks always read, no configuration commands
 	uint8_t axes[2][2];   // the DualShock's sticks, right then left, x then y (0-255, 128 centred)
 	bool analogButton;    // its Analog button held
 	// The DualShock's own state (Mednafen's dualshock.cpp): analog mode and its lock, the
