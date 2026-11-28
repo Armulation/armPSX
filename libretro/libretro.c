@@ -967,6 +967,16 @@ static void showShared(int w, int h) {
 	fgl.Flush();
 }
 
+// RAM and the scratchpad at their addresses, for achievements (the scratchpad is past RAM in their
+// addresses, so it needs the map)
+static void giveMemoryMap(void) {
+	static struct retro_memory_descriptor descriptors[2];
+	descriptors[0] = (struct retro_memory_descriptor) { RETRO_MEMDESC_SYSTEM_RAM, psx->ram, 0, 0x00000000, 0, 0, psx->ramMask + 1, NULL };
+	descriptors[1] = (struct retro_memory_descriptor) { RETRO_MEMDESC_SYSTEM_RAM, psx->scratch, 0, 0x1F800000, 0, 0, sizeof psx->scratch, NULL };
+	static struct retro_memory_map map = { descriptors, 2 };
+	environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
+}
+
 bool retro_load_game(const struct retro_game_info* game) {
 	if (!game || !game->path) return false;
 	// The picture in 16 bits unless 24 are asked for: half the bytes for the frontend to take
@@ -1046,6 +1056,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	const char* ram = option("armpsx_ram");
 	psxRam8(psx, ram && !strcmp(ram, "8 MB"));
 	psxReset(psx);
+	giveMemoryMap();
 	psx->fastBoot = psx->disc && isOn("armpsx_fast_boot");
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble)) rumble.set_rumble_state = NULL;
 	struct retro_variable renderer = { "armpsx_renderer", NULL };
