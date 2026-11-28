@@ -35,10 +35,13 @@ static void heapInit(struct Heap* h, void* start, size_t size) {
 	if (h->start < h->end) *h->start = 0;
 }
 
-// The space from p to the heap's end as one free block: a block's size, or FREE_END when it is too
-// small for a header.
+// Past the end of RAM: the words there are mirrors of the kernel's, so no heap word is kept there
+static bool pastRam(uint32_t* p) {
+	return ((uintptr_t) p & 0x1fffffff) >= (uint32_t) globals60.ramSize << 20;
+}
+
 static void heapEndAt(struct Heap* h, uint32_t* p) {
-	if (p < h->end) *p = FREE_END;
+	if (p < h->end && !pastRam(p)) *p = FREE_END;
 }
 
 static void* heapAlloc(struct Heap* h, size_t n) {
@@ -46,11 +49,11 @@ static void* heapAlloc(struct Heap* h, size_t n) {
 	if (h->fresh && h->start < h->end) *h->start = FREE_END;
 	h->fresh = false;
 	for (uint32_t* p = h->start; p && p < h->end;) {
-		uint32_t w = *p;
+		uint32_t w = pastRam(p) ? FREE_END : *p;
 		if (w == 0 || w == FREE_END) {
 			// The end: the block goes here when the heap has room for it
 			if ((uintptr_t) (h->end - p) * 4 < need + 4) return NULL;
-			*p = need;
+			if (!pastRam(p)) *p = need;
 			heapEndAt(h, p + 1 + need / 4);
 			return p + 1;
 		}
@@ -84,7 +87,7 @@ static void* heapAlloc(struct Heap* h, size_t n) {
 
 static void heapFree(struct Heap* h, void* ptr) {
 	uint32_t* p = (uint32_t*) ptr - 1;
-	if (!ptr || ((uintptr_t) ptr & 3) || p < h->start || p >= h->end) return;
+	if (!ptr || ((uintptr_t) ptr & 3) || p < h->start || p >= h->end || pastRam(p)) return;
 	*p |= 1;
 }
 

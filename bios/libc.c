@@ -2,12 +2,13 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * The C library calls the kernel's A0 table gives games. Lengths are signed: one of zero or less does
- * nothing (games pass negative ones). */
+ * nothing (games pass negative ones), and so does a null destination. */
 
 #include <stdarg.h>
 #include "kernel.h"
 
 void* memcpy(void* dst, const void* src, size_t n) {
+	if (!dst) return NULL;
 	if ((int) n <= 0) return dst;
 	uint8_t* d = dst;
 	const uint8_t* s = src;
@@ -22,6 +23,7 @@ void* memcpy(void* dst, const void* src, size_t n) {
 }
 
 void* memset(void* dst, int c, size_t n) {
+	if (!dst) return NULL;
 	if ((int) n <= 0) return dst;
 	uint8_t* d = dst;
 	if (!(((uintptr_t) d | n) & 3)) {
@@ -34,6 +36,7 @@ void* memset(void* dst, int c, size_t n) {
 }
 
 void* memmove(void* dst, const void* src, size_t n) {
+	if (!dst) return NULL;
 	if ((int) n <= 0) return dst;
 	uint8_t* d = dst;
 	const uint8_t* s = src;
