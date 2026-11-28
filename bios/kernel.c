@@ -12,75 +12,80 @@ static uint32_t exceptionStack[0x600];
 void* exceptionStackTop = exceptionStack + 0x600;
 static struct JmpBuf defaultExit;
 
-// ---- Heaps: the kernel's (for its tables) and the user's (InitHeap, malloc). First fit, freed blocks
-// merged with their neighbours.
+// ---- Heaps: the kernel's (for its tables) and the user's (InitHeap, malloc). Blocks lie one after
+// another from the heap's start, each after a word with its size; free sets that word's bit 0 and
+// FREE_END marks where the blocks end. A free block that fits is taken before anything after it is
+// looked at: games write past their blocks, and free pointers malloc didn't give them.
 
-struct Block {
-	struct Block* next;
-	uint32_t size;  // bytes, with this header
-};
+#define FREE_END 0xfffffffeu
 
 struct Heap {
-	struct Block* free;
-	uintptr_t start, end;  // set by InitHeap, laid out by the first allocation
+	uint32_t* start;
+	uint32_t* end;
 };
 
 static struct Heap kernelHeap, userHeap;
-static uint8_t kernelArena[0x2000] __attribute__((aligned(8)));
+static uint8_t kernelArena[0x2000] __attribute__((aligned(4)));
 
-// Only the first word of the heap is written here: games call InitHeap over data they still use
 static void heapInit(struct Heap* h, void* start, size_t size) {
-	h->free = NULL;
-	h->start = ((uintptr_t) start + 7) & ~7u;
-	h->end = ((uintptr_t) start + size) & ~7u;
-	*(uint32_t*) ((uintptr_t) start & ~3u) = 0;
+	h->start = (uint32_t*) (((uintptr_t) start + 3) & ~3u);
+	h->end = (uint32_t*) (((uintptr_t) start + size) & ~3u);
+	if (h->start < h->end) *h->start = 0;
 }
 
-static void heapLayOut(struct Heap* h) {
-	if (!h->start) return;
-	if (h->end > h->start && h->end - h->start >= 16) {
-		h->free = (struct Block*) h->start;
-		h->free->next = NULL;
-		h->free->size = (uint32_t) (h->end - h->start);
-	}
-	h->start = 0;
+// The space from p to the heap's end as one free block: a block's size, or FREE_END when it is too
+// small for a header.
+static void heapEndAt(struct Heap* h, uint32_t* p) {
+	if (p < h->end) *p = FREE_END;
 }
 
 static void* heapAlloc(struct Heap* h, size_t n) {
-	heapLayOut(h);
-	uint32_t need = (uint32_t) ((n + sizeof(struct Block) + 7) & ~7u);
-	for (struct Block **p = &h->free, *b; (b = *p); p = &b->next) {
-		if (b->size < need) continue;
-		if (b->size - need >= 16) {
-			struct Block* rest = (struct Block*) ((uint8_t*) b + need);
-			rest->next = b->next;
-			rest->size = b->size - need;
-			*p = rest;
-			b->size = need;
-		} else {
-			*p = b->next;
+	uint32_t need = n ? (uint32_t) ((n + 3) & ~3u) : 4;
+	for (uint32_t* p = h->start; p && p < h->end;) {
+		uint32_t w = *p;
+		if (w == 0 || w == FREE_END) {
+			// The end: the block goes here when the heap has room for it
+			if ((uintptr_t) (h->end - p) * 4 < need + 4) return NULL;
+			*p = need;
+			heapEndAt(h, p + 1 + need / 4);
+			return p + 1;
 		}
-		return b + 1;
+		uint32_t size = w & ~3u;
+		uint32_t* next = p + 1 + size / 4;
+		if (next > h->end || next <= p) return NULL;
+		if (w & 1) {
+			// Free blocks merged with the free ones after them, until it fits
+			while (size < need && next < h->end && (*next & 1) && *next != FREE_END) {
+				uint32_t more = *next & ~3u;
+				uint32_t* after = next + 1 + more / 4;
+				if (after > h->end || after <= next) break;
+				size += 4 + more;
+				next = after;
+				*p = size | 1;
+			}
+			if (size >= need) {
+				if (size - need >= 8) {
+					*p = need;
+					p[1 + need / 4] = (size - need - 4) | 1;
+				} else {
+					*p = size;
+				}
+				return p + 1;
+			}
+		}
+		p = next;
 	}
 	return NULL;
 }
 
 static void heapFree(struct Heap* h, void* ptr) {
-	if (!ptr) return;
-	heapLayOut(h);
-	struct Block* b = (struct Block*) ptr - 1;
-	struct Block **p = &h->free, *prev = NULL;
-	while (*p && *p < b) prev = *p, p = &(*p)->next;
-	b->next = *p;
-	*p = b;
-	if (b->next && (uint8_t*) b + b->size == (uint8_t*) b->next) {
-		b->size += b->next->size;
-		b->next = b->next->next;
-	}
-	if (prev && (uint8_t*) prev + prev->size == (uint8_t*) b) {
-		prev->size += b->size;
-		prev->next = b->next;
-	}
+	uint32_t* p = (uint32_t*) ptr - 1;
+	if (!ptr || ((uintptr_t) ptr & 3) || p < h->start || p >= h->end) return;
+	*p |= 1;
+}
+
+static size_t heapSize(void* ptr) {
+	return ((uint32_t*) ptr)[-1] & ~3u;
 }
 
 void* kmalloc(size_t n) {
@@ -115,11 +120,11 @@ static void* realloc(void* p, size_t n) {
 		free(p);
 		return NULL;
 	}
-	struct Block* b = (struct Block*) p - 1;
-	if (b->size - sizeof(struct Block) >= n) return p;
+	size_t have = heapSize(p);
+	if (have >= n) return p;
 	void* q = malloc(n);
 	if (q) {
-		memcpy(q, p, b->size - sizeof(struct Block));
+		memcpy(q, p, have);
 		free(p);
 	}
 	return q;
