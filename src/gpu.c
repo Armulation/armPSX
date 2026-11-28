@@ -1207,7 +1207,39 @@ static void jobRows(struct Psx* p, int type, const uint32_t* w, uint32_t cc, uin
 	}
 }
 
+// A flip to the other buffer: whether the one now shown was drawn whole, and whether the next is
+// skipped (once a frame at most).
+static void decideSkip(struct Psx* p) {
+	if (p->skipDecided == p->frames + 1) return;
+	p->skipDecided = p->frames + 1;
+	p->shownDrawn = !p->skippedAny;
+	p->skippedAny = false;
+	p->skipRun = p->skipActive ? p->skipRun + 1 : 0;
+	p->skipActive = p->frameSkip < 0 ? p->skipAdvice && p->skipRun < 3 : p->skipRun < p->frameSkip;
+}
+
+// A drawing left out while skipping: one whose drawing area starts outside the buffer shown (or
+// any, interlaced, where games draw into the one shown).
+static bool skipDrawing(struct Psx* p) {
+	const struct Gpu* g = &p->gpu;
+	if (!(g->displayMode & 0x20)) {
+		static const uint32_t widths[4] = { 256, 320, 512, 640 };
+		uint32_t w = (g->displayMode & 0x40) ? 368 : widths[g->displayMode & 3], h = g->vEnd - g->vStart;
+		if (g->displayMode & 0x10) w = w * 3 / 2;
+		if ((uint32_t) (g->clipX0 - g->displayX) < w && (uint32_t) (g->clipY0 - g->displayY) < h) return false;
+	}
+	p->skippedAny = true;
+	return true;
+}
+
 static void queueJob(struct Psx* p, int type, const uint32_t* w, int len, uint32_t cc) {
+	if (p->skipActive || p->skipPrimitive) {
+		if (type == JOB_COMMAND) p->skipPrimitive = p->skipActive && cc >= 0x20 && cc < 0x80 && skipDrawing(p);
+		if (p->skipPrimitive && (type == JOB_COMMAND || type == JOB_QUAD || type == JOB_POLYLINE || type == JOB_POLYLINE_END)) {
+			p->gpu.pgxpCount = 0;
+			return;
+		}
+	}
 	if (p->gpuGl) glJob(p, type, w, len, cc);
 	struct GpuThread* t = p->gpuThread;
 	if (!t) return;
@@ -2083,6 +2115,7 @@ void gpuWrite(struct Psx* p, uint32_t address, uint32_t v) {
 	case 0x03: g->displayOff = v & 1; break;
 	case 0x04: g->dmaControl = v & 3; break;
 	case 0x05:
+		if (p->frameSkip && ((v & 0x3FE) != g->displayX || ((v >> 10) & 0x1FF) != g->displayY)) decideSkip(p);
 		g->displayX = v & 0x3FE;
 		g->displayY = (v >> 10) & 0x1FF;
 		break;

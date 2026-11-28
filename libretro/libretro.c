@@ -255,6 +255,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		{ { "50%", NULL }, { "75%", NULL }, { "100%", NULL }, { "125%", NULL }, { "150%", NULL }, { "175%", NULL }, { "200%", NULL },
 		  { "250%", NULL }, { "300%", NULL }, { "350%", NULL }, { "400%", NULL }, { NULL, NULL } },
 		"100%" },
+	{ "armpsx_frame_skip", "Frame Skip", NULL,
+		"Leaves out drawing frames to keep up: Auto when the sound is about to run short, or this many "
+		"after each frame drawn. Fast and Balanced only, not in netplay.",
+		NULL, "system", { { "Off", NULL }, { "Auto", NULL }, { "1", NULL }, { "2", NULL }, { "3", NULL }, { NULL, NULL } }, "Off" },
 	{ "armpsx_region", "Region", NULL, "Auto takes it from the disc. Applies when a game next starts.", NULL, "system",
 		{ { "Auto", NULL }, { "NTSC-U", "NTSC-U (America)" }, { "NTSC-J", "NTSC-J (Japan)" }, { "PAL", "PAL (Europe)" }, { NULL, NULL } }, "Auto" },
 	{ "armpsx_bios", "BIOS", NULL,
@@ -417,6 +421,7 @@ static bool showOptions(void) {
 		bool show;
 	} shown[] = {
 		{ "armpsx_draw_threads", !gpu && !optionSet("armpsx_mode", "Exact") },
+		{ "armpsx_frame_skip", !optionSet("armpsx_mode", "Exact") },
 		{ "armpsx_colors", !gpu },
 		{ "armpsx_crop", !gpu },
 		{ "armpsx_resolution", gpu },
@@ -653,9 +658,34 @@ static void rotation(void) {
 	if (r != rotationSet && environ_cb(RETRO_ENVIRONMENT_SET_ROTATION, &r)) rotationSet = r;
 }
 
+// Frame skip's Auto: the frontend's sound buffer running low. Never in netplay, where it would
+// leave the players' VRAM different.
+static bool soundActive, soundShort, netplaySeen;
+static unsigned soundFull = 100;
+
+static void soundBufferStatus(bool active, unsigned occupancy, bool underrunLikely) {
+	soundActive = active;
+	soundFull = occupancy;
+	soundShort = underrunLikely;
+}
+
+static void frameSkip(void) {
+	const char* value = option("armpsx_frame_skip");
+	int n = !value || !strcmp(value, "Off") ? 0 : !strcmp(value, "Auto") ? -1 : atoi(value);
+	struct retro_audio_buffer_status_callback status = { n < 0 ? soundBufferStatus : NULL };
+	if (!environ_cb(RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK, &status) && n < 0) n = 0;
+	if (psx->mode == MODE_EXACT || netplaySeen) n = 0;
+	psx->frameSkip = n;
+	if (!n) {
+		psx->skipActive = psx->skipPrimitive = psx->skippedAny = false;
+		psx->shownDrawn = true;
+	}
+}
+
 // The options that take effect at once.
 static void liveOptions(void) {
 	rotation();
+	frameSkip();
 	glOptions();
 	static const char* const crops[4] = { "armpsx_crop_top", "armpsx_crop_bottom", "armpsx_crop_left", "armpsx_crop_right" };
 	for (int i = 0; i < 4; i++) {
@@ -1310,6 +1340,7 @@ void retro_run(void) {
 	int enabled = 3;
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled)) enabled = 3;
 	psx->pictureOff = !(enabled & 1);
+	psx->skipAdvice = soundActive && (soundShort || soundFull <= 33);
 	psxRunFrame(psx);
 	static bool libcryptShown;
 	if (psx->libcryptMissing && !libcryptShown) {
@@ -1331,6 +1362,13 @@ void retro_run(void) {
 			}
 			glOptions();
 		}
+	}
+	// A buffer frame skip left out stays unshown (for at most 9 frames, should the game not flip again)
+	static int unshown;
+	unshown = psx->frameSkip && !psx->shownDrawn && unshown < 9 ? unshown + 1 : 0;
+	if (unshown && !psx->pictureOff) {
+		video_cb(NULL, lastW, lastH, 0);
+		psx->pictureOff = true;
 	}
 	if (psx->pictureOff) {
 		int n = spuSamples(audio);
@@ -1419,11 +1457,21 @@ size_t retro_serialize_size(void) {
 	return psx ? psxStateSize(psx) : 0;
 }
 
+static void noteNetplay(void) {
+	enum retro_savestate_context context = RETRO_SAVESTATE_CONTEXT_NORMAL;
+	if (!netplaySeen && environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context) && context == RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY) {
+		netplaySeen = true;
+		frameSkip();
+	}
+}
+
 bool retro_serialize(void* data, size_t size) {
+	noteNetplay();
 	return psx && psxSaveState(psx, data, size);
 }
 
 bool retro_unserialize(const void* data, size_t size) {
+	noteNetplay();
 	if (!psx || !psxLoadState(psx, data, size)) return false;
 	for (int n = 0; n < 2; n++) {
 		if (cardPath[n][0]) cardWait[n] = 60;

@@ -230,6 +230,12 @@ struct Psx {
 	struct GpuGl* gpuGl;  // the GL renderer's side, drawing the picture as well
 	bool softPicture;  // the software renderer's picture made too, with the GL renderer on
 	bool pictureOff;  // a frame the frontend won't show: no picture made
+	// Frame skip, Fast and Balanced: after each buffer the game draws, frameSkip more not drawn (-1:
+	// one when skipAdvice says so). Only drawings outside the buffer shown are left out, so a skipped
+	// buffer is never shown (shownDrawn false while it is)
+	int frameSkip, skipRun;
+	bool skipAdvice, skipActive, skipPrimitive, skippedAny, shownDrawn;
+	uint32_t skipDecided;
 	bool picture565;   // the picture's pixels are RGB565 (rows of FB_WIDTH of them), not XRGB8888
 	int mode;  // MODE_*, from PSX_MODE (fast, balanced or exact) or the frontend
 	int cpuClock;  // the CPU's clock, percent of the hardware's
