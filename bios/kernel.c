@@ -22,22 +22,32 @@ struct Block {
 
 struct Heap {
 	struct Block* free;
+	uintptr_t start, end;  // set by InitHeap, laid out by the first allocation
 };
 
 static struct Heap kernelHeap, userHeap;
 static uint8_t kernelArena[0x2000] __attribute__((aligned(8)));
 
+// Only the first word of the heap is written here: games call InitHeap over data they still use
 static void heapInit(struct Heap* h, void* start, size_t size) {
-	uintptr_t a = ((uintptr_t) start + 7) & ~7u;
-	size -= a - (uintptr_t) start;
 	h->free = NULL;
-	if (size < 16) return;
-	h->free = (struct Block*) a;
-	h->free->next = NULL;
-	h->free->size = (uint32_t) (size & ~7u);
+	h->start = ((uintptr_t) start + 7) & ~7u;
+	h->end = ((uintptr_t) start + size) & ~7u;
+	*(uint32_t*) ((uintptr_t) start & ~3u) = 0;
+}
+
+static void heapLayOut(struct Heap* h) {
+	if (!h->start) return;
+	if (h->end > h->start && h->end - h->start >= 16) {
+		h->free = (struct Block*) h->start;
+		h->free->next = NULL;
+		h->free->size = (uint32_t) (h->end - h->start);
+	}
+	h->start = 0;
 }
 
 static void* heapAlloc(struct Heap* h, size_t n) {
+	heapLayOut(h);
 	uint32_t need = (uint32_t) ((n + sizeof(struct Block) + 7) & ~7u);
 	for (struct Block **p = &h->free, *b; (b = *p); p = &b->next) {
 		if (b->size < need) continue;
@@ -57,6 +67,7 @@ static void* heapAlloc(struct Heap* h, size_t n) {
 
 static void heapFree(struct Heap* h, void* ptr) {
 	if (!ptr) return;
+	heapLayOut(h);
 	struct Block* b = (struct Block*) ptr - 1;
 	struct Block **p = &h->free, *prev = NULL;
 	while (*p && *p < b) prev = *p, p = &(*p)->next;
@@ -245,6 +256,12 @@ struct HandlerInfo* sysDeqIntRP(int priority, struct HandlerInfo* h) {
 	return h;
 }
 
+static uint32_t cop0BadVaddr(void) {
+	uint32_t v;
+	__asm__ volatile("mfc0 %0, $8\n\tnop" : "=r"(v));
+	return v;
+}
+
 // Syscalls: 1 enters a critical section, 2 leaves it, 3 changes thread; others are an event.
 static int syscallVerifier(void) {
 	struct Thread* t = globals.processes[0].thread;
@@ -268,6 +285,7 @@ static int syscallVerifier(void) {
 		returnFromException();
 	}
 	deliverEvent(0xf0000010, 0x1000);
+	printf("armPSX BIOS: exception %x at %x (address %x, ra %x)\n", code >> 2, t->regs.returnPC, cop0BadVaddr(), t->regs.r[31]);
 	systemError(0x30, (int) code);
 }
 

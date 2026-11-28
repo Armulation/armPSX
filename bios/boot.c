@@ -137,10 +137,8 @@ void bootMain(void) {
 		}
 	}
 	kernelSetup((int) threads, (int) events, stack);
-	// User RAM cleared up to this stack
-	uint32_t sp;
-	__asm__ volatile("move %0, $sp" : "=r"(sp));
-	for (uint32_t* p = (uint32_t*) 0xa0010000; (uint32_t) p < ((sp & 0x1fffffff) | 0xa0000000) - 0x400; p++) *p = 0;
+	// User RAM cleared, all of it (what a game reads before writing is zero)
+	for (uint32_t* p = (uint32_t*) 0xa0010000; (uint32_t) p < 0xa0200000; p++) *p = 0;
 	spuHandOff();
 	if (!loadExe(bootPath, &bootHeader)) noDisc();
 	bootHeader.stackStart = stack;
@@ -149,6 +147,6 @@ void bootMain(void) {
 	GPU_STATUS = 0x03000000;
 	__asm__ volatile("ctc2 %0, $24\n\tctc2 %1, $25\n\tctc2 %2, $26\n\tctc2 %3, $29\n\tctc2 %4, $30"
 	                 : : "r"(0x01400000), "r"(0x00f00000), "r"(0x400), "r"(0x155), "r"(0x100));
-	exec(&bootHeader, 1, NULL);
+	bootExec(&bootHeader, 1, NULL);
 	systemError(0x42, 0);
 }

@@ -228,6 +228,7 @@ void flushCache(void);
 int enterCritical(void);
 void leaveCritical(void);
 int exec(struct ExeHeader*, int argc, char** argv);
+int bootExec(struct ExeHeader*, int argc, char** argv);
 
 /* libc.c */
 void* memcpy(void*, const void*, size_t);

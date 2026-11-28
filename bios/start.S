@@ -70,7 +70,8 @@ romStart:
 	sltu  $t3, $t1, $t2
 	bnez  $t3, 2b
 	nop
-	li    $sp, 0x801fff00
+	/* (booting runs on the scratchpad, so all of RAM can be cleared before the game starts) */
+	li    $sp, 0x1f8003f0
 	la    $t0, bootMain
 	jr    $t0
 	nop
@@ -424,7 +425,17 @@ flushCache:
 
 	/* An executable run (A0 43h): the caller's registers kept in its header, its bss cleared, its
 	   stack set when it has one; back here (1) if it returns. */
-	.global exec
+	/* The disc's program starts with s1-s7 zero (some keep what they find there); one a program runs
+	   keeps the caller's. */
+	.global bootExec, exec
+bootExec:
+	move  $s1, $zero
+	move  $s2, $zero
+	move  $s3, $zero
+	move  $s4, $zero
+	move  $s5, $zero
+	move  $s6, $zero
+	move  $s7, $zero
 exec:
 	sw    $s0, 0x38($a0)
 	sw    $ra, 0x34($a0)
