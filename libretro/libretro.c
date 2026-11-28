@@ -864,6 +864,10 @@ static uint32_t vulkanSyncIndexMask(void* handle) {
 	return vulkan->get_sync_index_mask(handle);
 }
 
+static void vulkanWaitSyncIndex(void* handle) {
+	vulkan->wait_sync_index(handle);
+}
+
 static void vulkanReset(void) {
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, (void*) &vulkan) || !vulkan ||
 	    vulkan->interface_type != RETRO_HW_RENDER_INTERFACE_VULKAN || vulkan->interface_version != RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION) {
@@ -874,7 +878,7 @@ static void vulkanReset(void) {
 	struct VkglFrontend fe = { vulkan->instance, vulkan->gpu, vulkan->device, vulkan->queue, vulkan->queue_index,
 	                           vulkan->get_instance_proc_addr, vulkan->get_device_proc_addr, vulkan->handle,
 	                           vulkan->lock_queue ? vulkanLock : NULL, vulkan->unlock_queue ? vulkanUnlock : NULL,
-	                           vulkanSyncIndex, vulkanSyncIndexMask };
+	                           vulkanSyncIndex, vulkanSyncIndexMask, vulkanWaitSyncIndex };
 	char error[256] = "";
 	if (!vkglCreate(&fe, error, sizeof error)) {
 		log_cb(RETRO_LOG_ERROR, "armPSX: Vulkan renderer: %s\n", error);
@@ -956,6 +960,9 @@ static bool askContext(void) {
 	return false;
 }
 
+// Whether the picture went to the frontend: with Vulkan, only once an image is set.
+static bool pictureGiven;
+
 // The picture into the frontend's framebuffer (or, with Vulkan, image), where the renderer's GL is.
 static void show(struct Glr* glr, void* arg) {
 	int w, h;
@@ -963,11 +970,11 @@ static void show(struct Glr* glr, void* arg) {
 #ifdef ARMPSX_VULKAN
 	if (hw.context_type == RETRO_HW_CONTEXT_VULKAN) {
 		glrShow(glr, vkglFrontendFramebuffer(w, h), false);
-		struct retro_vulkan_image image;
+		// (the frontend keeps the pointer and reads it when the frame is shown)
+		static struct retro_vulkan_image image;
 		VkImage handle;
-		if (vulkan && vkglPicture(&handle, &image.image_view, &image.image_layout, &image.create_info)) {
-			vulkan->set_image(vulkan->handle, &image, 0, NULL, vulkan->queue_index);
-		}
+		pictureGiven = vulkan && vkglPicture(&handle, &image.image_view, &image.image_layout, &image.create_info);
+		if (pictureGiven) vulkan->set_image(vulkan->handle, &image, 0, NULL, vulkan->queue_index);
 		return;
 	}
 #endif
@@ -1405,9 +1412,10 @@ void retro_run(void) {
 			lastH = h;
 		}
 		if (isOn("armpsx_crosshair")) gpuGlRun(psx, glCrosshairs, NULL);
+		pictureGiven = true;
 		if (shared) showShared(w, h);
 		else gpuGlRun(psx, show, &hw);
-		video_cb(RETRO_HW_FRAME_BUFFER_VALID, w, h, 0);
+		video_cb(pictureGiven ? RETRO_HW_FRAME_BUFFER_VALID : NULL, w, h, 0);
 		int n = spuSamples(audio);
 		if (n > 0) audio_batch_cb(audio, n);
 		return;
