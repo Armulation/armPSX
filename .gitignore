@@ -2,3 +2,4 @@ build*/
 tools/lrshot
 *.png
 build-appimage/
+bios/out/

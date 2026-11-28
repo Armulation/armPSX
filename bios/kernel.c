@@ -1,0 +1,588 @@
+/* Copyright (c) 2026 Magnominus
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * The kernel: its tables, events, threads, the exception handlers' chains, the root counters and the
+ * heaps. What each call does follows the retail BIOS's behaviour as PCSX-Redux's OpenBIOS (MIT,
+ * Copyright (c) 2019-2026 PCSX-Redux authors) documents it. */
+
+#include "kernel.h"
+
+struct JmpBuf* exceptionExit;
+static uint32_t exceptionStack[0x600];
+void* exceptionStackTop = exceptionStack + 0x600;
+static struct JmpBuf defaultExit;
+
+// ---- Heaps: the kernel's (for its tables) and the user's (InitHeap, malloc). First fit, freed blocks
+// merged with their neighbours.
+
+struct Block {
+	struct Block* next;
+	uint32_t size;  // bytes, with this header
+};
+
+struct Heap {
+	struct Block* free;
+};
+
+static struct Heap kernelHeap, userHeap;
+static uint8_t kernelArena[0x2000] __attribute__((aligned(8)));
+
+static void heapInit(struct Heap* h, void* start, size_t size) {
+	uintptr_t a = ((uintptr_t) start + 7) & ~7u;
+	size -= a - (uintptr_t) start;
+	h->free = NULL;
+	if (size < 16) return;
+	h->free = (struct Block*) a;
+	h->free->next = NULL;
+	h->free->size = (uint32_t) (size & ~7u);
+}
+
+static void* heapAlloc(struct Heap* h, size_t n) {
+	uint32_t need = (uint32_t) ((n + sizeof(struct Block) + 7) & ~7u);
+	for (struct Block **p = &h->free, *b; (b = *p); p = &b->next) {
+		if (b->size < need) continue;
+		if (b->size - need >= 16) {
+			struct Block* rest = (struct Block*) ((uint8_t*) b + need);
+			rest->next = b->next;
+			rest->size = b->size - need;
+			*p = rest;
+			b->size = need;
+		} else {
+			*p = b->next;
+		}
+		return b + 1;
+	}
+	return NULL;
+}
+
+static void heapFree(struct Heap* h, void* ptr) {
+	if (!ptr) return;
+	struct Block* b = (struct Block*) ptr - 1;
+	struct Block **p = &h->free, *prev = NULL;
+	while (*p && *p < b) prev = *p, p = &(*p)->next;
+	b->next = *p;
+	*p = b;
+	if (b->next && (uint8_t*) b + b->size == (uint8_t*) b->next) {
+		b->size += b->next->size;
+		b->next = b->next->next;
+	}
+	if (prev && (uint8_t*) prev + prev->size == (uint8_t*) b) {
+		prev->size += b->size;
+		prev->next = b->next;
+	}
+}
+
+void* kmalloc(size_t n) {
+	return heapAlloc(&kernelHeap, n);
+}
+
+void kfree(void* p) {
+	heapFree(&kernelHeap, p);
+}
+
+static void kernelInitHeap(void* start, size_t size) {
+	heapInit(&kernelHeap, start, size);
+}
+
+void* malloc(size_t n) {
+	return heapAlloc(&userHeap, n);
+}
+
+void free(void* p) {
+	heapFree(&userHeap, p);
+}
+
+static void* calloc(size_t count, size_t size) {
+	void* p = malloc(count * size);
+	if (p) memset(p, 0, count * size);
+	return p;
+}
+
+static void* realloc(void* p, size_t n) {
+	if (!p) return malloc(n);
+	if (!n) {
+		free(p);
+		return NULL;
+	}
+	struct Block* b = (struct Block*) p - 1;
+	if (b->size - sizeof(struct Block) >= n) return p;
+	void* q = malloc(n);
+	if (q) {
+		memcpy(q, p, b->size - sizeof(struct Block));
+		free(p);
+	}
+	return q;
+}
+
+static void initHeap(void* start, size_t size) {
+	heapInit(&userHeap, start, size);
+}
+
+// ---- Events
+
+void deliverEvent(uint32_t class, uint32_t spec) {
+	struct EventInfo* e = globals.events;
+	struct EventInfo* end = (struct EventInfo*) ((uint8_t*) e + globals.eventsSize);
+	for (; e < end; e++) {
+		if (e->flags != EVENT_ENABLED || e->class != class || e->spec != spec) continue;
+		if (e->mode == EVENT_MODE_NO_CALLBACK) e->flags = EVENT_PENDING;
+		else if (e->mode == EVENT_MODE_CALLBACK && e->handler) e->handler();
+	}
+}
+
+void undeliverEvent(uint32_t class, uint32_t spec) {
+	struct EventInfo* e = globals.events;
+	struct EventInfo* end = (struct EventInfo*) ((uint8_t*) e + globals.eventsSize);
+	for (; e < end; e++) {
+		if (e->flags == EVENT_PENDING && e->class == class && e->spec == spec && e->mode == EVENT_MODE_NO_CALLBACK) e->flags = EVENT_ENABLED;
+	}
+}
+
+static int freeEvent(void) {
+	int count = (int) (globals.eventsSize / sizeof(struct EventInfo));
+	for (int i = 0; i < count; i++) {
+		if (globals.events[i].flags == EVENT_FREE) return i;
+	}
+	return -1;
+}
+
+uint32_t openEvent(uint32_t class, uint32_t spec, uint32_t mode, void (*handler)(void)) {
+	int slot = freeEvent();
+	if (slot < 0) return 0xffffffff;
+	struct EventInfo* e = &globals.events[slot];
+	e->class = class;
+	e->spec = spec;
+	e->mode = mode;
+	e->flags = EVENT_DISABLED;
+	e->handler = handler;
+	return (uint32_t) slot | 0xf1000000;
+}
+
+int closeEvent(uint32_t event) {
+	globals.events[event & 0xffff].flags = EVENT_FREE;
+	return 1;
+}
+
+int enableEvent(uint32_t event) {
+	struct EventInfo* e = &globals.events[event & 0xffff];
+	if (e->flags) e->flags = EVENT_ENABLED;
+	return 1;
+}
+
+static int disableEvent(uint32_t event) {
+	struct EventInfo* e = &globals.events[event & 0xffff];
+	if (e->flags) e->flags = EVENT_DISABLED;
+	return 1;
+}
+
+int testEvent(uint32_t event) {
+	struct EventInfo* e = &globals.events[event & 0xffff];
+	if (e->flags != EVENT_PENDING) return 0;
+	e->flags = EVENT_ENABLED;
+	return 1;
+}
+
+int waitEvent(uint32_t event) {
+	volatile struct EventInfo* e = &globals.events[event & 0xffff];
+	if (e->flags == EVENT_PENDING) {
+		e->flags = EVENT_ENABLED;
+		return 1;
+	}
+	if (e->flags != EVENT_ENABLED) return 0;
+	while (e->flags != EVENT_PENDING) {}
+	e->flags = EVENT_ENABLED;
+	return 1;
+}
+
+// ---- Threads
+
+static int freeThread(void) {
+	int count = (int) (globals.threadsSize / sizeof(struct Thread));
+	for (int i = 0; i < count; i++) {
+		if (globals.threads[i].flags == 0x1000) return i;
+	}
+	return -1;
+}
+
+static int openThread(uint32_t pc, uint32_t sp, uint32_t gp) {
+	int slot = freeThread();
+	if (slot < 0) return -1;
+	struct Thread* t = &globals.threads[slot];
+	t->flags = 0x4000;
+	t->flags2 = 0x1000;
+	t->regs.r[29] = t->regs.r[30] = sp;
+	t->regs.returnPC = pc;
+	t->regs.r[28] = gp;
+	return slot | 0xff000000;
+}
+
+static int closeThread(int id) {
+	globals.threads[id & 0xffff].flags = 0x1000;
+	return 1;
+}
+
+static int changeThread(int id) {
+	register uint32_t a0 __asm__("a0") = 3;
+	register uint32_t a1 __asm__("a1") = (uint32_t) &globals.threads[id & 0xffff];
+	register int v0 __asm__("v0");
+	__asm__ volatile("syscall" : "=r"(v0) : "r"(a0), "r"(a1) : "memory");
+	return v0;
+}
+
+// ---- The exception handlers' chains, by priority (0 first)
+
+int sysEnqIntRP(int priority, struct HandlerInfo* h) {
+	h->next = globals.handlers[priority].first;
+	globals.handlers[priority].first = h;
+	return 0;
+}
+
+struct HandlerInfo* sysDeqIntRP(int priority, struct HandlerInfo* h) {
+	struct HandlerInfo** p = &globals.handlers[priority].first;
+	while (*p && *p != h) p = &(*p)->next;
+	if (!*p) return NULL;
+	*p = h->next;
+	return h;
+}
+
+// Syscalls: 1 enters a critical section, 2 leaves it, 3 changes thread; others are an event.
+static int syscallVerifier(void) {
+	struct Thread* t = globals.processes[0].thread;
+	uint32_t code = t->regs.cause & 0x3c;
+	if (code == 0) return 0;
+	if (code == 0x20) {
+		t->regs.returnPC += 4;
+		switch (t->regs.r[4]) {
+		case 0: break;
+		case 1:
+			t->regs.r[2] = (t->regs.sr & 0x404) == 0x404;
+			t->regs.sr &= ~0x404u;
+			break;
+		case 2: t->regs.sr |= 0x404; break;
+		case 3:
+			globals.processes[0].thread = (struct Thread*) t->regs.r[5];
+			t->regs.r[2] = 1;
+			break;
+		default: deliverEvent(0xf0000010, 0x4000); break;
+		}
+		returnFromException();
+	}
+	deliverEvent(0xf0000010, 0x1000);
+	systemError(0x30, (int) code);
+}
+
+static struct HandlerInfo syscallHandler = { NULL, NULL, syscallVerifier, 0 };
+
+static int enqueueSyscallHandler(int priority) {
+	return sysEnqIntRP(priority, &syscallHandler);
+}
+
+// Every interrupt an event; the ones set to be are acknowledged.
+static int irqAutoAck[11];
+
+static int irqVerifier(void) {
+	static const uint32_t classes[11] = { 0xf0000001, 0xf0000008, 0xf0000003, 0xf000000a, 0xf2000000, 0xf2000001, 0xf2000001,
+		                                  0xf000000e, 0xf0000006, 0xf0000005, 0xf0000004 };
+	static const int order[11] = { 2, 9, 1, 10, 8, 0, 4, 5, 6, 7, 3 };
+	for (int i = 0; i < 11; i++) {
+		int irq = order[i];
+		uint32_t bit = 1u << irq;
+		if (!(I_MASK & I_STAT & bit)) continue;
+		deliverEvent(classes[irq], 0x1000);
+		if (irqAutoAck[irq]) I_STAT = ~bit;
+	}
+	return 0;
+}
+
+static struct HandlerInfo irqHandler = { NULL, NULL, irqVerifier, 0 };
+
+static int enqueueIrqHandler(int priority) {
+	memset(irqAutoAck, 0, sizeof irqAutoAck);
+	return sysEnqIntRP(priority, &irqHandler);
+}
+
+static void setIrqAutoAck(uint32_t irq, int value) {
+	irqAutoAck[irq] = value;
+}
+
+// ---- Root counters: timers 0-2 and the vertical blank (3), each an event, acknowledged unless asked not to
+
+static int timerAutoAck[4];
+static const uint32_t timerBits[4] = { IRQ_TIMER0, IRQ_TIMER1, IRQ_TIMER2, IRQ_VBLANK };
+
+static int timerVerify(int n) {
+	if (!(I_MASK & timerBits[n]) || !(I_STAT & timerBits[n])) return 0;
+	deliverEvent(0xf2000000 + (uint32_t) n, 2);
+	return 1;
+}
+
+static void timerHandle(int n) {
+	if (!timerAutoAck[n]) return;
+	I_STAT = ~timerBits[n];
+	returnFromException();
+}
+
+static int timer0Verifier(void) { return timerVerify(0); }
+static int timer1Verifier(void) { return timerVerify(1); }
+static int timer2Verifier(void) { return timerVerify(2); }
+static int timer3Verifier(void) { return timerVerify(3); }
+static void timer0Handler(int v) { timerHandle(0); }
+static void timer1Handler(int v) { timerHandle(1); }
+static void timer2Handler(int v) { timerHandle(2); }
+static void timer3Handler(int v) { timerHandle(3); }
+
+static struct HandlerInfo timerHandlers[4] = {
+	{ NULL, timer0Handler, timer0Verifier, 0 },
+	{ NULL, timer1Handler, timer1Verifier, 0 },
+	{ NULL, timer2Handler, timer2Verifier, 0 },
+	{ NULL, timer3Handler, timer3Verifier, 0 },
+};
+
+static int enqueueTimers(int priority) {
+	int r = 0;
+	I_MASK &= ~(IRQ_VBLANK | IRQ_TIMER0 | IRQ_TIMER1 | IRQ_TIMER2);
+	for (int i = 0; i < 4; i++) {
+		timerAutoAck[i] = 1;
+		r = sysEnqIntRP(priority, &timerHandlers[i]);
+	}
+	for (int i = 0; i < 3; i++) {
+		COUNTERS[i].mode = 0;
+		COUNTERS[i].target = 0;
+		COUNTERS[i].value = 0;
+	}
+	return r;
+}
+
+int setTimerAutoAck(uint32_t timer, int value) {
+	int old = timerAutoAck[timer & 3];
+	timerAutoAck[timer & 3] = value;
+	return old;
+}
+
+static int setRCnt(uint32_t timer, uint16_t target, uint16_t flags) {
+	timer &= 0xffff;
+	if (timer > 2) return 0;
+	COUNTERS[timer].mode = 0;
+	COUNTERS[timer].target = target;
+	uint32_t mode = 0x48;
+	if (flags & 0x10) mode |= 0x1;
+	if (flags & 0x1) mode |= 0x100;
+	if (flags & 0x1000) mode |= 0x10;
+	COUNTERS[timer].mode = mode;
+	return 1;
+}
+
+static int getRCnt(uint32_t timer) {
+	return timer > 2 ? 0 : (int) COUNTERS[timer].value;
+}
+
+static int startRCnt(uint32_t timer) {
+	timer &= 0xffff;
+	I_MASK |= timerBits[timer & 3];
+	return timer <= 2;
+}
+
+static int stopRCnt(uint32_t timer) {
+	timer &= 0xffff;
+	I_MASK &= ~timerBits[timer & 3];
+	return 1;
+}
+
+static int resetRCnt(uint32_t timer) {
+	timer &= 0xffff;
+	if (timer > 2) return 0;
+	COUNTERS[timer].value = 0;
+	return 1;
+}
+
+// ---- The exception exit: a game's (HookEntryInt), else returning from the exception
+
+static void setDefaultExit(void) {
+	exceptionExit = &defaultExit;
+}
+
+static void setCustomExit(struct JmpBuf* j) {
+	exceptionExit = j;
+}
+
+// ---- Setup
+
+static void initHandlers(int priorities) {
+	uint32_t size = (uint32_t) priorities * sizeof(struct HandlersStorage);
+	globals.handlers = kmalloc(size);
+	if (globals.handlers) memset(globals.handlers, 0, size);
+	globals.handlersSize = size;
+}
+
+static void initEvents(int count) {
+	uint32_t size = (uint32_t) count * sizeof(struct EventInfo);
+	globals.events = kmalloc(size);
+	globals.eventsSize = globals.events ? size : 0;
+	for (int i = 0; globals.events && i < count; i++) globals.events[i].flags = EVENT_FREE;
+}
+
+static void initThreads(int count) {
+	globals.processesSize = sizeof(struct Process);
+	globals.processes = kmalloc(sizeof(struct Process));
+	uint32_t size = (uint32_t) count * sizeof(struct Thread);
+	globals.threads = kmalloc(size);
+	globals.threadsSize = globals.threads ? size : 0;
+	if (!globals.threads || !globals.processes) return;
+	memset(globals.threads, 0, size);
+	for (int i = 0; i < count; i++) globals.threads[i].flags = 0x1000;
+	globals.threads[0].flags = 0x4000;
+	globals.processes[0].thread = &globals.threads[0];
+}
+
+struct Configuration configuration = { 4, 16, 0x801fff00 };
+
+void kernelSetup(int threads, int events, uint32_t stack) {
+	configuration.threads = threads;
+	configuration.events = events;
+	configuration.stack = stack;
+	kernelInitHeap(kernelArena, sizeof kernelArena);
+	initHandlers(4);
+	enqueueSyscallHandler(0);
+	enqueueIrqHandler(3);
+	initEvents(events);
+	initThreads(threads);
+	enqueueTimers(1);
+}
+
+static void setConf(int events, int threads, uint32_t stack) {
+	kernelSetup(threads, events, stack);
+}
+
+static void getConf(int* events, int* threads, uint32_t* stack) {
+	*events = configuration.events;
+	*threads = configuration.threads;
+	*stack = configuration.stack;
+}
+
+static void setMemSize(int megabytes) {
+	uint32_t v = REG32(0xbf801060) & ~0x700u;
+	if (megabytes == 8) v |= 0x300;
+	else if (megabytes == 4) v |= 0x400;
+	REG32(0xbf801060) = v;
+	globals60.ramSize = (uint32_t) megabytes;
+}
+
+static uint32_t getSystemInfo(int index) {
+	static const char name[] = "armPSX open BIOS";
+	switch (index) {
+	case 0: return 0x20261128;
+	case 1: return 3;
+	case 2: return (uint32_t) name;
+	case 5: return globals60.ramSize << 10;
+	case 7: return 1024;
+	case 9: return 512;
+	case 12:
+	case 13: return 1;
+	case 14: return 1;
+	default: return 0;
+	}
+}
+
+int systemError(int type, int code) {
+	printf("armPSX BIOS: system error %x %x\n", type, code);
+	enterCritical();
+	for (;;) {}
+}
+
+static void unimplementedCall(void) {
+	register uint32_t table __asm__("t0");
+	register uint32_t call __asm__("t1");
+	uint32_t t = table, c = call;
+	printf("armPSX BIOS: call %x:%x not there\n", t, c);
+}
+
+static void* getB0Table(void) {
+	uint32_t ra;
+	__asm__ volatile("move %0, $ra" : "=r"(ra));
+	patchHook((uint32_t*) ra, 0);
+	return tableB0;
+}
+
+static void* getC0Table(void) {
+	uint32_t ra;
+	__asm__ volatile("move %0, $ra" : "=r"(ra));
+	patchHook((uint32_t*) ra, 1);
+	return tableC0;
+}
+
+// The low vectors in place: 0x80 the exception handler's, 0xa0, 0xb0 and 0xc0 the tables'.
+extern uint32_t vectorException[4], vectorA0[4], vectorB0[4], vectorC0[4];
+
+static void copyVector(const uint32_t* from, uint32_t address) {
+	for (int i = 0; i < 4; i++) ((uint32_t*) address)[i] = from[i];
+}
+
+void installVectors(void) {
+	copyVector(vectorA0, 0xa0);
+	copyVector(vectorB0, 0xb0);
+	copyVector(vectorC0, 0xc0);
+}
+
+static void installExceptionVector(void) {
+	copyVector(vectorException, 0x80);
+}
+
+// The A0 table's file and console calls are the B0 table's (as the retail kernel sets them).
+static void adjustA0Table(void) {
+	for (int i = 0; i < 10; i++) tableA0[i] = tableB0[0x32 + i];
+	for (int i = 0; i < 4; i++) tableA0[0x3b + i] = tableB0[0x3c + i];
+}
+
+void kernelStart(void) {
+	memcpy(tableA0, romTableA0, sizeof romTableA0);
+	installVectors();
+	adjustA0Table();
+	installExceptionVector();
+	defaultExit = (struct JmpBuf) { .ra = (uint32_t) returnFromException, .sp = (uint32_t) exceptionStackTop };
+	setDefaultExit();
+	I_MASK = 0;
+	I_STAT = 0;
+	setupFiles();
+}
+
+// ---- The tables
+
+#define U unimplementedCall
+const void* const romTableA0[0xc0] __attribute__((section(".romdata"))) = {
+	/* 00 */ U, U, U, U, U, U, U, U, U, U, todigit, U, strtoul, strtol, abs, abs,
+	/* 10 */ atoi, atol, atob, setjmp, longjmp, strcat, strncat, strcmp, strncmp, strcpy, strncpy, strlen, strchr, strrchr, strchr, strrchr,
+	/* 20 */ strpbrk, strspn, strcspn, strtok, strstr, toupper, tolower, bcopy, bzero, bcmp, memcpy, memset, memmove, bcmp, memchr, rand,
+	/* 30 */ srand, qsort, U, malloc, free, lsearch, bsearch, calloc, realloc, initHeap, U, U, U, U, U, printf,
+	/* 40 */ U, loadExeHeader, loadExe, exec, flushCache, installVectors, gpuDw, gpuMemToVram, gpuSendGp1, gpuCommand, gpuCommands,
+	         gpuSendPackets, gpuAbort, gpuStatus, gpuSync, U,
+	/* 50 */ U, loadAndExec, U, U, cdInit, busInit, cdRemove, dummy, dummy, dummy, dummy, U, U, U, U, cdDevOpen,
+	/* 60 */ cdDevRead, dummy, cdDevFirst, cdDevNext, cdDevChdir, U, U, U, U, U, U, U, U, U, U, U,
+	/* 70 */ busInit, cdInit, cdRemove, U, dummy, dummy, dummy, dummy, cdSeekL, dummy, dummy, dummy, cdGetStatus, dummy, cdRead, dummy,
+	/* 80 */ dummy, cdSetMode, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy,
+	/* 90 */ dummy, dummy, dummy, dummy, cdLastError, cdInit, addCdDevice, addCardDevice, U, addDummyTty, U, U, setConf, getConf,
+	         dummy, setMemSize,
+	/* a0 */ U, U, cdEnqueue, cdDequeue, U, cdReadSectorsBlocking, cdGetStatus, cardDone, cardError, cardError, cardError, cardInfo,
+	         cardLoad, cardAutoFormat, U, U,
+	/* b0 */ U, U, U, U, getSystemInfo, U, U, U, U, U, U, U, U, U, U, U,
+};
+
+void* tableB0[0x60] = {
+	/* 00 */ kmalloc, kfree, setRCnt, getRCnt, startRCnt, stopRCnt, resetRCnt, deliverEvent, openEvent, closeEvent, waitEvent, testEvent,
+	         enableEvent, disableEvent, openThread, closeThread,
+	/* 10 */ changeThread, U, initPad, startPad, stopPad, initPadHigh, readPadHigh, returnFromException, setDefaultExit, setCustomExit, U,
+	         U, U, U, U, U,
+	/* 20 */ undeliverEvent, U, U, U, U, U, U, U, U, U, U, U, U, U, U, U,
+	/* 30 */ U, U, fileOpen, fileSeek, fileRead, fileWrite, fileClose, fileIoctl, fileExit, fileIsTty, fileGetc, filePutc, ttyGetchar,
+	         ttyPutchar, ttyGets, ttyPuts,
+	/* 40 */ fileChdir, fileFormat, fileFirst, fileNext, fileRename, fileErase, fileUndelete, addDevice, removeDevice, printDevices, initCard,
+	         startCard, stopCard, cardInfoInternal, cardWriteSector, cardReadSector,
+	/* 50 */ cardAllowNew, kanjiAddress, U, kanjiOffset, fileLastError, fileLastErrorOf, getC0Table, getB0Table, cardLastPort, fileTest, U,
+	         changeClearPad, cardStatus, cardWait, U, U,
+};
+
+void* tableC0[0x20] = {
+	/* 00 */ enqueueTimers, enqueueSyscallHandler, sysEnqIntRP, sysDeqIntRP, freeEvent, freeThread, exceptionHandler,
+	         installExceptionVector, kernelInitHeap, U, setTimerAutoAck, U, enqueueIrqHandler, setIrqAutoAck, U, U,
+	/* 10 */ U, U, setupFiles, reopenStdio, U, U, cdevscan, U, U, ioAbort, cardSetFindMode, installStdio, adjustA0Table, cardGetFindMode,
+	         U, U,
+};
