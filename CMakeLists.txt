@@ -22,9 +22,16 @@ set(MINIZ_DEFLATE_APIS ON CACHE BOOL "" FORCE)
 set(MINIZ_ARCHIVE_APIS ON CACHE BOOL "" FORCE)
 add_subdirectory(deps/libchdr EXCLUDE_FROM_ALL)
 
-# The LZMA SDK's 7z decoder (deps/7zip), for discs in .7z files
-file(GLOB SEVENZIP_SOURCES deps/7zip/*.c)
-set_source_files_properties(${SEVENZIP_SOURCES} PROPERTIES COMPILE_OPTIONS -w)
+# armpsx, the standalone app: Armulators' (armulators/app, the only part that needs the submodule)
+# with the core linked in, named by app.cmake
+option(ARMPSX_APP "Build armpsx, the standalone SDL2 app" OFF)
+
+# The LZMA SDK's 7z decoder (deps/7zip), for discs in .7z files; the app has Armulators' copy (the same
+# files) in its archive library
+if(NOT ARMPSX_APP)
+	file(GLOB SEVENZIP_SOURCES deps/7zip/*.c)
+	set_source_files_properties(${SEVENZIP_SOURCES} PROPERTIES COMPILE_OPTIONS -w)
+endif()
 
 add_library(armpsx STATIC
 	src/bus.c
@@ -98,3 +105,12 @@ target_compile_definitions(armpsx_archives_libretro PRIVATE ARMPSX_ARCHIVES)
 target_include_directories(armpsx_archives_libretro PRIVATE libretro)
 target_link_libraries(armpsx_archives_libretro armpsx)
 set_target_properties(armpsx_archives_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+
+if(ARMPSX_APP)
+	add_subdirectory(armulators)
+	armulators_app(armpsx-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
+		SOURCES libretro/libretro.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/libretro
+		LIBS armpsx armulators-libretro)
+	target_compile_definitions(armpsx-app PRIVATE ARMPSX_ARCHIVES)
+	set_target_properties(armpsx-app PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+endif()

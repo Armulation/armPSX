@@ -43,6 +43,9 @@ needs a BIOS in the system folder: `scph5501.bin` (USA), `scph5502.bin` (Europe)
 
     ./build/psxrun scph5501.bin 3600 game.chd
 
+The standalone app (an SDL2 program around the core, from the `armulators` submodule) builds with
+`-DARMPSX_APP=ON`; its AppImages with `armulators/package/appimage/build.sh`, then `package.sh`.
+
 ## License
 
 GNU General Public License, version 2 or (at your option) any later version.
