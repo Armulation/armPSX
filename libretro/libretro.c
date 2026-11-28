@@ -318,6 +318,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "5x", NULL }, { "6x", NULL }, { "7x", NULL }, { "8x", NULL },
 		  { "10x", NULL }, { "12x", NULL }, { "16x", NULL }, { NULL, NULL } },
 		"1x" },
+	{ "armpsx_late_picture", "Upscaled Picture a Frame Late", NULL,
+		"Software renderer, upscaled: shows each picture a frame late, so it's drawn while the next frame runs. "
+		"Nearly twice the time to draw it, for a frame more input lag. Interlaced pictures and run-ahead show "
+		"without the delay.",
+		NULL, "video", OFF_ON, "On" },
 	{ "armpsx_filter", "Texture Filtering", NULL, "JINC2 is smoother; xBR keeps edges sharp.", NULL, "enhancements",
 		{ { "Nearest", NULL }, { "Bilinear", NULL }, { "JINC2", NULL }, { "xBR", NULL }, { NULL, NULL } }, "Nearest" },
 	{ "armpsx_dither", "Dithering", NULL, "Scaled is finer at high resolutions.", NULL, "enhancements",
@@ -426,6 +431,7 @@ static bool showOptions(void) {
 	} shown[] = {
 		{ "armpsx_draw_threads", !gpu && !optionSet("armpsx_mode", "Exact") && optionSet("armpsx_resolution", "1x") },
 		{ "armpsx_frame_skip", !optionSet("armpsx_mode", "Exact") },
+		{ "armpsx_late_picture", !gpu && !optionSet("armpsx_resolution", "1x") },
 		{ "armpsx_colors", !gpu },
 		{ "armpsx_crop", !gpu },
 		{ "armpsx_filter", gpu },
@@ -689,6 +695,7 @@ static void frameSkip(void) {
 static void liveOptions(void) {
 	rotation();
 	frameSkip();
+	psx->pictureLate = isOn("armpsx_late_picture");
 	glOptions();
 	static const char* const crops[4] = { "armpsx_crop_top", "armpsx_crop_bottom", "armpsx_crop_left", "armpsx_crop_right" };
 	for (int i = 0; i < 4; i++) {

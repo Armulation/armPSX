@@ -234,6 +234,7 @@ struct Psx {
 	struct GpuThread* gpuThread;  // draws for the GPU, unless PSX_GPU_THREAD=0
 	int gpuWorkers;  // the Fast and Balanced modes' drawing threads, 1 or 2 (PSX_GPU_WORKERS)
 	int softScale;   // the software renderer's internal resolution (1-4), set before the GPU resets
+	bool pictureLate;  // upscaled, the software renderer's picture shown a frame late, drawn alongside the next
 	struct GpuGl* gpuGl;  // the GL renderer's side, drawing the picture as well
 	bool softPicture;  // the software renderer's picture made too, with the GL renderer on
 	bool pictureOff;  // a frame the frontend won't show: no picture made

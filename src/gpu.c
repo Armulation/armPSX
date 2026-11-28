@@ -1256,7 +1256,7 @@ enum { DRAWERS = 4 };
 
 struct Drawer {
 	_Alignas(64) _Atomic unsigned head;  // jobs done (by the batch)
-	_Atomic unsigned progress;  // jobs done, job by job, with more than one drawing thread
+	_Atomic unsigned progress;  // jobs done, job by job, with more than one drawing thread or upscaled
 	atomic_bool sleeping;
 	pthread_t thread;
 	struct GpuThread* t;
@@ -1279,8 +1279,14 @@ struct GpuThread {
 	uint64_t quadReads[4], writeTiles[4];
 	_Alignas(64) char pad;
 	uint32_t* frame;
-	uint16_t* hires;  // upscaled: the high-resolution VRAM and its picture
-	uint32_t* hiresFrame;
+	uint16_t* hires;  // upscaled: the high-resolution VRAM and its pictures
+	uint32_t* hiresFrame[2];
+	// Upscaled, shown a frame late: the picture this frame's lines go to, and the last frame's (the
+	// jobs it waits for, its place and size), shown once they're done
+	int lateBuffer;
+	bool lateReady;
+	unsigned lateMark;
+	int lateX, lateW, lateH;
 	uint32_t writes[16];  // VRAM write words not queued yet
 	int writeCount;
 	uint16_t writeFrom, writeRows;  // the VRAM rows the CPU-to-VRAM transfer writes
@@ -1314,6 +1320,20 @@ static unsigned consumed(struct GpuThread* t) {
 		if ((int) (b - a) < 0) a = b;
 	}
 	return a;
+}
+
+// Until every drawing thread has done the jobs before mark.
+static void waitFor(struct GpuThread* t, unsigned mark) {
+	for (int k = 0; k < t->drawers; k++) {
+		for (int spin = 0; (int) (atomic_load(&t->drawer[k].progress) - mark) < 0; spin++) {
+			if (spin < 4096) {
+				relax();
+			} else {
+				struct timespec pause = { 0, 50000 };
+				nanosleep(&pause, NULL);
+			}
+		}
+	}
 }
 
 static bool anySleeping(struct GpuThread* t) {
@@ -1569,10 +1589,11 @@ static void hiresLine(struct GpuThread* t, const uint32_t* w) {
 	if (mode24 && p565) linePixels565(native565, &g->vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], true);
 	else if (mode24) linePixels(native, &g->vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], true);
 	int32_t sx = (int32_t) (w[5] >> 1) * s, n = xe - xs;
+	uint32_t* frame = t->hiresFrame[w[6] >> 2 & 1];
 	for (int32_t k = 0; k < s; k++) {
 		size_t at = (size_t) (line * s + k) * FB_WIDTH * s + offset * s;
-		uint32_t* d32 = t->hiresFrame + at;
-		uint16_t* d16 = (uint16_t*) t->hiresFrame + at;
+		uint32_t* d32 = frame + at;
+		uint16_t* d16 = (uint16_t*) frame + at;
 		if (mode24) {
 			// (the first row made, the others copies of it)
 			if (k) memcpy(p565 ? (void*) d16 : (void*) d32, p565 ? (void*) (d16 - FB_WIDTH * s) : (void*) (d32 - FB_WIDTH * s), (size_t) dmw * (p565 ? 2 : 4));
@@ -2317,7 +2338,7 @@ static void drawLoop(struct GpuThread* t, int id) {
 				}
 			}
 			runJob(t, id, j);
-			if (t->drawers > 1) atomic_store(progress, i + 1);
+			if (t->drawers > 1 || t->g.hires) atomic_store(progress, i + 1);
 		}
 		atomic_store(mine, tail);
 		if (atomic_load(&t->syncing)) {
@@ -2349,7 +2370,8 @@ void gpuFree(struct Psx* p) {
 	pthread_cond_destroy(&t->work);
 	pthread_cond_destroy(&t->done);
 	free(t->hires);
-	free(t->hiresFrame);
+	free(t->hiresFrame[0]);
+	free(t->hiresFrame[1]);
 	free(t);
 	p->gpuThread = NULL;
 	p->gpu.drawPixels = true;
@@ -2408,8 +2430,10 @@ static void startDrawThread(struct Psx* p) {
 		int s = p->softScale;
 		if (s > 1 && s <= 4) {
 			if (!t->hires) t->hires = malloc((size_t) 1024 * 512 * s * s * sizeof *t->hires);
-			if (!t->hiresFrame) t->hiresFrame = calloc((size_t) FB_WIDTH * 576 * s * s, sizeof *t->hiresFrame);
-			if (t->hires && t->hiresFrame) {
+			if (!t->hiresFrame[0]) t->hiresFrame[0] = calloc((size_t) FB_WIDTH * 576 * s * s, sizeof *t->hiresFrame[0]);
+			t->lateBuffer = 0;
+			t->lateReady = false;
+			if (t->hires && t->hiresFrame[0]) {
 				t->g.hires = t->hires;
 				t->g.hiresScale = s;
 				t->g.hiresParts = t->drawers;
@@ -2737,11 +2761,16 @@ static void outputLine(struct Psx* p) {
 	for (int other = 0; other <= (interlace && g->progressive); other++) {
 		uint32_t at = other ? (uint32_t) ((line ^ 1) * FB_WIDTH + (DRXBO - dmpa)) : offset;
 		uint32_t y = other ? (g->curLineY - g->fieldReadout + !g->fieldReadout) & 0x1FF : g->curLineY;
+		struct GpuThread* t = p->gpuThread;
 		if (p->pictureOff || (p->gpuGl && !p->softPicture)) {
-			if (p->gpuThread) p->gpuThread->forget = true;
-		} else if (p->gpuThread) {
-			uint32_t w[7] = { at, y, (uint32_t) xs, (uint32_t) xe, (uint32_t) dmw, (uint32_t) fbx, mode24 | p->picture565 << 1 };
-			if (!lineKept(p->gpuThread, at / FB_WIDTH, w)) queueJob(p, JOB_LINE, w, 7, 0);
+			if (t) {
+				t->forget = true;
+				t->lateReady = false;
+			}
+		} else if (t) {
+			uint32_t w[7] = { at, y, (uint32_t) xs, (uint32_t) xe, (uint32_t) dmw, (uint32_t) fbx, mode24 | p->picture565 << 1 | t->lateBuffer << 2 };
+			// (a frame late, each line drawn: the other picture doesn't have it)
+			if ((p->pictureLate && t->g.hires) || !lineKept(t, at / FB_WIDTH, w)) queueJob(p, JOB_LINE, w, 7, 0);
 		} else if (p->picture565) {
 			linePixels565((uint16_t*) g->frame + at, &g->vram[y * 1024], xs, xe, dmw, fbx, mode24);
 		} else {
@@ -2919,17 +2948,59 @@ int gpuPictureScale(struct Psx* p) {
 	return p->gpuThread && p->gpuThread->g.hires && !p->gpuGl ? p->gpuThread->g.hiresScale : 1;
 }
 
+// Upscaled, a frame late: the last frame's picture once its jobs are done, this frame's lines drawn
+// into the other one meanwhile. Coming to it (or after a frame without a picture), this frame's,
+// shown again next frame.
+static uint32_t* latePicture(struct Psx* p, int* x, int* width, int* height) {
+	struct GpuThread* t = p->gpuThread;
+	const struct Gpu* g = &p->gpu;
+	int shown = t->lateBuffer;
+	if (t->lateReady) {
+		flushWrites(p);
+		passOn(t);
+		wake(t);
+		waitFor(t, t->lateMark);
+		shown ^= 1;
+		*x = t->lateX;
+		*width = t->lateW;
+		*height = t->lateH;
+	} else {
+		gpuSync(p);
+	}
+	t->lateMark = t->queued;
+	t->lateX = g->frameX;
+	t->lateW = g->frameW;
+	t->lateH = g->frameH;
+	t->lateReady = true;
+	t->lateBuffer ^= 1;
+	return t->hiresFrame[shown];
+}
+
 const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch) {
 	struct Gpu* g = &p->gpu;
-	if (p->gpuGl || !pictureLines(p)) gpuSync(p);
+	struct GpuThread* t = p->gpuThread;
 	int s = gpuPictureScale(p);
+	// (not for 480i drawn a field at a time: each picture has every other line)
+	bool interlace = (g->displayMode & 0x20) && !(p->mode == MODE_FAST && !(g->displayMode & 4)) && !g->progressive;
+	if (s > 1 && p->pictureLate && !interlace && !t->hiresFrame[1]) t->hiresFrame[1] = calloc((size_t) FB_WIDTH * 576 * s * s, sizeof *t->hiresFrame[1]);
 	if (s > 1) {
-		*width = g->frameW * s;
-		*height = g->frameH * s;
+		int x = g->frameX, w = g->frameW, h = g->frameH;
+		uint32_t* frame;
+		if (p->pictureLate && !interlace && t->hiresFrame[1]) {
+			frame = latePicture(p, &x, &w, &h);
+		} else {
+			if (!pictureLines(p)) gpuSync(p);
+			frame = t->hiresFrame[t->lateBuffer];
+			if (t->lateReady) t->forget = true;
+			t->lateReady = false;
+		}
+		*width = w * s;
+		*height = h * s;
 		*pitch = FB_WIDTH * s * (p->picture565 ? 2 : 4);
-		if (p->picture565) return (const uint16_t*) p->gpuThread->hiresFrame + g->frameX * s;
-		return p->gpuThread->hiresFrame + g->frameX * s;
+		if (p->picture565) return (const uint16_t*) frame + x * s;
+		return frame + x * s;
 	}
+	if (p->gpuGl || !pictureLines(p)) gpuSync(p);
 	*width = g->frameW;
 	*height = g->frameH;
 	if (p->picture565) {
@@ -2943,7 +3014,7 @@ const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch) {
 // Whether a line of the picture was drawn anew since the last time this was asked.
 bool gpuPictureChanged(struct Psx* p) {
 	struct GpuThread* t = p->gpuThread;
-	if (!t || p->gpuGl) return true;
+	if (!t || p->gpuGl || (p->pictureLate && t->g.hires)) return true;
 	bool changed = t->pictureChanged;
 	t->pictureChanged = false;
 	return changed;
