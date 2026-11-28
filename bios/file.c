@@ -274,8 +274,9 @@ static int ttyRead(struct File* f, void* buffer, int size) {
 	return 0;
 }
 
+// (nothing is written, as retail consoles without a debug terminal report)
 static int ttyWrite(struct File* f, void* buffer, int size) {
-	return size;
+	return 0;
 }
 
 static const struct Device ttyDevice = {
