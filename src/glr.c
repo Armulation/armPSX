@@ -615,11 +615,12 @@ static void markDirty(struct Glr* r, int32_t x0, int32_t y0, int32_t x1, int32_t
 
 // Whether a rectangle (which may wrap around VRAM's edges) touches a dirty tile.
 static bool isDirty(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h) {
-	for (int32_t ty = 0; ty < (h + TILE_H - 1) / TILE_H + 1; ty++) {
-		uint32_t row = r->dirty[(((y & 511) / TILE_H) + ty) & (512 / TILE_H - 1)];
+	int32_t tx0 = (x & 1023) / TILE_W, tx1 = ((x & 1023) + w - 1) / TILE_W, ty0 = (y & 511) / TILE_H, ty1 = ((y & 511) + h - 1) / TILE_H;
+	for (int32_t ty = ty0; ty <= ty1; ty++) {
+		uint32_t row = r->dirty[ty & (512 / TILE_H - 1)];
 		if (!row) continue;
-		for (int32_t tx = 0; tx < (w + TILE_W - 1) / TILE_W + 1; tx++) {
-			if (row >> ((((x & 1023) / TILE_W) + tx) & 15) & 1) return true;
+		for (int32_t tx = tx0; tx <= tx1; tx++) {
+			if (row >> (tx & 15) & 1) return true;
 		}
 	}
 	return false;
@@ -835,9 +836,16 @@ static void texInfo(const struct GlrState* s, struct Vertex* v) {
 	v->winV = (uint16_t) (s->twh | s->twy << 5);
 }
 
-// The texture's page and CLUT are read from the sample copy: brought up to date first if drawn on.
-static void needTexture(struct Glr* r, const struct GlrState* s) {
-	needSample(r, (int32_t) s->texPageX, (int32_t) s->texPageY, 64 << s->texMode, 256);
+// The texels a primitive reads (u0, v0 to u1, v1 in its page) and its CLUT are read from the sample copy:
+// brought up to date first if drawn on. (One texel more each side for filtering; with a texture window,
+// the page's whole width or height.)
+static void needTexture(struct Glr* r, const struct GlrState* s, int32_t u0, int32_t v0, int32_t u1, int32_t v1) {
+	if (s->tww) u0 = 0, u1 = 255;
+	if (s->twh) v0 = 0, v1 = 255;
+	int shift = s->texMode < 2 ? 2 - (int) s->texMode : 0;
+	int32_t x0 = (u0 > 0 ? u0 - 1 : 0) >> shift, x1 = ((u1 < 255 ? u1 + 1 : 255) >> shift) + 1;
+	int32_t y0 = v0 > 0 ? v0 - 1 : 0, y1 = (v1 < 255 ? v1 + 1 : 255) + 1;
+	needSample(r, (int32_t) s->texPageX + x0, (int32_t) s->texPageY + y0, x1 - x0, y1 - y0);
 	if (s->texMode < 2) needSample(r, (int32_t) (s->clut & 63) * 16, (int32_t) (s->clut >> 6) & 511, s->texMode ? 256 : 16, 1);
 }
 
@@ -906,7 +914,7 @@ static void setPlanes(struct Vertex* v, const struct GlrPlane planes[5]) {
 
 void glrTriangle(struct Glr* r, const struct GlrState* s, const int32_t xy[3][2], const struct GlrPlane planes[5], const int32_t uvRect[4],
                  bool textured, bool raw, bool dither, const struct GlrPrecise* precise) {
-	if (textured) needTexture(r, s);
+	if (textured) needTexture(r, s, uvRect[0], uvRect[1], uvRect[2], uvRect[3]);
 	struct Vertex v[3];
 	uint16_t flags = (uint16_t) ((textured ? F_TEXTURED : 0) | (raw ? F_RAW : 0) | (dither ? F_DITHER : 0) | (s->maskSet ? F_MASK : 0) |
 	                             (precise ? F_PRECISE : 0));
@@ -950,7 +958,6 @@ static struct GlrPlane flat(uint32_t value) {
 void glrSprite(struct Glr* r, const struct GlrState* s, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t u, uint32_t v, uint32_t color,
                bool flipX, bool flipY, bool textured, bool raw) {
 	if (w <= 0 || h <= 0) return;
-	if (textured) needTexture(r, s);
 	// u steps by one a pixel across (down with a flip, from u | 1), v by one a line
 	uint32_t u0 = flipX ? (u | 1) : u, du = flipX ? ~0u : 1, dv = flipY ? ~0u : 1;
 	struct GlrPlane planes[5] = { { ((u0 - du * (uint32_t) x) << 24) | 1u << 23, du << 24, 0 },
@@ -964,6 +971,12 @@ void glrSprite(struct Glr* r, const struct GlrState* s, int32_t x, int32_t y, in
 	q.bounds[1] = (float) ((flipY ? ve : v) & 255);
 	q.bounds[2] = (float) ((flipX ? u0 : ue) & 255);
 	q.bounds[3] = (float) ((flipY ? v : ve) & 255);
+	// (a sprite past its page's edge wraps to its start: all of that side is read)
+	if (textured) {
+		bool wrapU = q.bounds[2] < q.bounds[0], wrapV = q.bounds[3] < q.bounds[1];
+		needTexture(r, s, wrapU ? 0 : (int32_t) q.bounds[0], wrapV ? 0 : (int32_t) q.bounds[1], wrapU ? 255 : (int32_t) q.bounds[2],
+		            wrapV ? 255 : (int32_t) q.bounds[3]);
+	}
 	if (q.bounds[2] < q.bounds[0]) q.bounds[2] = 255;
 	if (q.bounds[3] < q.bounds[1]) q.bounds[3] = 255;
 	q.uvw[2] = 1;
