@@ -136,13 +136,14 @@ char* strrchr(const char* s, int c) {
 	}
 }
 
+// (an empty string isn't found)
 char* strstr(const char* s, const char* w) {
-	if (!s || !w) return NULL;
+	if (!s || !w || !*w) return NULL;
 	size_t n = strlen(w);
 	for (; *s; s++) {
 		if (!strncmp(s, w, n)) return (char*) s;
 	}
-	return n ? NULL : (char*) s;
+	return NULL;
 }
 
 char* strpbrk(const char* s, const char* set) {
