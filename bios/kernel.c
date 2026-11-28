@@ -22,6 +22,7 @@ static struct JmpBuf defaultExit;
 struct Heap {
 	uint32_t* start;
 	uint32_t* end;
+	bool fresh;  // nothing allocated since InitHeap: what is at the start now is the game's data
 };
 
 static struct Heap kernelHeap, userHeap;
@@ -30,6 +31,7 @@ static uint8_t kernelArena[0x2000] __attribute__((aligned(4)));
 static void heapInit(struct Heap* h, void* start, size_t size) {
 	h->start = (uint32_t*) (((uintptr_t) start + 3) & ~3u);
 	h->end = (uint32_t*) (((uintptr_t) start + size) & ~3u);
+	h->fresh = true;
 	if (h->start < h->end) *h->start = 0;
 }
 
@@ -41,6 +43,8 @@ static void heapEndAt(struct Heap* h, uint32_t* p) {
 
 static void* heapAlloc(struct Heap* h, size_t n) {
 	uint32_t need = n ? (uint32_t) ((n + 3) & ~3u) : 4;
+	if (h->fresh && h->start < h->end) *h->start = FREE_END;
+	h->fresh = false;
 	for (uint32_t* p = h->start; p && p < h->end;) {
 		uint32_t w = *p;
 		if (w == 0 || w == FREE_END) {
