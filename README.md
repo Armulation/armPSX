@@ -5,9 +5,9 @@ speed that suits low-end ARM devices. Work in progress.
 
 It has three modes: Fast (the default, timing like PCSX-ReARMed's), Balanced (like SwanStation's) and
 Exact (Mednafen's). The CPU runs in an interpreter or, on x86-64 and AArch64, a recompiler. The
-picture comes from the software renderer, or from the OpenGL or Vulkan renderer at up to 8 times
-the resolution; those draw the picture only, and the emulation's VRAM stays the software
-renderer's.
+picture comes from the software renderer, at up to 4 times the resolution, or from the OpenGL or
+Vulkan renderer at up to 8 times. Upscaled, they draw the picture only; the emulation's VRAM stays
+the software renderer's, at the console's resolution.
 
 ## What comes from where
 
