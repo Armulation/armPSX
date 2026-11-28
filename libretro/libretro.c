@@ -1297,6 +1297,10 @@ void retro_run(void) {
 	}
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) liveOptions();
+	// Frames the frontend won't show or play (run-ahead's): no picture made, no sound given
+	int enabled = 3;
+	if (!environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled)) enabled = 3;
+	psx->pictureOff = !(enabled & 1);
 	psxRunFrame(psx);
 	static bool libcryptShown;
 	if (psx->libcryptMissing && !libcryptShown) {
@@ -1318,6 +1322,11 @@ void retro_run(void) {
 			}
 			glOptions();
 		}
+	}
+	if (psx->pictureOff) {
+		int n = spuSamples(audio);
+		if (n > 0 && (enabled & 2)) audio_batch_cb(audio, n);
+		return;
 	}
 	struct Glr* glr = gpuGlFrame(psx);
 	if (glr) {

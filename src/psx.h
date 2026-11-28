@@ -228,6 +228,7 @@ struct Psx {
 	int gpuWorkers;  // the Fast and Balanced modes' drawing threads, 1 or 2 (PSX_GPU_WORKERS)
 	struct GpuGl* gpuGl;  // the GL renderer's side, drawing the picture as well
 	bool softPicture;  // the software renderer's picture made too, with the GL renderer on
+	bool pictureOff;  // a frame the frontend won't show: no picture made
 	bool picture565;   // the picture's pixels are RGB565 (rows of FB_WIDTH of them), not XRGB8888
 	int mode;  // MODE_*, from PSX_MODE (fast, balanced or exact) or the frontend
 	int cpuClock;  // the CPU's clock, percent of the hardware's

@@ -2325,7 +2325,7 @@ static void outputLine(struct Psx* p) {
 	for (int other = 0; other <= (interlace && g->progressive); other++) {
 		uint32_t at = other ? (uint32_t) ((line ^ 1) * FB_WIDTH + (DRXBO - dmpa)) : offset;
 		uint32_t y = other ? (g->curLineY - g->fieldReadout + !g->fieldReadout) & 0x1FF : g->curLineY;
-		if (p->gpuGl && !p->softPicture) {
+		if (p->pictureOff || (p->gpuGl && !p->softPicture)) {
 			if (p->gpuThread) p->gpuThread->forget = true;
 		} else if (p->gpuThread) {
 			uint32_t w[7] = { at, y, (uint32_t) xs, (uint32_t) xe, (uint32_t) dmw, (uint32_t) fbx, mode24 | p->picture565 << 1 };
