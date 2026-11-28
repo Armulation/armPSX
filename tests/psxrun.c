@@ -22,7 +22,7 @@
 #include "texrep.h"
 #include "zipdisc.h"
 
-// psxrun bios frames [exe]: runs headless; PSXRUN_SHOTS=dir/prefix saves pictures at PSXRUN_AT=frame,frame...
+// psxrun bios frames [exe]: runs headless (bios "open" is the built-in one); PSXRUN_SHOTS=dir/prefix saves pictures at PSXRUN_AT=frame,frame...
 // PSXRUN_PRESS="from-to:buttons,..." holds pad 1 buttons (hex, pad order: 0x0008 Start, 0x4000 Cross,
 // 0x0010 Up, 0x0040 Down, ...) over those frames; "every/len@from:buttons" repeats from a frame on.
 
@@ -308,7 +308,8 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 	struct Psx* p = psxCreate();
-	if (!psxLoadBios(p, argv[1])) {
+	if (!strcmp(argv[1], "open")) psxOpenBios(p);
+	else if (!psxLoadBios(p, argv[1])) {
 		fprintf(stderr, "can't read the BIOS %s\n", argv[1]);
 		return 1;
 	}

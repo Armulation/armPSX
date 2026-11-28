@@ -34,6 +34,7 @@ if(NOT ARMPSX_APP)
 endif()
 
 add_library(armpsx STATIC
+	src/bios-image.c
 	src/bus.c
 	src/cdrom.c
 	src/cheat.c

@@ -275,10 +275,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "armpsx_region", "Region", NULL, "Auto takes it from the disc. Applies when a game next starts.", NULL, "system",
 		{ { "Auto", NULL }, { "NTSC-U", "NTSC-U (America)" }, { "NTSC-J", "NTSC-J (Japan)" }, { "PAL", "PAL (Europe)" }, { NULL, NULL } }, "Auto" },
 	{ "armpsx_bios", "BIOS", NULL,
-		"The BIOS file in the system folder. Auto picks one for the game's region. Applies when a game next "
-		"starts.",
+		"The BIOS file in the system folder. Auto picks one for the game's region, or armPSX's own open "
+		"BIOS when there is none. Applies when a game next starts.",
 		NULL, "system",
-		{ { "Auto", NULL }, { "scph5501.bin", NULL }, { "scph5502.bin", NULL }, { "scph5500.bin", NULL }, { "scph7001.bin", NULL },
+		{ { "Auto", NULL }, { "Open BIOS", NULL }, { "scph5501.bin", NULL }, { "scph5502.bin", NULL }, { "scph5500.bin", NULL }, { "scph7001.bin", NULL },
 		  { "scph7002.bin", NULL }, { "scph7000.bin", NULL }, { "scph1001.bin", NULL }, { "scph1002.bin", NULL }, { "scph1000.bin", NULL },
 		  { "scph101.bin", NULL }, { "scph102.bin", NULL }, { "scph100.bin", NULL }, { "psxonpsp660.bin", NULL }, { NULL, NULL } },
 		"Auto" },
@@ -536,16 +536,20 @@ void retro_init(void) {}
 
 void retro_deinit(void) {}
 
-// The first BIOS found for the disc's region, in the system folder.
-static bool loadBios(char region) {
+// The first BIOS found for the disc's region, in the system folder; else the built-in open one.
+static void loadBios(char region) {
 	static const char* const america[] = { "scph5501.bin", "SCPH5501.BIN", "scph7001.bin", "scph1001.bin", "SCPH1001.BIN", "scph101.bin", "scph7003.bin", NULL };
 	static const char* const europe[] = { "scph5502.bin", "SCPH5502.BIN", "scph7002.bin", "scph1002.bin", "SCPH1002.BIN", "scph102.bin", NULL };
 	static const char* const japan[] = { "scph5500.bin", "SCPH5500.BIN", "scph7000.bin", "scph1000.bin", "SCPH1000.BIN", "scph100.bin", NULL };
 	static const char* const any[] = { "psxonpsp660.bin", "PSXONPSP660.BIN", "scph5501.bin", "scph5502.bin", "scph5500.bin", NULL };
 	const char* dir = NULL;
-	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir) return false;
 	const char* chosen[2] = { option("armpsx_bios"), NULL };
 	if (chosen[0] && !strcmp(chosen[0], "Auto")) chosen[0] = NULL;
+	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir || (chosen[0] && !strcmp(chosen[0], "Open BIOS"))) {
+		psxOpenBios(psx);
+		log_cb(RETRO_LOG_INFO, "armPSX: open BIOS\n");
+		return;
+	}
 	const char* const* lists[3] = { chosen, region == 'E' ? europe : region == 'I' ? japan : america, any };
 	for (int l = 0; l < 3; l++) {
 		for (int i = 0; lists[l][i]; i++) {
@@ -553,11 +557,12 @@ static bool loadBios(char region) {
 			snprintf(path, sizeof path, "%s/%s", dir, lists[l][i]);
 			if (psxLoadBios(psx, path)) {
 				log_cb(RETRO_LOG_INFO, "armPSX: BIOS %s\n", path);
-				return true;
+				return;
 			}
 		}
 	}
-	return false;
+	psxOpenBios(psx);
+	log_cb(RETRO_LOG_WARN, "armPSX: no BIOS in the system folder (scph5501.bin, scph5502.bin, scph5500.bin, ...), so the open BIOS\n");
 }
 
 // A core option's value, or NULL.
@@ -1130,10 +1135,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		psx->pal = false;
 		psx->gpu.forceNtsc = true;
 	}
-	if (!loadBios(psx->region)) {
-		log_cb(RETRO_LOG_ERROR, "armPSX: no BIOS in the system folder (scph5501.bin, scph5502.bin, scph5500.bin, ...)\n");
-		return false;
-	}
+	loadBios(psx->region);
 	sioFormatCard(&psx->sio.card[0]);
 	openCard(0, game->path);
 	openCard(1, game->path);

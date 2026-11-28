@@ -14,6 +14,10 @@ picture a frame late, drawing it while the next frame runs.
 
 - The GPU, GTE, CD-ROM controller, SPU, MDEC, timers and the controller and memory card protocols
   are C ports of Mednafen 1.32.1's PS1 module (GPL-2.0-or-later), with its notices kept.
+- The open BIOS (`bios/`, built into the core) is armPSX's own, written from public hardware
+  documentation and from what games do with a console's BIOS, taking notes from PCSX-Redux's
+  OpenBIOS (MIT; its notice is kept in the files that follow it). Its kanji font is the Shinonome
+  font (public domain) as OpenBIOS ships it, in `bios/font`.
 - The CPU, bus, DMA, scheduler and disc reader (.cue/.bin, .chd with its recorded subchannel,
   CloneCD .ccd (after Mednafen's), unencrypted PSP .pbp (after Beetle PSX's, with PSXPackager's
   track addresses), .ecm (after unecm), Alcohol 120% .mds/.mdf (after libmirage's), .m3u, with
@@ -33,8 +37,9 @@ picture a frame late, drawing it while the next frame runs.
     cmake --build build
 
 This builds `psxrun`, a command-line runner, and two libretro cores. The core
-needs a BIOS in the system folder: `scph5501.bin` (USA), `scph5502.bin` (Europe) or `scph5500.bin`
-(Japan).
+uses a BIOS from the system folder when there is one: `scph5501.bin` (USA), `scph5502.bin` (Europe)
+or `scph5500.bin` (Japan). Without one, or with the BIOS option set to Open BIOS, it runs its own.
+`bios/build.sh` rebuilds that (with Docker) into `bios/armpsx-bios.bin` and `src/bios-image.c`.
 
 - `armpsx_libretro.so` leaves `.zip` and `.7z` files to RetroArch, which unpacks them, so
   achievements identify the disc inside (a `.chd` or `.pbp`; RetroArch unpacks only one file, so a
@@ -43,6 +48,7 @@ needs a BIOS in the system folder: `scph5501.bin` (USA), `scph5502.bin` (Europe)
   into RAM (optionally LZ4-compressed) or storage. Achievements can't identify a disc in an archive.
 
     ./build/psxrun scph5501.bin 3600 game.chd
+    ./build/psxrun open 3600 game.chd
 
 The standalone app (an SDL2 program around the core, from the `armulators` submodule) builds with
 `-DARMPSX_APP=ON`; its AppImages with `armulators/package/appimage/build.sh`, then `package.sh`.
