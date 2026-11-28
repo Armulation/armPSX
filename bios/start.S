@@ -344,6 +344,25 @@ returnFromException:
 	rfe
 
 	.section .text, "ax", @progbits
+	/* InitPad (B0 12h) returns as games expect: v1 the second buffer, a0 its end, a1-a3 zero (some pass
+	   on a3 without setting it). */
+	.global initPadEntry
+initPadEntry:
+	addiu $sp, -32
+	sw    $ra, 24($sp)
+	sw    $a2, 16($sp)
+	jal   initPad
+	sw    $a3, 20($sp)
+	lw    $v1, 16($sp)
+	lw    $a0, 20($sp)
+	lw    $ra, 24($sp)
+	addu  $a0, $v1
+	move  $a1, $zero
+	move  $a2, $zero
+	move  $a3, $zero
+	jr    $ra
+	addiu $sp, 32
+
 	.global setjmp, longjmp
 setjmp:
 	sw    $ra, 0x00($a0)

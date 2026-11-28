@@ -352,6 +352,7 @@ void addCdDevice(void);
 
 /* sio.c */
 void busyloop(int n);
+int initPadEntry(uint8_t*, int, uint8_t*, int);
 int initPad(uint8_t* a, int aSize, uint8_t* b, int bSize);
 int startPad(void);
 int stopPad(void);

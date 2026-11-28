@@ -602,7 +602,7 @@ const void* const romTableA0[0xc0] __attribute__((section(".romdata"))) = {
 void* tableB0[0x60] = {
 	/* 00 */ kmalloc, kfree, setRCnt, getRCnt, startRCnt, stopRCnt, resetRCnt, deliverEvent, openEvent, closeEvent, waitEvent, testEvent,
 	         enableEvent, disableEvent, openThread, closeThread,
-	/* 10 */ changeThread, U, initPad, startPad, stopPad, initPadHigh, readPadHigh, returnFromException, setDefaultExit, setCustomExit, U,
+	/* 10 */ changeThread, U, initPadEntry, startPad, stopPad, initPadHigh, readPadHigh, returnFromException, setDefaultExit, setCustomExit, U,
 	         U, U, U, U, U,
 	/* 20 */ undeliverEvent, U, U, U, U, U, U, U, U, U, U, U, U, U, U, U,
 	/* 30 */ U, U, fileOpen, fileSeek, fileRead, fileWrite, fileClose, fileIoctl, fileExit, fileIsTty, fileGetc, filePutc, ttyGetchar,

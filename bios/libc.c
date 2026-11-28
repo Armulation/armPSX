@@ -1,12 +1,14 @@
 /* Copyright (c) 2026 Magnominus
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * The C library calls the kernel's A0 table gives games. */
+ * The C library calls the kernel's A0 table gives games. Lengths are signed: one of zero or less does
+ * nothing (games pass negative ones). */
 
 #include <stdarg.h>
 #include "kernel.h"
 
 void* memcpy(void* dst, const void* src, size_t n) {
+	if ((int) n <= 0) return dst;
 	uint8_t* d = dst;
 	const uint8_t* s = src;
 	if (!(((uintptr_t) d | (uintptr_t) s | n) & 3)) {
@@ -20,6 +22,7 @@ void* memcpy(void* dst, const void* src, size_t n) {
 }
 
 void* memset(void* dst, int c, size_t n) {
+	if ((int) n <= 0) return dst;
 	uint8_t* d = dst;
 	if (!(((uintptr_t) d | n) & 3)) {
 		uint32_t v = (uint8_t) c * 0x01010101u, *dw = dst;
@@ -31,6 +34,7 @@ void* memset(void* dst, int c, size_t n) {
 }
 
 void* memmove(void* dst, const void* src, size_t n) {
+	if ((int) n <= 0) return dst;
 	uint8_t* d = dst;
 	const uint8_t* s = src;
 	if (d < s) {
@@ -43,6 +47,7 @@ void* memmove(void* dst, const void* src, size_t n) {
 
 int memcmp(const void* a, const void* b, size_t n) {
 	const uint8_t *x = a, *y = b;
+	if ((int) n <= 0) return 0;
 	for (size_t i = 0; i < n; i++) {
 		if (x[i] != y[i]) return x[i] - y[i];
 	}
@@ -51,6 +56,7 @@ int memcmp(const void* a, const void* b, size_t n) {
 
 void* memchr(const void* p, int c, size_t n) {
 	const uint8_t* s = p;
+	if ((int) n <= 0) return NULL;
 	for (size_t i = 0; i < n; i++) {
 		if (s[i] == (uint8_t) c) return (void*) (s + i);
 	}
