@@ -143,6 +143,8 @@ handlerC0:
 	jr    $t2
 	nop
 
+	/* (unused: some games write here through a null pointer) */
+	.space 16
 getCauseEPC:
 	mfc0  $v0, $13
 	mfc0  $v1, $14
