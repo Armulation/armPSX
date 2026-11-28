@@ -177,7 +177,7 @@ static int padByte(struct Pad* d, uint8_t in, uint8_t* out) {
 	if (d->negcon) return negconByte(d, in);
 	if (d->gun) return gunByte(d, in);
 	if (d->justifier) return justifierByte(d, in);
-	if (d->dualShock) {
+	if (d->dualShock || d->jogcon) {
 		dualShockByte(d, in);
 		return d->txCount ? 0x40 : 0;
 	}
@@ -230,7 +230,7 @@ static void dualShockByte(struct Pad* d, uint8_t in) {
 			queue(d, (const uint8_t[]) { 0xF3 }, 1);
 			d->phase = 101;
 		} else {
-			queue(d, (const uint8_t[]) { d->analogMode ? 0x73 : 0x41 }, 1);
+			queue(d, (const uint8_t[]) { d->jogcon ? 0xE3 : d->analogMode ? 0x73 : 0x41 }, 1);
 			d->phase = 1;
 		}
 	} else if (phase == 1) {
@@ -239,6 +239,9 @@ static void dualShockByte(struct Pad* d, uint8_t in) {
 		if (in == 0x42) {
 			queue(d, (const uint8_t[]) { 0x5A }, 1);
 			d->phase = 0x4200;
+		} else if (in == 0x43 && d->jogcon) {
+			const uint8_t a[7] = { 0x5A, b0, b1, (uint8_t) d->jogPos, (uint8_t) (d->jogPos >> 8), d->jogState, 0 };
+			queue(d, a, 7);
 		} else if (in == 0x43) {
 			const uint8_t a[7] = { 0x5A, b0, b1, d->axes[0][0], d->axes[0][1], d->axes[1][0], d->axes[1][1] };
 			queue(d, a, d->analogMode ? 7 : 3);
@@ -266,13 +269,22 @@ static void dualShockByte(struct Pad* d, uint8_t in) {
 			d->phase = -1;
 		}
 	} else if (phase == 0x4200) {
-		if (d->analogMode || d->config) {
+		if (d->jogcon && !d->config) {
+			// Its buttons, the wheel's position (signed, little-endian) and its state
+			const uint8_t a[6] = { b0, b1, (uint8_t) d->jogPos, (uint8_t) (d->jogPos >> 8), d->jogState, 0 };
+			queue(d, a, 6);
+		} else if (d->analogMode || d->config) {
 			const uint8_t a[6] = { b0, b1, d->axes[0][0], d->axes[0][1], d->axes[1][0], d->axes[1][1] };
 			queue(d, a, 6);
 		} else {
 			const uint8_t a[4] = { b0, b1, 0, 0 };
 			queue(d, a, (d->rumbleMap[2] & 0xFE) ? 2 : 4);
 		}
+		d->phase++;
+	} else if (phase == 0x4201 && d->jogcon) {
+		// The motor command; the requests in it are acknowledged in the state the next poll reads
+		d->jogCommand = in;
+		d->jogState = in & 0xC0;
 		d->phase++;
 	} else if (phase == 0x4201) {
 		const uint8_t* m = d->rumbleMap;
@@ -331,6 +343,9 @@ static void dualShockByte(struct Pad* d, uint8_t in) {
 		} else if (command == 0x48) {
 			if (in == 0x00) a[3] = 0x01, a[4] = d->rumble[0];
 			else if (in == 0x01) a[3] = 0x01, a[4] = d->rumble[1];
+		} else if (command == 0x4C && d->jogcon) {
+			// Its mode's extended ID, 0x0300 (what the pad library's games look for)
+			if (in == 0x00) a[1] = 0x03;
 		} else if (command == 0x4C) {
 			if (in == 0x00) a[2] = 0x04;
 			else if (in == 0x01) a[2] = 0x07;
@@ -413,7 +428,12 @@ void sioMouseInput(struct Pad* d, int dx, int dy, uint8_t buttons) {
 }
 
 void sioPadRumble(const struct Pad* d, uint8_t* large, uint8_t* small) {
-	if (!d->dualShock) {
+	if (d->jogcon) {
+		// The wheel's motor turning it (left or right) as the large motor, holding it as a weaker one
+		int mode = d->jogCommand & 0x30, strength = d->jogCommand & 15;
+		*large = (uint8_t) (mode == 0x10 || mode == 0x20 ? strength * 17 : mode == 0x30 ? strength * 8 : 0);
+		*small = 0;
+	} else if (!d->dualShock) {
 		*large = *small = 0;
 	} else if (!d->daRumble) {
 		*small = d->rumble[0] == 0x01 ? 0xFF : 0;
@@ -455,6 +475,8 @@ void sioPowerPads(struct Psx* p) {
 		d->negcon = keep.negcon;
 		d->gun = keep.gun;
 		d->justifier = keep.justifier;
+		d->jogcon = keep.jogcon;
+		d->jogPos = keep.jogPos;
 		d->twist = keep.twist;
 		memcpy(d->analog, keep.analog, sizeof d->analog);
 		memcpy(d->axes, keep.axes, sizeof d->axes);

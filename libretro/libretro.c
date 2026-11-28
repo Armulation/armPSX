@@ -42,6 +42,7 @@ static float lastAspect;
 #define PAD_JUSTIFIER RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 1)
 #define PAD_POPN RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 1)
 #define PAD_TRAIN RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 2)
+#define PAD_JOGCON RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1)
 static unsigned padKind[8] = { PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL };
 static struct retro_rumble_interface rumble;
 // Each Densha de Go! controller's handles: power N, P1-P5 (0-5); brake released, B1-B8, emergency (0-9)
@@ -149,9 +150,10 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "Justifier", PAD_JUSTIFIER },
 		{ "Pop'n Controller", PAD_POPN },
 		{ "Densha de Go! Controller", PAD_TRAIN },
+		{ "Jogcon", PAD_JOGCON },
 	};
 	static const struct retro_controller_info ports[] = {
-		{ pads, 8 }, { pads, 8 }, { pads, 8 }, { pads, 8 }, { pads, 8 }, { pads, 8 }, { pads, 8 }, { pads, 8 }, { NULL, 0 },
+		{ pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { pads, 9 }, { NULL, 0 },
 	};
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) ports);
 	static const struct retro_variable options[] = {
@@ -223,6 +225,7 @@ static void setKind(struct Pad* d, unsigned kind) {
 	d->negcon = kind == PAD_NEGCON;
 	d->gun = kind == PAD_GUNCON;
 	d->justifier = kind == PAD_JUSTIFIER;
+	d->jogcon = kind == PAD_JOGCON;
 }
 
 // Each player's controller: the digital pad unless another is chosen.
@@ -1005,6 +1008,8 @@ void retro_run(void) {
 		if (d->dualShock) readDualShock(port, d);
 		if (d->mouse) readMouse(port, d);
 		if (d->negcon) readNegcon(port, d);
+		// (a Jogcon's wheel turned as far as the left stick is, a full turn of the stick 128 steps either way)
+		if (d->jogcon) d->jogPos = (int16_t) (padAxis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X) - 128);
 		if (d->gun || d->justifier) readGun(port, d);
 	}
 	bool updated = false;
