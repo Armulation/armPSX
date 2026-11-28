@@ -45,13 +45,14 @@ add_library(armpsx STATIC
 	src/sio.c
 	src/texrep.c
 	src/zipdisc.c
+	deps/lz4/lz4.c
 	src/spu.c
 	src/timers.c
 )
 target_include_directories(armpsx PUBLIC src)
 # PGXP (Beetle PSX's pgxp/) logs through libretro's log interface; PBP blocks inflate with libchdr's miniz
 # (and texture replacement's PNGs)
-target_include_directories(armpsx PRIVATE libretro deps/libchdr/deps/miniz-3.1.1)
+target_include_directories(armpsx PRIVATE libretro deps/libchdr/deps/miniz-3.1.1 deps/lz4)
 find_package(Threads REQUIRED)
 target_link_libraries(armpsx PUBLIC chdr-static miniz m Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(armpsx PRIVATE -O2)

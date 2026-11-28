@@ -113,6 +113,27 @@ static bool unzipDisc(const char* zip) {
 	// Into RAM unless asked otherwise, and only when the system has room for it besides what it needs
 	const char* where = option("armpsx_zip");
 	bool ram = !where || strcmp(where, "Storage");
+	if (where && !strcmp(where, "RAM, compressed")) {
+		// Compressed as it's unpacked (LZ4), stopping when the room runs out
+		uint64_t available = zipMemoryAvailable(), used = 0;
+		uint64_t limit = available > (256ull << 20) ? available - (256ull << 20) : 0;
+		char error[256];
+		if (zipUnpackCompressed(zip, limit, gamePath, sizeof gamePath, error, sizeof error, &used)) {
+			zipInRam = true;
+			char text[300];
+			snprintf(text, sizeof text, "Zipped disc unpacked into RAM, compressed to %u of %u MB. As a CHD it would start at once (chdman createcd)",
+			         (unsigned) (used >> 20), (unsigned) (size >> 20));
+			showMessage(text, 480);
+			return true;
+		}
+		if (error[0]) {
+			char text[400];
+			snprintf(text, sizeof text, "Zipped disc: %s. Convert it to CHD, or unpack zips to storage", error);
+			showMessage(text, 600);
+			return false;
+		}
+		// (a zipped CHD: as it is, into RAM)
+	}
 	const char* base = "/dev/shm";
 	if (ram) {
 		struct statvfs shm;
@@ -229,7 +250,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_fast_boot", "Fast boot (skip the BIOS intro); Off|On" },
 		{ "armpsx_cd_read", "CD-ROM data reads (faster loading; restart); 1x|2x|3x|4x|6x|8x|10x" },
 		{ "armpsx_cd_seek", "CD-ROM seeks (restart); 1x|2x|4x|8x|16x" },
-		{ "armpsx_zip", "Zipped discs unpacked into (RAM refuses a disc it has no room for; CHDs need neither); RAM|Storage" },
+		{ "armpsx_zip", "Zipped discs unpacked into (RAM refuses a disc it has no room for; compressed needs about a quarter less; CHDs need neither); RAM|RAM, compressed|Storage" },
 		{ "armpsx_cd_preload", "Preload the disc image into memory (restart); Off|On" },
 		{ "armpsx_cd_audio", "CD audio (the disc's music and voices); On|Off" },
 		{ "armpsx_renderer", "Renderer (restart); Software|OpenGL|Vulkan" },
@@ -878,6 +899,7 @@ void retro_unload_game(void) {
 	psx = NULL;
 	if (zipFolder[0]) zipRemove(zipFolder);
 	zipFolder[0] = 0;
+	zipFreeCompressed();
 }
 
 unsigned retro_get_region(void) {

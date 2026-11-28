@@ -10,6 +10,13 @@
 #include <libchdr/chd.h>
 #include <miniz.h>
 #include "disc.h"
+#include "zipdisc.h"
+
+// A file of the disc: one a zipped disc unpacked into RAM has, or one on storage
+static FILE* discFopen(const char* path, const char* mode) {
+	FILE* f = zipOpen(path, mode);
+	return f ? f : fopen(path, mode);
+}
 
 // Disc images: .cue sheets with their .bin files, .chd, and .m3u lists of either. The track layout
 // (pregaps in and out of the image, postgaps) and the subchannel Q made for each sector follow
@@ -514,11 +521,11 @@ static bool ecmRead(const struct Ecm* e, int64_t offset, uint8_t* buf, size_t n)
 
 // An image file: name, or name.ecm when that's all there is; its size is the image's.
 static FILE* openImage(struct Disc* d, const char* name, int64_t* size) {
-	FILE* f = fopen(name, "rb");
+	FILE* f = discFopen(name, "rb");
 	if (!f) {
 		char ecm[1040];
 		snprintf(ecm, sizeof ecm, "%s.ecm", name);
-		f = fopen(ecm, "rb");
+		f = discFopen(ecm, "rb");
 	}
 	if (!f) return NULL;
 	int i = d->fileCount++;
@@ -536,7 +543,7 @@ static FILE* openImage(struct Disc* d, const char* name, int64_t* size) {
 }
 
 static struct Disc* openCue(const char* path) {
-	FILE* f = fopen(path, "r");
+	FILE* f = discFopen(path, "r");
 	if (!f) return NULL;
 	struct Disc* d = calloc(1, sizeof *d);
 	struct { FILE* file; int64_t size; int32_t index0, index1; int pregap, postgap; } info[100];
@@ -653,7 +660,7 @@ static struct Disc* openCue(const char* path) {
 // .m3u
 
 static bool m3uEntry(const char* path, int index, char* out, size_t size) {
-	FILE* f = fopen(path, "r");
+	FILE* f = discFopen(path, "r");
 	if (!f) return false;
 	char line[1024];
 	int n = 0;
@@ -707,7 +714,7 @@ static void sibling(const char* path, const char* ext, char* out, size_t size) {
 }
 
 static uint8_t* readAll(const char* path, size_t* size) {
-	FILE* f = fopen(path, "rb");
+	FILE* f = discFopen(path, "rb");
 	if (!f) return NULL;
 	fseek(f, 0, SEEK_END);
 	long n = ftell(f);
@@ -801,7 +808,7 @@ static void loadPpf(struct Disc* d, const char* path) {
 // .ccd (CloneCD): an .img of raw sectors from LBA 0, a .sub of their subchannel (deinterleaved, 96
 // bytes a sector) and the TOC from the .ccd's entries; one session, unscrambled (Mednafen's CDAccess_CCD).
 static struct Disc* openCcd(const char* path) {
-	FILE* f = fopen(path, "r");
+	FILE* f = discFopen(path, "r");
 	if (!f) return NULL;
 	struct { bool seen; int session, point, control, pmin, psec, plba; } entries[128];
 	memset(entries, 0, sizeof entries);
@@ -873,10 +880,10 @@ static struct Disc* openCcd(const char* path) {
 	}
 	char name[1024];
 	sibling(path, ".img", name, sizeof name);
-	FILE* img = fopen(name, "rb");
+	FILE* img = discFopen(name, "rb");
 	if (!img) {
 		sibling(path, ".IMG", name, sizeof name);
-		img = fopen(name, "rb");
+		img = discFopen(name, "rb");
 	}
 	if (img) d->files[d->fileCount++] = img;
 	int64_t imgSize = 0;
@@ -969,7 +976,7 @@ static bool pbpSector(struct Disc* d, int32_t lba, uint8_t* buf) {
 }
 
 static int pbpCount(const char* path) {
-	FILE* f = fopen(path, "rb");
+	FILE* f = discFopen(path, "rb");
 	if (!f) return 0;
 	int64_t psar, offsets[5];
 	int count = 0;
@@ -979,7 +986,7 @@ static int pbpCount(const char* path) {
 }
 
 static struct Disc* openPbp(const char* path, int index) {
-	FILE* f = fopen(path, "rb");
+	FILE* f = discFopen(path, "rb");
 	if (!f) return NULL;
 	struct Disc* d = calloc(1, sizeof *d);
 	d->pbp = f;

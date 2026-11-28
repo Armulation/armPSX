@@ -319,7 +319,12 @@ int main(int argc, char** argv) {
 	if (image && n > 4 && !strcasecmp(image + n - 4, ".zip")) {
 		char error[256];
 		snprintf(zipFolder, sizeof zipFolder, "/dev/shm/armpsx-zip-%d", (int) getpid());
-		if (!zipUnpack(image, zipFolder, unzipped, sizeof unzipped, error, sizeof error)) {
+		uint64_t used = 0;
+		// PSXRUN_ZIP=compressed: into RAM in LZ4 blocks
+		if (getenv("PSXRUN_ZIP") && !strcmp(getenv("PSXRUN_ZIP"), "compressed") &&
+		    zipUnpackCompressed(image, ~0ull, unzipped, sizeof unzipped, error, sizeof error, &used)) {
+			fprintf(stderr, "zip: %u MB compressed\n", (unsigned) (used >> 20));
+		} else if (!zipUnpack(image, zipFolder, unzipped, sizeof unzipped, error, sizeof error)) {
 			fprintf(stderr, "%s: %s\n", image, error);
 			return 1;
 		}
