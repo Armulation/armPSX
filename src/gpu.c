@@ -589,33 +589,42 @@ ALWAYS void drawTriangle(struct Gpu* g, bool hires, bool draw, struct GpuVertex*
 	} } while (0)
 #define UNTEXTURED(F, ...) DISPATCH_MASK(F, __VA_ARGS__, false, 0)
 
+// Each triangle variant a function of its own, from a table: the same code as inlined in one place,
+// in pieces a compiler handles quickly. The variants: high-resolution pass, drawn (or only timed),
+// Gouraud, textured, blend (0-3, 4 none), texture blending, texture depth (0-2) and mask test.
+typedef void TriangleVariant(struct Gpu*, struct GpuVertex*);
+#define TRI_FN(h, d, gr, tx, bi, tm, md, mk) \
+	static __attribute__((noinline)) void tri##h##d##gr##tx##bi##tm##md##mk(struct Gpu* g, struct GpuVertex* v) { \
+		drawTriangle(g, h, d, v, gr, tx, (bi) == 4 ? -1 : (bi), tm, md, mk); \
+	}
+#define TRI_PTR(h, d, gr, tx, bi, tm, md, mk) tri##h##d##gr##tx##bi##tm##md##mk,
+#define TRI_MK(X, h, d, gr, tx, bi, tm, md) X(h, d, gr, tx, bi, tm, md, 0) X(h, d, gr, tx, bi, tm, md, 1)
+#define TRI_MD(X, h, d, gr, bi, tm) TRI_MK(X, h, d, gr, 1, bi, tm, 0) TRI_MK(X, h, d, gr, 1, bi, tm, 1) TRI_MK(X, h, d, gr, 1, bi, tm, 2)
+#define TRI_TM(X, h, d, gr, bi) TRI_MD(X, h, d, gr, bi, 0) TRI_MD(X, h, d, gr, bi, 1)
+#define TRI_BI(X, h, d, gr) TRI_TM(X, h, d, gr, 0) TRI_TM(X, h, d, gr, 1) TRI_TM(X, h, d, gr, 2) TRI_TM(X, h, d, gr, 3) TRI_TM(X, h, d, gr, 4)
+#define TRI_UBI(X, h, d, gr) \
+	TRI_MK(X, h, d, gr, 0, 0, 0, 0) TRI_MK(X, h, d, gr, 0, 1, 0, 0) TRI_MK(X, h, d, gr, 0, 2, 0, 0) TRI_MK(X, h, d, gr, 0, 3, 0, 0) \
+	TRI_MK(X, h, d, gr, 0, 4, 0, 0)
+#define TRI_ALL(X, B) B(X, 1, 1, 0) B(X, 1, 1, 1) B(X, 0, 0, 0) B(X, 0, 0, 1) B(X, 0, 1, 0) B(X, 0, 1, 1)
+TRI_ALL(TRI_FN, TRI_BI)
+TRI_ALL(TRI_FN, TRI_UBI)
+static TriangleVariant* const texturedTriangles[] = { TRI_ALL(TRI_PTR, TRI_BI) };
+static TriangleVariant* const untexturedTriangles[] = { TRI_ALL(TRI_PTR, TRI_UBI) };
+
+// The variant's place: the pass (high resolution, timed only, drawn), Gouraud and the blend.
+static int triangleKind(struct Gpu* g, bool gouraud, int blend) {
+	int pass = g->hiresPass ? 0 : !g->drawPixels ? 1 : 2;
+	return (pass * 2 + gouraud) * 5 + (blend >= 0 && blend <= 3 ? blend : 4);
+}
+
 // Drawing, or (on the emulation's thread while another draws) only its time and cache tags.
 static void triangleTextured(struct Gpu* g, struct GpuVertex* v, bool gouraud, int blend, bool texMult, int texMode, bool maskEval) {
-	if (g->hiresPass) {
-		if (gouraud) DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, true, true, v, true, true);
-		else DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, true, true, v, false, true);
-	} else if (!g->drawPixels) {
-		if (gouraud) DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, false, false, v, true, true);
-		else DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, false, false, v, false, true);
-	} else if (gouraud) {
-		DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, false, true, v, true, true);
-	} else {
-		DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, false, true, v, false, true);
-	}
+	int depth = texMode == 0 || texMode == 1 ? texMode : 2;
+	texturedTriangles[((triangleKind(g, gouraud, blend) * 2 + texMult) * 3 + depth) * 2 + maskEval](g, v);
 }
 
 static void triangleUntextured(struct Gpu* g, struct GpuVertex* v, bool gouraud, int blend, bool maskEval) {
-	if (g->hiresPass) {
-		if (gouraud) DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, true, true, v, true, false);
-		else DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, true, true, v, false, false);
-	} else if (!g->drawPixels) {
-		if (gouraud) DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, false, false, v, true, false);
-		else DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, false, false, v, false, false);
-	} else if (gouraud) {
-		DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, false, true, v, true, false);
-	} else {
-		DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, false, true, v, false, false);
-	}
+	untexturedTriangles[triangleKind(g, gouraud, blend) * 2 + maskEval](g, v);
 }
 
 static void setTpage(struct Gpu* g, uint32_t w) {
@@ -872,26 +881,45 @@ static void hiresSprite(struct Gpu* g, int32_t x0, int32_t y0, int32_t w, int32_
 	}
 }
 
-#define SPRITE_ARGS(draw) g, draw, x, y, w, h, u, v, color
-#define SPRITE_FLIPS(draw) do { \
-	switch ((flipX ? 1 : 0) | (flipY ? 2 : 0)) { \
-	case 0: DISPATCH_BLEND(DISPATCH_TEXMULT, drawSprite, SPRITE_ARGS(draw), false, false, true); break; \
-	case 1: DISPATCH_BLEND(DISPATCH_TEXMULT, drawSprite, SPRITE_ARGS(draw), true, false, true); break; \
-	case 2: DISPATCH_BLEND(DISPATCH_TEXMULT, drawSprite, SPRITE_ARGS(draw), false, true, true); break; \
-	default: DISPATCH_BLEND(DISPATCH_TEXMULT, drawSprite, SPRITE_ARGS(draw), true, true, true); break; \
-	} } while (0)
+// Each sprite variant a function of its own too: drawn (or only timed), flipped across and down,
+// textured, blend (0-3, 4 none), texture blending, texture depth (0-2) and mask test.
+typedef void SpriteVariant(struct Gpu*, int32_t, int32_t, int32_t, int32_t, uint8_t, uint8_t, uint32_t);
+#define SPR_FN(d, fx, fy, tx, bi, tm, md, mk) \
+	static __attribute__((noinline)) void spr##d##fx##fy##tx##bi##tm##md##mk(struct Gpu* g, int32_t x, int32_t y, int32_t w, int32_t h, uint8_t u, \
+	                                                                         uint8_t v, uint32_t color) { \
+		drawSprite(g, d, x, y, w, h, u, v, color, fx, fy, tx, (bi) == 4 ? -1 : (bi), tm, md, mk); \
+	}
+#define SPR_PTR(d, fx, fy, tx, bi, tm, md, mk) spr##d##fx##fy##tx##bi##tm##md##mk,
+#define SPR_MK(X, d, fx, fy, tx, bi, tm, md) X(d, fx, fy, tx, bi, tm, md, 0) X(d, fx, fy, tx, bi, tm, md, 1)
+#define SPR_MD(X, d, fx, fy, bi, tm) SPR_MK(X, d, fx, fy, 1, bi, tm, 0) SPR_MK(X, d, fx, fy, 1, bi, tm, 1) SPR_MK(X, d, fx, fy, 1, bi, tm, 2)
+#define SPR_TM(X, d, fx, fy, bi) SPR_MD(X, d, fx, fy, bi, 0) SPR_MD(X, d, fx, fy, bi, 1)
+#define SPR_BI(X, d, fx, fy) SPR_TM(X, d, fx, fy, 0) SPR_TM(X, d, fx, fy, 1) SPR_TM(X, d, fx, fy, 2) SPR_TM(X, d, fx, fy, 3) SPR_TM(X, d, fx, fy, 4)
+#define SPR_FLIPS(X, d) SPR_BI(X, d, 0, 0) SPR_BI(X, d, 1, 0) SPR_BI(X, d, 0, 1) SPR_BI(X, d, 1, 1)
+#define SPR_UBI(X, d) \
+	SPR_MK(X, d, 0, 0, 0, 0, 0, 0) SPR_MK(X, d, 0, 0, 0, 1, 0, 0) SPR_MK(X, d, 0, 0, 0, 2, 0, 0) SPR_MK(X, d, 0, 0, 0, 3, 0, 0) \
+	SPR_MK(X, d, 0, 0, 0, 4, 0, 0)
+SPR_FLIPS(SPR_FN, 0) SPR_FLIPS(SPR_FN, 1)
+SPR_UBI(SPR_FN, 0) SPR_UBI(SPR_FN, 1)
+static SpriteVariant* const texturedSprites[] = { SPR_FLIPS(SPR_PTR, 0) SPR_FLIPS(SPR_PTR, 1) };
+static SpriteVariant* const untexturedSprites[] = { SPR_UBI(SPR_PTR, 0) SPR_UBI(SPR_PTR, 1) };
+
 static void spriteTextured(struct Gpu* g, int32_t x, int32_t y, int32_t w, int32_t h, uint8_t u, uint8_t v, uint32_t color, bool flipX, bool flipY,
                            int blend, bool texMult, int texMode, bool maskEval) {
-	if (g->hiresPass) hiresSprite(g, x, y, w, h, u, v, color, flipX, flipY, true, blend, texMult, texMode, maskEval);
-	else if (g->drawPixels) SPRITE_FLIPS(true);
-	else SPRITE_FLIPS(false);
+	if (g->hiresPass) {
+		hiresSprite(g, x, y, w, h, u, v, color, flipX, flipY, true, blend, texMult, texMode, maskEval);
+		return;
+	}
+	int kind = ((g->drawPixels * 4 + flipX + flipY * 2) * 5 + (blend >= 0 && blend <= 3 ? blend : 4)) * 2 + texMult;
+	int depth = texMode == 0 || texMode == 1 ? texMode : 2;
+	texturedSprites[(kind * 3 + depth) * 2 + maskEval](g, x, y, w, h, u, v, color);
 }
 
 static void spriteUntextured(struct Gpu* g, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color, int blend, bool maskEval) {
-	uint8_t u = 0, v = 0;
-	if (g->hiresPass) hiresSprite(g, x, y, w, h, 0, 0, color, false, false, false, blend, false, 0, maskEval);
-	else if (g->drawPixels) DISPATCH_BLEND(UNTEXTURED, drawSprite, SPRITE_ARGS(true), false, false, false);
-	else DISPATCH_BLEND(UNTEXTURED, drawSprite, SPRITE_ARGS(false), false, false, false);
+	if (g->hiresPass) {
+		hiresSprite(g, x, y, w, h, 0, 0, color, false, false, false, blend, false, 0, maskEval);
+		return;
+	}
+	untexturedSprites[(g->drawPixels * 5 + (blend >= 0 && blend <= 3 ? blend : 4)) * 2 + maskEval](g, x, y, w, h, 0, 0, color);
 }
 
 static void commandSprite(struct Gpu* g, const uint32_t* cb, uint32_t cc) {
