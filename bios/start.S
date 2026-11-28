@@ -373,9 +373,9 @@ initHeapEntry:
 	sw    $a0, 16($sp)
 	jal   initHeap
 	sw    $a1, 20($sp)
+	lw    $ra, 24($sp)
 	lw    $a0, 16($sp)
 	lw    $a1, 20($sp)
-	lw    $ra, 24($sp)
 	jr    $ra
 	addiu $sp, 32
 
