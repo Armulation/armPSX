@@ -1267,6 +1267,7 @@ struct GpuThread {
 	pthread_mutex_t lock;
 	pthread_cond_t work, done;
 	atomic_bool syncing, quit;
+	_Atomic unsigned syncMark;  // with syncing, the job the emulation waits for every drawing thread to pass
 	_Alignas(64) _Atomic unsigned tail;  // jobs passed on
 	unsigned queued;  // the emulation's: jobs queued, passed on by the batch
 	unsigned seen;  // the emulation's: jobs it last saw done (they can only be more by now)
@@ -1322,18 +1323,26 @@ static unsigned consumed(struct GpuThread* t) {
 	return a;
 }
 
-// Until every drawing thread has done the jobs before mark.
-static void waitFor(struct GpuThread* t, unsigned mark) {
+static bool allPassed(struct GpuThread* t, unsigned mark) {
 	for (int k = 0; k < t->drawers; k++) {
-		for (int spin = 0; (int) (atomic_load(&t->drawer[k].progress) - mark) < 0; spin++) {
-			if (spin < 4096) {
-				relax();
-			} else {
-				struct timespec pause = { 0, 50000 };
-				nanosleep(&pause, NULL);
-			}
-		}
+		if ((int) (atomic_load(&t->drawer[k].progress) - mark) < 0) return false;
 	}
+	return true;
+}
+
+// Until every drawing thread has done the jobs before mark: a short spin, then asleep until a drawing
+// thread passes it.
+static void waitFor(struct GpuThread* t, unsigned mark) {
+	for (int spin = 0; spin < 4096; spin++) {
+		if (allPassed(t, mark)) return;
+		relax();
+	}
+	atomic_store(&t->syncMark, mark);
+	atomic_store(&t->syncing, true);
+	pthread_mutex_lock(&t->lock);
+	while (!allPassed(t, mark)) pthread_cond_wait(&t->done, &t->lock);
+	pthread_mutex_unlock(&t->lock);
+	atomic_store(&t->syncing, false);
 }
 
 static bool anySleeping(struct GpuThread* t) {
@@ -1681,6 +1690,7 @@ void gpuSync(struct Psx* p) {
 		if ((now.tv_sec - start.tv_sec) * 1000000000L + now.tv_nsec - start.tv_nsec > 200000) break;
 	}
 	if (consumed(t) == tail) return;
+	atomic_store(&t->syncMark, tail);
 	atomic_store(&t->syncing, true);
 	pthread_mutex_lock(&t->lock);
 	while (consumed(t) != tail) pthread_cond_wait(&t->done, &t->lock);
@@ -2338,7 +2348,14 @@ static void drawLoop(struct GpuThread* t, int id) {
 				}
 			}
 			runJob(t, id, j);
-			if (t->drawers > 1 || t->g.hires) atomic_store(progress, i + 1);
+			if (t->drawers > 1 || t->g.hires) {
+				atomic_store(progress, i + 1);
+				if (atomic_load(&t->syncing) && (int) (i + 1 - atomic_load(&t->syncMark)) >= 0) {
+					pthread_mutex_lock(&t->lock);
+					pthread_cond_broadcast(&t->done);
+					pthread_mutex_unlock(&t->lock);
+				}
+			}
 		}
 		atomic_store(mine, tail);
 		if (atomic_load(&t->syncing)) {
