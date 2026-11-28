@@ -370,6 +370,7 @@ int cardInfoInternal(int device);
 void cardAllowNew(void);
 int cardLastPort(void);
 int cardStatus(int port);
+void cardTick(void);
 int cardWait(int port);
 
 /* card.c */

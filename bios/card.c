@@ -154,7 +154,15 @@ int cardInfo(int device) {
 	return r != 0;
 }
 
-// _card_load: the directory read again; its event when done (a card not formatted, the new card's).
+// _card_load: the directory read again; its event when done (a card not formatted, the new card's). A
+// card read whole comes back when retail consoles finish reading its sectors 0-35, two frames each.
+static uint32_t loadSpec;
+static int loadFrames;
+
+void cardTick(void) {
+	if (loadFrames && !--loadFrames) deliverEvent(EVENT_SWCARD, loadSpec);
+}
+
 int cardLoad(int device) {
 	int port = portOf(device);
 	undeliverEvent(EVENT_SWCARD, 0x0004);
@@ -172,7 +180,8 @@ int cardLoad(int device) {
 			return 1;
 		}
 	}
-	deliverEvent(EVENT_SWCARD, loadDirectory(device) ? 0x0004 : 0x8000);
+	loadSpec = loadDirectory(device) ? 0x0004 : 0x8000;
+	loadFrames = 74;
 	return 1;
 }
 
@@ -355,15 +364,32 @@ void addCardDevice(void) {
 	addDevice(&busDevice);
 }
 
-// _bu_init: a card still flagged new (never written since it went in) gets sector 3Fh written back as
-// it is, which clears the flag, so the cards read as known ones afterwards.
+// _bu_init: each card's header read, written to sector 3Fh when the card is flagged new (never written
+// since it went in, which the write clears), then its directory and broken-sector list (sectors 1-35)
+// read, the ports taking turns at each vertical blank. It returns when that is done, as retail
+// consoles do (about 75 frames).
 int busInit(void) {
+	uint8_t sector[2][128];
 	buOperation[0] = buOperation[1] = 0;
-	for (int device = 0; device <= 0x10; device += 0x10) {
-		uint8_t sector[128], flag = 0;
-		uint32_t sr = interruptsOff();
-		if (cardTransfer(portOf(device), device, 2, 0x3f, sector, &flag) > 0 && (flag & 0x08)) cardTransfer(portOf(device), device, 4, 0x3f, sector, &flag);
-		interruptsBack(sr);
+	uint32_t sr;
+	__asm__ volatile("mfc0 %0, $12" : "=r"(sr));
+	if (!(sr & 1)) return 0;
+	bool present[2] = { true, true };
+	for (int step = -1; step <= 35; step++) {
+		bool queued[2] = { false, false };
+		for (int port = 0; port < 2; port++) {
+			if (!present[port]) continue;
+			int device = port << 4;
+			if (step < 0) queued[port] = cardReadSector(device, 0, sector[port]);
+			else if (step == 0) {
+				if (cardStatus(port) != 0x21) continue;
+				cardAllowNew();
+				queued[port] = cardWriteSector(device, 0x3f, sector[port]);
+			} else queued[port] = cardReadSector(device, step, sector[port]);
+		}
+		for (int port = 0; port < 2; port++) {
+			if (queued[port] && cardWait(port) == 0x11) present[port] = false;
+		}
 	}
 	return 0;
 }

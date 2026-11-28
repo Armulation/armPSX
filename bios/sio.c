@@ -275,7 +275,10 @@ static void sioHandler(int v) {
 		if (highPadBuffer) readPadHigh();
 	}
 	if (!removeClearPad && clearPadAck) I_STAT = ~(uint32_t) IRQ_VBLANK;
-	if (cardStarted) cardStep();
+	if (cardStarted) {
+		cardTick();
+		cardStep();
+	}
 }
 
 static struct HandlerInfo sioInfo = { NULL, sioHandler, sioVerifier, 0 };

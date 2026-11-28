@@ -6,15 +6,15 @@
 
 #include "kernel.h"
 
-static uint8_t page[2048];
 char bootPath[128];
 struct ExeHeader bootHeader;
 
+// The header's fields from 0x10 (the rest of the structure isn't touched); the code starts at 0x800.
 static bool readHeader(int fd, struct ExeHeader* h) {
-	if (fileRead(fd, page, 2048) < 2048 || memcmp(page, "PS-X EXE", 8)) return false;
-	// (the header's fields from 0x10; the rest of the structure isn't touched)
-	memcpy(h, page + 16, 60);
-	return true;
+	uint8_t head[76];
+	if (fileRead(fd, head, 76) < 76 || memcmp(head, "PS-X EXE", 8)) return false;
+	memcpy(h, head + 16, 60);
+	return fileSeek(fd, 2048, 0) == 2048;
 }
 
 int loadExeHeader(const char* path, struct ExeHeader* h) {
