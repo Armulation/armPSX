@@ -87,8 +87,9 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	bool pal = psx && psx->pal;
 	info->geometry.base_width = 320;
 	info->geometry.base_height = pal ? 288 : 240;
-	info->geometry.max_width = hw.context_type ? 1024 * 16 : 768;
-	info->geometry.max_height = hw.context_type ? 576 * 16 : 576;
+	int scale = psx && psx->softScale > 1 ? psx->softScale : 1;
+	info->geometry.max_width = hw.context_type ? 1024 * 16 : 768 * scale;
+	info->geometry.max_height = hw.context_type ? 576 * 16 : 576 * scale;
 	info->geometry.aspect_ratio = 4.0f / 3.0f;
 	// Mednafen's rates: 53693182 / (3412.5 * 262.5) NTSC, 53203425 / (3405 * 312.5) PAL
 	info->timing.fps = pal ? 53203425.0 / (3405.0 * 312.5) : 53693182.0 / (3412.5 * 262.5);
@@ -296,8 +297,8 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"enhancements. Applies when a game next starts.",
 		NULL, "video", { { "Software", NULL }, { "OpenGL", NULL }, { "Vulkan", NULL }, { NULL, NULL } }, "Software" },
 	{ "armpsx_draw_threads", "Software Renderer Threads", NULL,
-		"2 draws on another core, faster in games that draw a lot. Fast and Balanced only. Applies when a game "
-		"next starts.",
+		"2 draws on another core, faster in games that draw a lot. Fast and Balanced, at 1x, only. Applies when "
+		"a game next starts.",
 		NULL, "video", { { "1", NULL }, { "2", NULL }, { NULL, NULL } }, "1" },
 	{ "armpsx_colors", "Software Picture Depth", NULL,
 		"24-bit shows movies in full color; 16-bit is less for the frontend to copy. Applies when a game next "
@@ -310,7 +311,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "armpsx_chroma", "Movie Chroma Smoothing", NULL,
 		"Smooths the color blocks in 24-bit movies. Software needs Software Picture Depth at 24-bit.", NULL, "video", OFF_ON, "Off" },
 
-	{ "armpsx_resolution", "Internal Resolution", NULL, "Above 8x needs a large GPU.", NULL, "enhancements",
+	{ "armpsx_resolution", "Internal Resolution", NULL,
+		"Above 8x needs a large GPU. The software renderer goes up to 4x, on one thread, and applies it when a game "
+		"next starts.",
+		NULL, "video",
 		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "5x", NULL }, { "6x", NULL }, { "7x", NULL }, { "8x", NULL },
 		  { "10x", NULL }, { "12x", NULL }, { "16x", NULL }, { NULL, NULL } },
 		"1x" },
@@ -394,7 +398,7 @@ static struct retro_core_option_v2_category categories[] = {
 	{ "system", "System", "Accuracy, the CPU, the region and BIOS." },
 	{ "cdrom", "CD-ROM", "Disc speeds, preloading and CD audio." },
 	{ "video", "Video", "The renderer and the picture it makes." },
-	{ "enhancements", "Enhancements", "Resolution, filtering and anti-aliasing (OpenGL and Vulkan)." },
+	{ "enhancements", "Enhancements", "Filtering, dithering and anti-aliasing (OpenGL and Vulkan)." },
 	{ "pgxp", "PGXP", "Precise 3D (OpenGL and Vulkan)." },
 	{ "textures", "Textures", "Replacement and dumping (OpenGL and Vulkan)." },
 	{ "display", "Display", "The picture's shape, widescreen, rotation and cropping." },
@@ -420,11 +424,10 @@ static bool showOptions(void) {
 		const char* key;
 		bool show;
 	} shown[] = {
-		{ "armpsx_draw_threads", !gpu && !optionSet("armpsx_mode", "Exact") },
+		{ "armpsx_draw_threads", !gpu && !optionSet("armpsx_mode", "Exact") && optionSet("armpsx_resolution", "1x") },
 		{ "armpsx_frame_skip", !optionSet("armpsx_mode", "Exact") },
 		{ "armpsx_colors", !gpu },
 		{ "armpsx_crop", !gpu },
-		{ "armpsx_resolution", gpu },
 		{ "armpsx_filter", gpu },
 		{ "armpsx_dither", gpu },
 		{ "armpsx_true_color", gpu },
@@ -1088,6 +1091,13 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 	const char* ram = option("armpsx_ram");
 	psxRam8(psx, ram && !strcmp(ram, "8 MB"));
+	// The software renderer upscaled (to 4x), with one drawing thread
+	const char* drawing = option("armpsx_renderer");
+	if (!drawing || !strcmp(drawing, "Software")) {
+		int scale = scaleOption();
+		psx->softScale = scale < 1 ? 1 : scale > 4 ? 4 : scale;
+		if (psx->softScale > 1) psx->gpuWorkers = 1;
+	}
 	psxReset(psx);
 	giveMemoryMap();
 	psx->fastBoot = psx->disc && isOn("armpsx_fast_boot");
@@ -1404,24 +1414,28 @@ void retro_run(void) {
 		gpuPictureForget(psx);
 		changed = true;
 	}
+	// (upscaled, all of it scale times as many pixels)
+	int scale = gpuPictureScale(psx);
 	const char* crop = option("armpsx_crop");
 	if (crop && !strcmp(crop, "Borders")) {
 		int x, y;
 		gpuDisplayArea(psx, &x, &y, &w, &h);
+		x *= scale, y *= scale, w *= scale, h *= scale;
 		frame += (size_t) y * pitch + (size_t) x * (psx->picture565 ? 2 : 4);
 	} else if (!crop || !strcmp(crop, "Overscan") || !strcmp(crop, "On")) {
 		// To the display mode's width, and the lines games mostly use (224 or 256, twice that for 480i)
 		static const int widths[4] = { 256, 320, 512, 640 };
-		int width = (psx->gpu.displayMode & 0x40) ? 368 : widths[psx->gpu.displayMode & 3];
-		int interlace = h > 288, y = (psx->pal ? 16 : 8) << interlace;
+		int width = ((psx->gpu.displayMode & 0x40) ? 368 : widths[psx->gpu.displayMode & 3]) * scale;
+		int interlace = h > 288 * scale, y = ((psx->pal ? 16 : 8) << interlace) * scale;
 		int x = w > width ? (w - width) / 2 : 0;
 		frame += (size_t) y * pitch + (size_t) x * (psx->picture565 ? 2 : 4);
 		w -= x * 2;
 		h -= y * 2;
 	}
-	int interlace = h > 288, top = psx->cropLines[0] << interlace, cut = top + (psx->cropLines[1] << interlace), across = psx->cropDots[0] + psx->cropDots[1];
+	int interlace = h > 288 * scale, top = (psx->cropLines[0] << interlace) * scale, cut = top + ((psx->cropLines[1] << interlace) * scale);
+	int across = (psx->cropDots[0] + psx->cropDots[1]) * scale;
 	if (cut < h && across < w) {
-		frame += (size_t) top * pitch + (size_t) psx->cropDots[0] * (psx->picture565 ? 2 : 4);
+		frame += (size_t) top * pitch + (size_t) (psx->cropDots[0] * scale) * (psx->picture565 ? 2 : 4);
 		h -= cut;
 		w -= across;
 	}
@@ -1429,7 +1443,7 @@ void retro_run(void) {
 	float ratio = aspect(w, h);
 	if (w != lastW || h != lastH || ratio != lastAspect) {
 		lastAspect = ratio;
-		struct retro_game_geometry g = { w, h, 768, 576, ratio };
+		struct retro_game_geometry g = { w, h, 768 * scale, 576 * scale, ratio };
 		environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
 		lastW = w;
 		lastH = h;

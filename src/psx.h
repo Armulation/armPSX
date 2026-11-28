@@ -106,6 +106,12 @@ struct Gpu {
 	// Options, not the GPU's state: 480i drawn and shown whole each frame (no interlacing), PAL games'
 	// display modes made NTSC ones
 	bool progressive, forceNtsc;
+	// Upscaled (the software renderer's internal resolution): the drawing thread's VRAM hiresScale
+	// times the size, each drawing run into it first (hiresPass) from the same state, for the picture;
+	// its textures are the native VRAM's
+	uint16_t* hires;
+	int hiresScale;
+	bool hiresPass;
 	// PGXP: the RAM address each FIFO word came from (~0: none), and the precise vertices of the
 	// polygon command being run, for the GL renderer
 	uint32_t fifoAddr[32];
@@ -227,6 +233,7 @@ struct Psx {
 	struct Gpu gpu;
 	struct GpuThread* gpuThread;  // draws for the GPU, unless PSX_GPU_THREAD=0
 	int gpuWorkers;  // the Fast and Balanced modes' drawing threads, 1 or 2 (PSX_GPU_WORKERS)
+	int softScale;   // the software renderer's internal resolution (1-4), set before the GPU resets
 	struct GpuGl* gpuGl;  // the GL renderer's side, drawing the picture as well
 	bool softPicture;  // the software renderer's picture made too, with the GL renderer on
 	bool pictureOff;  // a frame the frontend won't show: no picture made
@@ -399,6 +406,8 @@ void gpuPollSkip(struct Psx* p, int which);
 int gpuDisplay(struct Psx* p, uint32_t* out, int* width, int* height);
 // The picture in place, until the next frame runs: pitch bytes a row, its pixels as picture565 says.
 const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch);
+// The picture's scale against the console's (the software renderer's internal resolution).
+int gpuPictureScale(struct Psx* p);
 bool gpuPictureChanged(struct Psx* p);
 void gpuPictureForget(struct Psx* p);
 int64_t gpuNextEvent(struct Psx* p);

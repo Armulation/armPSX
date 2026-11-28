@@ -33,9 +33,7 @@ static inline int32_t sx11(uint32_t v) {
 
 #define VRAM(g, x, y) (g)->vram[((y) & 511) * 1024 + ((x) & 1023)]
 
-ALWAYS void plot(struct Gpu* g, int blend, bool maskEval, bool textured, uint32_t x, uint32_t y, uint16_t fore) {
-	y &= 511;
-	uint16_t* dest = &g->vram[y * 1024 + x];
+ALWAYS void plotAt(struct Gpu* g, uint16_t* dest, int blend, bool maskEval, bool textured, uint16_t fore) {
 	if (blend >= 0 && (fore & 0x8000)) {
 		uint32_t bg = *dest, pix = 0;
 		switch (blend) {
@@ -71,6 +69,13 @@ ALWAYS void plot(struct Gpu* g, int blend, bool maskEval, bool textured, uint32_
 		*dest = (textured ? fore : (fore & 0x7FFF)) | g->maskSet;
 	}
 }
+
+ALWAYS void plot(struct Gpu* g, int blend, bool maskEval, bool textured, uint32_t x, uint32_t y, uint16_t fore) {
+	plotAt(g, &g->vram[(y & 511) * 1024 + x], blend, maskEval, textured, fore);
+}
+
+// A pixel of the high-resolution VRAM.
+#define HIRES(g, x, y) (g)->hires[(size_t) (y) * (1024 * (g)->hiresScale) + (x)]
 
 static const int8_t ditherTable[4][4] = { { -4, 0, -3, 1 }, { 2, -2, 3, -1 }, { -3, 1, -4, 0 }, { 3, -1, 2, -2 } };
 
@@ -195,6 +200,31 @@ ALWAYS bool deltas(struct Deltas* d, const struct GpuVertex* A, const struct Gpu
 }
 #undef CALCIS
 
+// The same for the high-resolution VRAM, its coordinates too large for 32-bit products.
+#define CALCIS(x, y) ((int64_t) (int32_t) (B->x - A->x) * (int32_t) (C->y - B->y) - (int64_t) (int32_t) (C->x - B->x) * (int32_t) (B->y - A->y))
+#define STEP(n) ((uint32_t) (int32_t) ((n) * (1 << COORD_FBS) / denom) << COORD_POST_PADDING)
+ALWAYS bool deltasWide(struct Deltas* d, const struct GpuVertex* A, const struct GpuVertex* B, const struct GpuVertex* C, bool gouraud, bool textured) {
+	int64_t denom = CALCIS(x, y);
+	if (!denom) return false;
+	if (gouraud) {
+		d->drdx = STEP(CALCIS(r, y));
+		d->drdy = STEP(CALCIS(x, r));
+		d->dgdx = STEP(CALCIS(g, y));
+		d->dgdy = STEP(CALCIS(x, g));
+		d->dbdx = STEP(CALCIS(b, y));
+		d->dbdy = STEP(CALCIS(x, b));
+	}
+	if (textured) {
+		d->dudx = STEP(CALCIS(u, y));
+		d->dudy = STEP(CALCIS(x, u));
+		d->dvdx = STEP(CALCIS(v, y));
+		d->dvdy = STEP(CALCIS(x, v));
+	}
+	return true;
+}
+#undef STEP
+#undef CALCIS
+
 ALWAYS void addDx(struct Interp* i, const struct Deltas* d, uint32_t n, bool gouraud, bool textured) {
 	if (textured) { i->u += d->dudx * n; i->v += d->dvdx * n; }
 	if (gouraud) { i->r += d->drdx * n; i->g += d->dgdx * n; i->b += d->dbdx * n; }
@@ -263,18 +293,19 @@ ALWAYS bool texOverlap(struct Gpu* g, int texMode, int y, int32_t x, int32_t w) 
 	       (((uint32_t) (x - (int32_t) g->texPageX) & 1023) < pw || ((g->texPageX - (uint32_t) x) & 1023) < (uint32_t) w);
 }
 
-ALWAYS void drawSpan(struct Gpu* g, bool draw, int y, int32_t xStart, int32_t xBound, struct Interp ig, const struct Deltas* d,
+ALWAYS void drawSpan(struct Gpu* g, bool hires, bool draw, int y, int32_t xStart, int32_t xBound, struct Interp ig, const struct Deltas* d,
                      bool gouraud, bool textured, int blend, bool texMult, int texMode, bool maskEval) {
-	if (lineSkip(g, y)) return;
-	if (draw && g->drawParity >= 0 && (y & 1) != g->drawParity) return;
-	int32_t xAdjust = xStart, w = xBound - xStart, x = sx11(xStart);
-	if (x < g->clipX0) {
-		int32_t delta = g->clipX0 - x;
+	if (lineSkip(g, hires ? y / g->hiresScale : y)) return;
+	if (!hires && draw && g->drawParity >= 0 && (y & 1) != g->drawParity) return;
+	int32_t xAdjust = xStart, w = xBound - xStart, x = hires ? xStart : sx11(xStart);
+	int32_t clipX0 = hires ? g->clipX0 * g->hiresScale : g->clipX0, clipX1 = hires ? (g->clipX1 + 1) * g->hiresScale - 1 : g->clipX1;
+	if (x < clipX0) {
+		int32_t delta = clipX0 - x;
 		xAdjust += delta;
 		x += delta;
 		w -= delta;
 	}
-	if (x + w > g->clipX1 + 1) w = g->clipX1 + 1 - x;
+	if (x + w > clipX1 + 1) w = clipX1 + 1 - x;
 	if (w <= 0) return;
 	addDx(&ig, d, xAdjust, gouraud, textured);
 	addDy(&ig, d, y, gouraud, textured);
@@ -282,8 +313,8 @@ ALWAYS void drawSpan(struct Gpu* g, bool draw, int y, int32_t xStart, int32_t xB
 	else if (blend >= 0 || maskEval) g->drawTime -= w + ((w + 1) >> 1);
 	else g->drawTime -= w;
 	if (!draw && !textured) return;
-	if (VECTOR_SPANS && draw && w >= 8 && !(textured && texOverlap(g, texMode, y, x, w))) {
-		uint16_t* dest = &g->vram[(y & 511) * 1024 + x];
+	if (VECTOR_SPANS && draw && w >= 8 && !(textured && !hires && texOverlap(g, texMode, y, x, w))) {
+		uint16_t* dest = hires ? &HIRES(g, x, y) : &g->vram[(y & 511) * 1024 + x];
 		bool dith = g->dither && (textured ? texMult : gouraud);
 		S16 off = {};
 		for (int k = 0; dith && k < 8; k++) off[k] = ditherTable[y & 3][(x + k) & 3];
@@ -331,7 +362,8 @@ ALWAYS void drawSpan(struct Gpu* g, bool draw, int y, int32_t xStart, int32_t xB
 					if (!g->dither) { dx = 3; dy = 2; }
 					t = modTexel(g, t, r, gg, b, dx, dy);
 				}
-				plot(g, blend, maskEval, true, x, y, t);
+				if (hires) plotAt(g, &HIRES(g, x, y), blend, maskEval, true, t);
+				else plot(g, blend, maskEval, true, x, y, t);
 			}
 		} else {
 			uint16_t pix = 0x8000;
@@ -340,7 +372,8 @@ ALWAYS void drawSpan(struct Gpu* g, bool draw, int y, int32_t xStart, int32_t xB
 			} else {
 				pix |= (r >> 3) | (gg >> 3) << 5 | (b >> 3) << 10;
 			}
-			plot(g, blend, maskEval, false, x, y, pix);
+			if (hires) plotAt(g, &HIRES(g, x, y), blend, maskEval, false, pix);
+			else plot(g, blend, maskEval, false, x, y, pix);
 		}
 		x++;
 		addDx(&ig, d, 1, gouraud, textured);
@@ -397,9 +430,15 @@ static unsigned sortTriangle(struct GpuVertex* v) {
 	return cv >> 1;
 }
 
-ALWAYS void drawTriangle(struct Gpu* g, bool draw, struct GpuVertex* v, bool gouraud, bool textured, int blend, bool texMult, int texMode, bool maskEval) {
+ALWAYS void drawTriangle(struct Gpu* g, bool hires, bool draw, struct GpuVertex* v, bool gouraud, bool textured, int blend, bool texMult, int texMode,
+                         bool maskEval) {
 	struct Deltas d;
 	if (abs(v[2].x - v[0].x) >= 1024 || abs(v[2].x - v[1].x) >= 1024 || abs(v[1].x - v[0].x) >= 1024) return;
+	int32_t scale = hires ? g->hiresScale : 1, clipY0 = g->clipY0 * scale, clipY1 = (g->clipY1 + 1) * scale - 1;
+	for (int i = 0; hires && i < 3; i++) {
+		v[i].x *= scale;
+		v[i].y *= scale;
+	}
 	if (!draw && g->roughTime) {
 		// (the time doesn't need the vertices sorted, only the top and bottom)
 		int32_t top = v[0].y, bottom = v[0].y;
@@ -411,8 +450,8 @@ ALWAYS void drawTriangle(struct Gpu* g, bool draw, struct GpuVertex* v, bool gou
 		return;
 	}
 	unsigned core = sortTriangle(v);
-	if (v[0].y == v[2].y || v[2].y - v[0].y >= 512) return;
-	if (!deltas(&d, &v[0], &v[1], &v[2], gouraud, textured)) return;
+	if (v[0].y == v[2].y || v[2].y - v[0].y >= 512 * scale) return;
+	if (!(hires ? deltasWide(&d, &v[0], &v[1], &v[2], gouraud, textured) : deltas(&d, &v[0], &v[1], &v[2], gouraud, textured))) return;
 
 	struct Interp ig;
 	if (textured) {
@@ -468,22 +507,22 @@ ALWAYS void drawTriangle(struct Gpu* g, bool draw, struct GpuVertex* v, bool gou
 				yi--;
 				lc -= ls;
 				rc -= rs;
-				int32_t y = sx11(yi);
-				if (y < g->clipY0) break;
-				if (y > g->clipY1) {
+				int32_t y = hires ? yi : sx11(yi);
+				if (y < clipY0) break;
+				if (y > clipY1) {
 					g->drawTime -= 2;
 					continue;
 				}
-				drawSpan(g, draw, yi, (int32_t) (lc >> 32), (int32_t) (rc >> 32), ig, &d, gouraud, textured, blend, texMult, texMode, maskEval);
+				drawSpan(g, hires, draw, yi, (int32_t) (lc >> 32), (int32_t) (rc >> 32), ig, &d, gouraud, textured, blend, texMult, texMode, maskEval);
 			}
 		} else {
 			while (yi < yb) {
-				int32_t y = sx11(yi);
-				if (y > g->clipY1) break;
-				if (y < g->clipY0) {
+				int32_t y = hires ? yi : sx11(yi);
+				if (y > clipY1) break;
+				if (y < clipY0) {
 					g->drawTime -= 2;
 				} else {
-					drawSpan(g, draw, yi, (int32_t) (lc >> 32), (int32_t) (rc >> 32), ig, &d, gouraud, textured, blend, texMult, texMode, maskEval);
+					drawSpan(g, hires, draw, yi, (int32_t) (lc >> 32), (int32_t) (rc >> 32), ig, &d, gouraud, textured, blend, texMult, texMode, maskEval);
 				}
 				yi++;
 				lc += ls;
@@ -513,24 +552,30 @@ ALWAYS void drawTriangle(struct Gpu* g, bool draw, struct GpuVertex* v, bool gou
 
 // Drawing, or (on the emulation's thread while another draws) only its time and cache tags.
 static void triangleTextured(struct Gpu* g, struct GpuVertex* v, bool gouraud, int blend, bool texMult, int texMode, bool maskEval) {
-	if (!g->drawPixels) {
-		if (gouraud) DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, false, v, true, true);
-		else DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, false, v, false, true);
+	if (g->hiresPass) {
+		if (gouraud) DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, true, true, v, true, true);
+		else DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, true, true, v, false, true);
+	} else if (!g->drawPixels) {
+		if (gouraud) DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, false, false, v, true, true);
+		else DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, false, false, v, false, true);
 	} else if (gouraud) {
-		DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, true, v, true, true);
+		DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, false, true, v, true, true);
 	} else {
-		DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, true, v, false, true);
+		DISPATCH_BLEND(DISPATCH_TEXMULT, drawTriangle, g, false, true, v, false, true);
 	}
 }
 
 static void triangleUntextured(struct Gpu* g, struct GpuVertex* v, bool gouraud, int blend, bool maskEval) {
-	if (!g->drawPixels) {
-		if (gouraud) DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, false, v, true, false);
-		else DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, false, v, false, false);
+	if (g->hiresPass) {
+		if (gouraud) DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, true, true, v, true, false);
+		else DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, true, true, v, false, false);
+	} else if (!g->drawPixels) {
+		if (gouraud) DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, false, false, v, true, false);
+		else DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, false, false, v, false, false);
 	} else if (gouraud) {
-		DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, true, v, true, false);
+		DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, false, true, v, true, false);
 	} else {
-		DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, true, v, false, false);
+		DISPATCH_BLEND(UNTEXTURED, drawTriangle, g, false, true, v, false, false);
 	}
 }
 
@@ -744,6 +789,31 @@ ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t
 	}
 }
 
+// A sprite in the high-resolution VRAM: each texel scale by scale pixels, as the native one draws it.
+static void hiresSprite(struct Gpu* g, int32_t x0, int32_t y0, int32_t w, int32_t h, uint8_t u0, uint8_t v0, uint32_t color, bool flipX, bool flipY,
+                        bool textured, int blend, bool texMult, int texMode, bool maskEval) {
+	int32_t s = g->hiresScale, r = color & 0xFF, gr = (color >> 8) & 0xFF, b = (color >> 16) & 0xFF;
+	uint16_t fill = 0x8000 | (r >> 3) | (gr >> 3) << 5 | (b >> 3) << 10;
+	int uInc = flipX ? -1 : 1, vInc = flipY ? -1 : 1;
+	uint8_t u = flipX ? u0 | 1 : u0;
+	int32_t xs = x0 > g->clipX0 ? x0 : g->clipX0, xb = x0 + w < g->clipX1 + 1 ? x0 + w : g->clipX1 + 1;
+	int32_t ys = y0 > g->clipY0 ? y0 : g->clipY0, yb = y0 + h < g->clipY1 + 1 ? y0 + h : g->clipY1 + 1;
+	for (int32_t y = ys * s; y < yb * s; y++) {
+		if (lineSkip(g, y / s)) continue;
+		uint8_t tv = (uint8_t) (v0 + (y / s - y0) * vInc);
+		for (int32_t x = xs * s; x < xb * s; x++) {
+			if (textured) {
+				uint16_t t = texel(g, true, texMode, (uint8_t) (u + (x / s - x0) * uInc), tv);
+				if (!t) continue;
+				if (texMult) t = modTexel(g, t, r, gr, b, 3, 2);
+				plotAt(g, &HIRES(g, x, y), blend, maskEval, true, t);
+			} else {
+				plotAt(g, &HIRES(g, x, y), blend, maskEval, false, fill);
+			}
+		}
+	}
+}
+
 #define SPRITE_ARGS(draw) g, draw, x, y, w, h, u, v, color
 #define SPRITE_FLIPS(draw) do { \
 	switch ((flipX ? 1 : 0) | (flipY ? 2 : 0)) { \
@@ -754,13 +824,15 @@ ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t
 	} } while (0)
 static void spriteTextured(struct Gpu* g, int32_t x, int32_t y, int32_t w, int32_t h, uint8_t u, uint8_t v, uint32_t color, bool flipX, bool flipY,
                            int blend, bool texMult, int texMode, bool maskEval) {
-	if (g->drawPixels) SPRITE_FLIPS(true);
+	if (g->hiresPass) hiresSprite(g, x, y, w, h, u, v, color, flipX, flipY, true, blend, texMult, texMode, maskEval);
+	else if (g->drawPixels) SPRITE_FLIPS(true);
 	else SPRITE_FLIPS(false);
 }
 
 static void spriteUntextured(struct Gpu* g, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color, int blend, bool maskEval) {
 	uint8_t u = 0, v = 0;
-	if (g->drawPixels) DISPATCH_BLEND(UNTEXTURED, drawSprite, SPRITE_ARGS(true), false, false, false);
+	if (g->hiresPass) hiresSprite(g, x, y, w, h, 0, 0, color, false, false, false, blend, false, 0, maskEval);
+	else if (g->drawPixels) DISPATCH_BLEND(UNTEXTURED, drawSprite, SPRITE_ARGS(true), false, false, false);
 	else DISPATCH_BLEND(UNTEXTURED, drawSprite, SPRITE_ARGS(false), false, false, false);
 }
 
@@ -808,6 +880,23 @@ static void commandSprite(struct Gpu* g, const uint32_t* cb, uint32_t cc) {
 // Lines
 
 struct LinePoint { int32_t x, y; uint32_t r, g, b; };
+
+// A line's pixel: in the high-resolution VRAM, a block of them.
+static void linePlot(struct Gpu* g, int blend, bool maskEval, int32_t x, int32_t y, uint16_t pix) {
+	int32_t n = g->hiresPass ? g->hiresScale : 1;
+	for (int32_t j = 0; j < n; j++) {
+		for (int32_t i = 0; i < n; i++) {
+			uint16_t* dest = g->hiresPass ? &HIRES(g, x * n + i, y * n + j) : &g->vram[(y & 511) * 1024 + x];
+			switch (blend) {
+			case 0: maskEval ? plotAt(g, dest, 0, true, false, pix) : plotAt(g, dest, 0, false, false, pix); break;
+			case 1: maskEval ? plotAt(g, dest, 1, true, false, pix) : plotAt(g, dest, 1, false, false, pix); break;
+			case 2: maskEval ? plotAt(g, dest, 2, true, false, pix) : plotAt(g, dest, 2, false, false, pix); break;
+			case 3: maskEval ? plotAt(g, dest, 3, true, false, pix) : plotAt(g, dest, 3, false, false, pix); break;
+			default: maskEval ? plotAt(g, dest, -1, true, false, pix) : plotAt(g, dest, -1, false, false, pix); break;
+			}
+		}
+	}
+}
 
 static void drawLine(struct Gpu* g, struct LinePoint* pts, bool gouraud, int blend, bool maskEval) {
 	int32_t idx = abs(pts[1].x - pts[0].x), idy = abs(pts[1].y - pts[0].y);
@@ -873,13 +962,7 @@ static void drawLine(struct Gpu* g, struct LinePoint* pts, bool gouraud, int ble
 				pix |= (r >> 3) | (gr >> 3) << 5 | (b >> 3) << 10;
 			}
 			if (x >= g->clipX0 && x <= g->clipX1 && y >= g->clipY0 && y <= g->clipY1 && (g->drawParity < 0 || (y & 1) == g->drawParity)) {
-				switch (blend) {
-				case 0: maskEval ? plot(g, 0, true, false, x, y, pix) : plot(g, 0, false, false, x, y, pix); break;
-				case 1: maskEval ? plot(g, 1, true, false, x, y, pix) : plot(g, 1, false, false, x, y, pix); break;
-				case 2: maskEval ? plot(g, 2, true, false, x, y, pix) : plot(g, 2, false, false, x, y, pix); break;
-				case 3: maskEval ? plot(g, 3, true, false, x, y, pix) : plot(g, 3, false, false, x, y, pix); break;
-				default: maskEval ? plot(g, -1, true, false, x, y, pix) : plot(g, -1, false, false, x, y, pix); break;
-				}
+				linePlot(g, blend, maskEval, x, y, pix);
 			}
 		}
 		cx += dxdk;
@@ -949,6 +1032,18 @@ static void commandFill(struct Gpu* g, const uint32_t* cb) {
 		glrFill(g->glr, dx, dy, w, h, cb[0], glSkip(g));
 		return;
 	}
+	if (g->hiresPass) {
+		int32_t s = g->hiresScale, width = 1024 * s;
+		for (int32_t y = 0; y < h; y++) {
+			int32_t yy = (y + dy) & 511;
+			if (lineSkip(g, yy)) continue;
+			for (int32_t k = 0; k < s; k++) {
+				uint16_t* row = &HIRES(g, 0, yy * s + k);
+				for (int32_t x = dx * s; x < (dx + w) * s; x++) row[x % width] = value;
+			}
+		}
+		return;
+	}
 	g->drawTime -= 46;
 	for (int32_t y = 0; y < h; y++) {
 		int32_t yy = (y + dy) & 511;
@@ -972,6 +1067,23 @@ static void commandCopy(struct Gpu* g, const uint32_t* cb) {
 	if (!h) h = 0x200;
 	if (g->glr) {
 		glrCopy(g->glr, sx, sy, dx, dy, w, h, g->maskSet != 0, g->maskEval != 0);
+		return;
+	}
+	if (g->hiresPass) {
+		int32_t s = g->hiresScale, width = 1024 * s;
+		for (int32_t y = 0; y < h * s; y++) {
+			const uint16_t* from = &HIRES(g, 0, ((sy * s + y) % (512 * s)));
+			uint16_t* to = &HIRES(g, 0, ((dy * s + y) % (512 * s)));
+			for (int32_t x = 0; x < w * s; x += 128 * s) {
+				int32_t n = w * s - x < 128 * s ? w * s - x : 128 * s;
+				uint16_t tmp[128 * 4];
+				for (int32_t i = 0; i < n; i++) tmp[i] = from[(sx * s + x + i) % width];
+				for (int32_t i = 0; i < n; i++) {
+					uint16_t* d = &to[(dx * s + x + i) % width];
+					if (!(*d & g->maskEval)) *d = tmp[i] | g->maskSet;
+				}
+			}
+		}
 		return;
 	}
 	invalidateTexCache(g);
@@ -1087,6 +1199,8 @@ struct GpuThread {
 	_Alignas(64) _Atomic unsigned progress1;
 	_Alignas(64) char pad;
 	uint32_t* frame;
+	uint16_t* hires;  // upscaled: the high-resolution VRAM and its picture
+	uint32_t* hiresFrame;
 	uint32_t writes[16];  // VRAM write words not queued yet
 	int writeCount;
 	uint16_t writeFrom, writeRows;  // the VRAM rows the CPU-to-VRAM transfer writes
@@ -1274,8 +1388,38 @@ static void markRows(uint64_t* rows, uint32_t from, uint32_t count) {
 static void linePixels565(uint16_t* dest, const uint16_t* src, int32_t xs, int32_t xe, int32_t dmw, int32_t fbx, bool mode24);
 static void linePixels(uint32_t* dest, const uint16_t* src, int32_t xs, int32_t xe, int32_t dmw, int32_t fbx, bool mode24);
 
+// A picture line upscaled: its lines from the high-resolution VRAM (a 24-bit one's from the native
+// VRAM, each pixel scale times).
+static void hiresLine(struct GpuThread* t, const uint32_t* w) {
+	const struct Gpu* g = &t->g;
+	int32_t s = g->hiresScale, width = 1024 * s, xs = (int32_t) w[2] * s, xe = (int32_t) w[3] * s, dmw = (int32_t) w[4] * s;
+	uint32_t line = w[0] / FB_WIDTH, offset = w[0] % FB_WIDTH;
+	bool mode24 = w[6] & 1, p565 = w[6] & 2;
+	uint32_t native[FB_WIDTH];
+	if (mode24) linePixels(native, &g->vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], true);
+	for (int32_t k = 0; k < s; k++) {
+		size_t at = (size_t) (line * s + k) * FB_WIDTH * s + offset * s;
+		uint32_t* d32 = t->hiresFrame + at;
+		uint16_t* d16 = (uint16_t*) t->hiresFrame + at;
+		const uint16_t* src = &g->hires[(size_t) (w[1] * s + k) * width];
+		int32_t sx = (int32_t) (w[5] >> 1) * s;
+		for (int32_t x = 0; x < dmw; x++) {
+			uint32_t c = 0;
+			if (mode24) {
+				c = native[x / s];
+			} else if (x >= xs && x < xe) {
+				uint32_t v = src[(sx + x - xs) % width];
+				c = (v & 0x1F) << 19 | (v & 0x3E0) << 6 | (v & 0x7C00) >> 7;
+			}
+			if (p565) d16[x] = (uint16_t) ((c >> 8 & 0xF800) | (c >> 5 & 0x7E0) | (c >> 3 & 0x1F));
+			else d32[x] = c;
+		}
+	}
+}
+
 static void pictureLine(struct GpuThread* t, const uint32_t* w) {
-	if (w[6] & 2) linePixels565((uint16_t*) t->frame + w[0], &t->g.vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], w[6] & 1);
+	if (t->g.hires) hiresLine(t, w);
+	else if (w[6] & 2) linePixels565((uint16_t*) t->frame + w[0], &t->g.vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], w[6] & 1);
 	else linePixels(t->frame + w[0], &t->g.vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], w[6] & 1);
 }
 
@@ -1723,9 +1867,21 @@ static void execute(struct Psx* p, const uint32_t* cb, const uint32_t* addr, int
 }
 
 // A word of a CPU-to-VRAM transfer.
+// A native pixel written into the high-resolution VRAM, all of its block.
+static void hiresBlock(struct Gpu* g, uint32_t x, uint32_t y, uint16_t value) {
+	int32_t s = g->hiresScale;
+	for (int32_t j = 0; j < s; j++) {
+		for (int32_t i = 0; i < s; i++) {
+			uint16_t* d = &HIRES(g, x * s + i, y * s + j);
+			if (!(*d & g->maskEval)) *d = value | g->maskSet;
+		}
+	}
+}
+
 static void vramWrite(struct Gpu* g, uint32_t data, bool write) {
 	for (int i = 0; i < 2; i++) {
 		uint16_t* d = &VRAM(g, g->rwCurX, g->rwCurY);
+		if (write && g->hires) hiresBlock(g, g->rwCurX & 1023, g->rwCurY & 511, (uint16_t) data);
 		if (write && g->drawPixels && !(*d & g->maskEval)) *d = (uint16_t) data | g->maskSet;
 		g->rwCurX++;
 		if (g->rwCurX == g->rwX + g->rwW) {
@@ -2008,10 +2164,14 @@ void gpuFree(struct Psx* p) {
 	pthread_mutex_destroy(&t->lock);
 	pthread_cond_destroy(&t->work);
 	pthread_cond_destroy(&t->done);
+	free(t->hires);
+	free(t->hiresFrame);
 	free(t);
 	p->gpuThread = NULL;
 	p->gpu.drawPixels = true;
 }
+
+static void hiresFromNative(struct Gpu* g);
 
 // The drawing thread, unless PSX_GPU_THREAD=0, starting from the GPU as it is.
 static void startDrawThread(struct Psx* p) {
@@ -2049,6 +2209,17 @@ static void startDrawThread(struct Psx* p) {
 		}
 		t->frame = p->gpu.frame;
 		t->forget = true;
+		// Upscaled with one drawing thread
+		int s = p->softScale;
+		if (s > 1 && s <= 4 && !t->two) {
+			if (!t->hires) t->hires = malloc((size_t) 1024 * 512 * s * s * sizeof *t->hires);
+			if (!t->hiresFrame) t->hiresFrame = calloc((size_t) FB_WIDTH * 576 * s * s, sizeof *t->hiresFrame);
+			if (t->hires && t->hiresFrame) {
+				t->g.hires = t->hires;
+				t->g.hiresScale = s;
+				hiresFromNative(&t->g);
+			}
+		}
 	}
 }
 
@@ -2536,9 +2707,21 @@ static void runLines(struct Psx* p, int64_t sys) {
 	psxSchedule(p, p->cycles + next);
 }
 
+int gpuPictureScale(struct Psx* p) {
+	return p->gpuThread && p->gpuThread->g.hires && !p->gpuGl ? p->gpuThread->g.hiresScale : 1;
+}
+
 const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch) {
 	struct Gpu* g = &p->gpu;
 	if (p->gpuGl || !pictureLines(p)) gpuSync(p);
+	int s = gpuPictureScale(p);
+	if (s > 1) {
+		*width = g->frameW * s;
+		*height = g->frameH * s;
+		*pitch = FB_WIDTH * s * (p->picture565 ? 2 : 4);
+		if (p->picture565) return (const uint16_t*) p->gpuThread->hiresFrame + g->frameX * s;
+		return p->gpuThread->hiresFrame + g->frameX * s;
+	}
 	*width = g->frameW;
 	*height = g->frameH;
 	if (p->picture565) {
@@ -2597,12 +2780,44 @@ int gpuDisplay(struct Psx* p, uint32_t* out, int* width, int* height) {
 	return 0;
 }
 
+// A drawing into the high-resolution VRAM, before the native one from the same state: what the
+// drawing changes of the GPU's state is put back, and its textures are read without the cache.
+static void hiresRun(struct Gpu* g, const struct GpuJob* j) {
+	int inCommand = g->inCommand;
+	uint32_t code = g->inCommandCode, quadClut = g->quadClut;
+	struct GpuVertex quad[3], lineLast = g->lineLast;
+	memcpy(quad, g->quad, sizeof quad);
+	bool roughTime = g->roughTime;
+	g->hiresPass = g->roughTime = true;
+	if (j->type == JOB_COMMAND) executeDraw(g, j->w, j->cc);
+	else if (j->type == JOB_QUAD) commandPolygon(g, j->w, j->cc);
+	else commandLine(g, j->w, j->cc);
+	g->hiresPass = false;
+	g->roughTime = roughTime;
+	g->inCommand = inCommand;
+	g->inCommandCode = code;
+	g->quadClut = quadClut;
+	g->lineLast = lineLast;
+	memcpy(g->quad, quad, sizeof quad);
+}
+
+// The high-resolution VRAM made from the native one (each pixel a block).
+static void hiresFromNative(struct Gpu* g) {
+	int32_t s = g->hiresScale;
+	for (int32_t y = 0; y < 512 * s; y++) {
+		for (int32_t x = 0; x < 1024 * s; x++) HIRES(g, x, y) = g->vram[(y / s) * 1024 + x / s];
+	}
+}
+
 static void runJob(struct GpuThread* t, int id, const struct GpuJob* j) {
 	struct Gpu* g = id ? &t->g1 : &t->g;
 	g->displayMode = j->displayMode;
 	g->displayY = j->displayY;
 	g->fieldReadout = j->fieldReadout;
 	const uint32_t* w = j->w;
+	if (g->hires && (j->type == JOB_QUAD || j->type == JOB_POLYLINE || (j->type == JOB_COMMAND && (j->cc == 0x02 || (j->cc >= 0x20 && j->cc < 0xA0))))) {
+		hiresRun(g, j);
+	}
 	switch (j->type) {
 	case JOB_COMMAND: executeDraw(g, w, j->cc); break;
 	case JOB_QUAD: commandPolygon(g, w, j->cc); break;
@@ -2673,6 +2888,7 @@ void gpuState(struct Psx* p, struct SaveState* s) {
 		gpuSync(p);
 		t->forget = true;
 		gpuPartner(&t->g, g);
+		if (t->g.hires) hiresFromNative(&t->g);
 		if (t->two) gpuPartner(&t->g1, g);
 	}
 	if (gl) {
