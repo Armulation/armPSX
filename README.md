@@ -31,9 +31,15 @@ renderer's.
     cmake -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build
 
-This builds `psxrun`, a command-line runner, and `armpsx_libretro.so`, a libretro core. The core
+This builds `psxrun`, a command-line runner, and two libretro cores. The core
 needs a BIOS in the system folder: `scph5501.bin` (USA), `scph5502.bin` (Europe) or `scph5500.bin`
 (Japan).
+
+- `armpsx_libretro.so` leaves `.zip` and `.7z` files to RetroArch, which unpacks them, so
+  achievements identify the disc inside (a `.chd` or `.pbp`; RetroArch unpacks only one file, so a
+  zipped `.cue` loses its `.bin`).
+- `armpsx_archives_libretro.so` takes `.zip` and `.7z` unopened and unpacks the whole disc itself,
+  into RAM (optionally LZ4-compressed) or storage. Achievements can't identify a disc in an archive.
 
     ./build/psxrun scph5501.bin 3600 game.chd
 

@@ -64,11 +64,21 @@ unsigned retro_api_version(void) {
 
 void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof *info);
-	info->library_name = "armPSX";
 	info->library_version = "0.1";
-	info->valid_extensions = "cue|chd|ccd|pbp|ecm|mds|m3u|exe|zip";
 	info->need_fullpath = true;
+#ifdef ARMPSX_ARCHIVES
+	// The archives build takes .zip and .7z unopened, so a zipped .cue keeps its .bin (RetroArch
+	// would unpack the .cue alone); achievements can't identify a disc in one
+	info->library_name = "armPSX Archives";
+	info->valid_extensions = "zip|7z|cue|chd|ccd|pbp|ecm|mds|m3u|exe";
+	info->block_extract = true;
+#else
+	// RetroArch unpacks archives itself, so achievements identify the disc inside (one file: a .chd
+	// or .pbp)
+	info->library_name = "armPSX";
+	info->valid_extensions = "cue|chd|ccd|pbp|ecm|mds|m3u|exe";
 	info->block_extract = false;
+#endif
 }
 
 void retro_get_system_av_info(struct retro_system_av_info* info) {
@@ -86,7 +96,9 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 static const char* option(const char* key);
 
 // The disc image in memory when that's asked for.
-// A zipped disc's files, unpacked when it's loaded (RAM: a memory-backed folder) and removed after
+static bool hasExtension(const char* path, const char* ext);
+
+// A disc's files from a .zip or .7z, unpacked when it's loaded (RAM: a memory-backed folder) and removed after
 static char zipFolder[4096];
 static bool zipInRam;
 
@@ -101,47 +113,51 @@ static void zipRemoveAtExit(void) {
 	if (zipFolder[0]) zipRemove(zipFolder);
 }
 
-static bool unzipDisc(const char* zip) {
+static bool unzipDisc(const char* archive) {
 	static bool atExit;
 	if (!atExit) atexit(zipRemoveAtExit);
 	atExit = true;
 	uint64_t size = 0;
-	if (!zipSize(zip, &size)) {
-		showMessage("Can't read this zip", 300);
+	if (!zipSize(archive, &size)) {
+		showMessage("Can't read this archive", 300);
 		return false;
 	}
-	// Into RAM unless asked otherwise, and only when the system has room for it besides what it needs
+	// A .7z's disc is decoded whole into memory first, wherever it then goes
+	uint64_t decode = hasExtension(archive, ".7z") ? size : 0, spare = 256ull << 20, available = zipMemoryAvailable();
+	static const char* const later = " Achievements can't identify a disc in an archive; as a CHD it would start at once and be identified (chdman createcd)";
+	char text[512];
 	const char* where = option("armpsx_zip");
 	bool ram = !where || strcmp(where, "Storage");
+	if (decode + spare > available || (ram && decode + size + spare > available)) {
+		snprintf(text, sizeof text, "Not enough RAM for this archive's disc (it needs %u MB, %u MB are free). Convert it to CHD%s",
+		         (unsigned) ((decode + (ram ? size : 0)) >> 20), (unsigned) (available >> 20), ram ? ", or unpack archives to storage" : "");
+		showMessage(text, 600);
+		return false;
+	}
 	if (where && !strcmp(where, "RAM, compressed")) {
 		// Compressed as it's unpacked (LZ4), stopping when the room runs out
-		uint64_t available = zipMemoryAvailable(), used = 0;
-		uint64_t limit = available > (256ull << 20) ? available - (256ull << 20) : 0;
+		uint64_t used = 0, limit = available - decode - spare;
 		char error[256];
-		if (zipUnpackCompressed(zip, limit, gamePath, sizeof gamePath, error, sizeof error, &used)) {
+		if (zipUnpackCompressed(archive, limit, gamePath, sizeof gamePath, error, sizeof error, &used)) {
 			zipInRam = true;
-			char text[300];
-			snprintf(text, sizeof text, "Zipped disc unpacked into RAM, compressed to %u of %u MB. As a CHD it would start at once (chdman createcd)",
-			         (unsigned) (used >> 20), (unsigned) (size >> 20));
-			showMessage(text, 480);
+			snprintf(text, sizeof text, "Disc unpacked into RAM, compressed to %u of %u MB.%s", (unsigned) (used >> 20), (unsigned) (size >> 20), later);
+			showMessage(text, 600);
 			return true;
 		}
 		if (error[0]) {
-			char text[400];
-			snprintf(text, sizeof text, "Zipped disc: %s. Convert it to CHD, or unpack zips to storage", error);
+			snprintf(text, sizeof text, "Archive: %s. Convert it to CHD, or unpack archives to storage", error);
 			showMessage(text, 600);
 			return false;
 		}
-		// (a zipped CHD: as it is, into RAM)
+		// (an archived CHD: as it is, into RAM)
 	}
 	const char* base = "/dev/shm";
 	if (ram) {
 		struct statvfs shm;
-		uint64_t shmFree = !statvfs("/dev/shm", &shm) ? (uint64_t) shm.f_bavail * shm.f_frsize : 0, available = zipMemoryAvailable();
-		if (size + (256ull << 20) > available || size > shmFree) {
-			char text[300];
-			snprintf(text, sizeof text, "Not enough RAM for this zipped disc (it needs %u MB, %u MB are free). Convert it to CHD, or unpack zips to storage",
-			         (unsigned) (size >> 20), (unsigned) ((available < shmFree ? available : shmFree) >> 20));
+		uint64_t shmFree = !statvfs("/dev/shm", &shm) ? (uint64_t) shm.f_bavail * shm.f_frsize : 0;
+		if (size > shmFree) {
+			snprintf(text, sizeof text, "Not enough RAM for this archive's disc (it needs %u MB, %u MB are free). Convert it to CHD, or unpack archives to storage",
+			         (unsigned) (size >> 20), (unsigned) (shmFree >> 20));
 			showMessage(text, 600);
 			return false;
 		}
@@ -152,16 +168,15 @@ static bool unzipDisc(const char* zip) {
 	snprintf(zipFolder, sizeof zipFolder, "%s/armpsx-zip-%d", base, (int) getpid());
 	zipRemove(zipFolder);
 	char error[256];
-	if (!zipUnpack(zip, zipFolder, gamePath, sizeof gamePath, error, sizeof error)) {
-		char text[300];
-		snprintf(text, sizeof text, "Zipped disc: %s", error);
+	if (!zipUnpack(archive, zipFolder, gamePath, sizeof gamePath, error, sizeof error)) {
+		snprintf(text, sizeof text, "Archive: %s", error);
 		showMessage(text, 300);
 		zipFolder[0] = 0;
 		return false;
 	}
 	zipInRam = ram;
-	showMessage(ram ? "Zipped disc unpacked into RAM. As a CHD it would start at once (chdman createcd)"
-	                : "Zipped disc unpacked to storage. As a CHD it would start at once (chdman createcd)", 480);
+	snprintf(text, sizeof text, "Disc unpacked into %s.%s", ram ? "RAM" : "storage", later);
+	showMessage(text, 600);
 	return true;
 }
 
@@ -221,6 +236,11 @@ void retro_set_environment(retro_environment_t cb) {
 	log_cb = cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &logging) ? logging.log : logf_;
 	bool noGame = false;
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
+#ifdef ARMPSX_ARCHIVES
+	// RetroArch 1.22.2 extracts archives despite block_extract unless asked for their path
+	static const struct retro_system_content_info_override archives[] = { { "zip|7z", true, false }, { NULL, false, false } };
+	cb(RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE, (void*) archives);
+#endif
 	static struct retro_disk_control_callback disk = {
 		setEject, getEject, getImageIndex, setImageIndex, getNumImages, replaceImage, addImage,
 	};
@@ -250,7 +270,9 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "armpsx_fast_boot", "Fast boot (skip the BIOS intro); Off|On" },
 		{ "armpsx_cd_read", "CD-ROM data reads (faster loading; restart); 1x|2x|3x|4x|6x|8x|10x" },
 		{ "armpsx_cd_seek", "CD-ROM seeks (restart); 1x|2x|4x|8x|16x" },
-		{ "armpsx_zip", "Zipped discs unpacked into (RAM refuses a disc it has no room for; compressed needs about a quarter less; CHDs need neither); RAM|RAM, compressed|Storage" },
+#ifdef ARMPSX_ARCHIVES
+		{ "armpsx_zip", "Discs in archives unpacked into (RAM refuses a disc it has no room for; compressed needs about a quarter less; CHDs need neither); RAM|RAM, compressed|Storage" },
+#endif
 		{ "armpsx_cd_preload", "Preload the disc image into memory (restart); Off|On" },
 		{ "armpsx_cd_audio", "CD audio (the disc's music and voices); On|Off" },
 		{ "armpsx_renderer", "Renderer (restart); Software|OpenGL|Vulkan" },
@@ -810,7 +832,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	liveOptions();
 	snprintf(gamePath, sizeof gamePath, "%s", game->path);
 	zipInRam = false;
-	if (hasExtension(game->path, ".zip") && !unzipDisc(game->path)) return false;
+	if ((hasExtension(game->path, ".zip") || hasExtension(game->path, ".7z")) && !unzipDisc(game->path)) return false;
 	if (hasExtension(game->path, ".exe")) {
 		FILE* f = fopen(game->path, "rb");
 		if (!f) return false;

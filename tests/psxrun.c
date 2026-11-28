@@ -314,9 +314,9 @@ int main(int argc, char** argv) {
 	}
 	const char* image = argc > 3 ? argv[3] : NULL;
 	size_t n = image ? strlen(image) : 0;
-	// A zipped disc: unpacked into /dev/shm for the run
+	// A disc in a .zip or .7z: unpacked into /dev/shm for the run
 	static char unzipped[4096], zipFolder[256];
-	if (image && n > 4 && !strcasecmp(image + n - 4, ".zip")) {
+	if (image && ((n > 4 && !strcasecmp(image + n - 4, ".zip")) || (n > 3 && !strcasecmp(image + n - 3, ".7z")))) {
 		char error[256];
 		snprintf(zipFolder, sizeof zipFolder, "/dev/shm/armpsx-zip-%d", (int) getpid());
 		uint64_t used = 0;

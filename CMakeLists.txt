@@ -22,6 +22,10 @@ set(MINIZ_DEFLATE_APIS ON CACHE BOOL "" FORCE)
 set(MINIZ_ARCHIVE_APIS ON CACHE BOOL "" FORCE)
 add_subdirectory(deps/libchdr EXCLUDE_FROM_ALL)
 
+# The LZMA SDK's 7z decoder (deps/7zip), for discs in .7z files
+file(GLOB SEVENZIP_SOURCES deps/7zip/*.c)
+set_source_files_properties(${SEVENZIP_SOURCES} PROPERTIES COMPILE_OPTIONS -w)
+
 add_library(armpsx STATIC
 	src/bus.c
 	src/cdrom.c
@@ -46,13 +50,14 @@ add_library(armpsx STATIC
 	src/texrep.c
 	src/zipdisc.c
 	deps/lz4/lz4.c
+	${SEVENZIP_SOURCES}
 	src/spu.c
 	src/timers.c
 )
 target_include_directories(armpsx PUBLIC src)
 # PGXP (Beetle PSX's pgxp/) logs through libretro's log interface; PBP blocks inflate with libchdr's miniz
 # (and texture replacement's PNGs)
-target_include_directories(armpsx PRIVATE libretro deps/libchdr/deps/miniz-3.1.1 deps/lz4)
+target_include_directories(armpsx PRIVATE libretro deps/libchdr/deps/miniz-3.1.1 deps/lz4 deps/7zip)
 find_package(Threads REQUIRED)
 target_link_libraries(armpsx PUBLIC chdr-static miniz m Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(armpsx PRIVATE -O2)
@@ -85,3 +90,11 @@ add_library(armpsx_libretro SHARED libretro/libretro.c)
 target_include_directories(armpsx_libretro PRIVATE libretro)
 target_link_libraries(armpsx_libretro armpsx)
 set_target_properties(armpsx_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+
+# armpsx_archives, the same core taking .zip and .7z unopened: a zipped .cue keeps its .bin, at the cost of
+# achievements identifying the disc (built with armpsx for each release)
+add_library(armpsx_archives_libretro SHARED libretro/libretro.c)
+target_compile_definitions(armpsx_archives_libretro PRIVATE ARMPSX_ARCHIVES)
+target_include_directories(armpsx_archives_libretro PRIVATE libretro)
+target_link_libraries(armpsx_archives_libretro armpsx)
+set_target_properties(armpsx_archives_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
