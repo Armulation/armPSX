@@ -355,7 +355,15 @@ void addCardDevice(void) {
 	addDevice(&busDevice);
 }
 
+// _bu_init: a card still flagged new (never written since it went in) gets sector 3Fh written back as
+// it is, which clears the flag, so the cards read as known ones afterwards.
 int busInit(void) {
 	buOperation[0] = buOperation[1] = 0;
+	for (int device = 0; device <= 0x10; device += 0x10) {
+		uint8_t sector[128], flag = 0;
+		uint32_t sr = interruptsOff();
+		if (cardTransfer(portOf(device), device, 2, 0x3f, sector, &flag) > 0 && (flag & 0x08)) cardTransfer(portOf(device), device, 4, 0x3f, sector, &flag);
+		interruptsBack(sr);
+	}
 	return 0;
 }

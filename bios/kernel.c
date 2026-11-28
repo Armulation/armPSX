@@ -134,7 +134,7 @@ static void* realloc(void* p, size_t n) {
 	return q;
 }
 
-static void initHeap(void* start, size_t size) {
+void initHeap(void* start, size_t size) {
 	heapInit(&userHeap, start, size);
 }
 
@@ -589,7 +589,7 @@ const void* const romTableA0[0xc0] __attribute__((section(".romdata"))) = {
 	/* 00 */ U, U, U, U, U, U, U, U, U, U, todigit, U, strtoul, strtol, abs, abs,
 	/* 10 */ atoi, atol, atob, setjmp, longjmp, strcat, strncat, strcmp, strncmp, strcpy, strncpy, strlen, strchr, strrchr, strchr, strrchr,
 	/* 20 */ strpbrk, strspn, strcspn, strtok, strstr, toupper, tolower, bcopy, bzero, bcmp, memcpy, memset, memmove, bcmp, memchr, rand,
-	/* 30 */ srand, qsort, U, malloc, free, lsearch, bsearch, calloc, realloc, initHeap, U, U, U, U, U, printf,
+	/* 30 */ srand, qsort, U, malloc, free, lsearch, bsearch, calloc, realloc, initHeapEntry, U, U, U, U, U, printf,
 	/* 40 */ U, loadExeHeader, loadExe, exec, flushCache, installVectors, gpuDw, gpuMemToVram, gpuSendGp1, gpuCommand, gpuCommands,
 	         gpuSendPackets, gpuAbort, gpuStatus, gpuSync, U,
 	/* 50 */ U, loadAndExec, U, U, cdInit, busInit, cdRemove, dummy, dummy, dummy, dummy, U, U, U, U, cdDevOpen,

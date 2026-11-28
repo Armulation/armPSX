@@ -365,6 +365,20 @@ initPadEntry:
 	jr    $ra
 	addiu $sp, 32
 
+	/* InitHeap (A0 39h) keeps a0 and a1: games pass them on to their next call. */
+	.global initHeapEntry
+initHeapEntry:
+	addiu $sp, -32
+	sw    $ra, 24($sp)
+	sw    $a0, 16($sp)
+	jal   initHeap
+	sw    $a1, 20($sp)
+	lw    $a0, 16($sp)
+	lw    $a1, 20($sp)
+	lw    $ra, 24($sp)
+	jr    $ra
+	addiu $sp, 32
+
 	.global setjmp, longjmp
 setjmp:
 	sw    $ra, 0x00($a0)
