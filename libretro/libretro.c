@@ -312,7 +312,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "armpsx_filter", "Texture Filtering", NULL, "JINC2 is smoother; xBR keeps edges sharp.", NULL, "enhancements",
 		{ { "Nearest", NULL }, { "Bilinear", NULL }, { "JINC2", NULL }, { "xBR", NULL }, { NULL, NULL } }, "Nearest" },
 	{ "armpsx_dither", "Dithering", NULL, "Scaled is finer at high resolutions.", NULL, "enhancements",
-		{ { "Native", NULL }, { "Scaled", NULL }, { "Off", NULL }, { NULL, NULL } }, "Native" },
+		{ { "Native", NULL }, { "Scaled", NULL }, { "Off", NULL }, { NULL, NULL } }, "Scaled" },
 	{ "armpsx_true_color", "True Color", NULL, "Smooth shading in full color, without dithering.", NULL, "enhancements", OFF_ON, "Off" },
 	{ "armpsx_msaa", "Multisample Anti-Aliasing", NULL, "Smooths polygon edges.", NULL, "enhancements",
 		{ { "Off", NULL }, { "2x", NULL }, { "4x", NULL }, { "8x", NULL }, { NULL, NULL } }, "Off" },
@@ -346,7 +346,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		{ { "Off", NULL }, { "90 clockwise", "90° Clockwise" }, { "180", "180°" }, { "90 counterclockwise", "90° Counterclockwise" }, { NULL, NULL } },
 		"Off" },
 	{ "armpsx_crop", "Crop", NULL, "Overscan cuts the edges TVs hid; To Picture cuts to the area the game shows.", NULL, "display",
-		{ { "Off", NULL }, { "Overscan", NULL }, { "Borders", "To Picture" }, { NULL, NULL } }, "Off" },
+		{ { "Off", NULL }, { "Overscan", NULL }, { "Borders", "To Picture" }, { NULL, NULL } }, "Overscan" },
 	{ "armpsx_crop_top", "Crop Top (lines)", NULL, NULL, NULL, "display", CROPS, "0" },
 	{ "armpsx_crop_bottom", "Crop Bottom (lines)", NULL, NULL, NULL, "display", CROPS, "0" },
 	{ "armpsx_crop_left", "Crop Left (pixels)", NULL, NULL, NULL, "display", CROPS, "0" },
@@ -600,7 +600,7 @@ static void glOptions(void) {
 	textureFolders();
 	const char* filter = option("armpsx_filter");
 	const char* dither = option("armpsx_dither");
-	int options = (filter && !strcmp(filter, "Bilinear") ? GLR_BILINEAR : 0) | (filter && !strcmp(filter, "JINC2") ? GLR_JINC2 : 0) | (filter && !strcmp(filter, "xBR") ? GLR_XBR : 0) | (dither && !strcmp(dither, "Scaled") ? GLR_SCALED_DITHER : 0) |
+	int options = (filter && !strcmp(filter, "Bilinear") ? GLR_BILINEAR : 0) | (filter && !strcmp(filter, "JINC2") ? GLR_JINC2 : 0) | (filter && !strcmp(filter, "xBR") ? GLR_XBR : 0) | (!dither || !strcmp(dither, "Scaled") ? GLR_SCALED_DITHER : 0) |
 	              (dither && !strcmp(dither, "Off") ? GLR_NO_DITHER : 0) | (isOn("armpsx_true_color") ? GLR_TRUE_COLOR | GLR_NO_DITHER : 0) |
 	              (isOn("armpsx_chroma") ? GLR_CHROMA : 0) | (isOn("armpsx_downsample") ? GLR_DOWNSAMPLE : 0) |
 	              (isOn("armpsx_pgxp_depth") ? GLR_DEPTH : 0) | (isOn("armpsx_texture_replace") ? GLR_HIGH_TEXTURES : 0);
@@ -1353,7 +1353,7 @@ void retro_run(void) {
 		int x, y;
 		gpuDisplayArea(psx, &x, &y, &w, &h);
 		frame += (size_t) y * pitch + (size_t) x * (psx->picture565 ? 2 : 4);
-	} else if (crop && (!strcmp(crop, "Overscan") || !strcmp(crop, "On"))) {
+	} else if (!crop || !strcmp(crop, "Overscan") || !strcmp(crop, "On")) {
 		// To the display mode's width, and the lines games mostly use (224 or 256, twice that for 480i)
 		static const int widths[4] = { 256, 320, 512, 640 };
 		int width = (psx->gpu.displayMode & 0x40) ? 368 : widths[psx->gpu.displayMode & 3];
