@@ -1332,6 +1332,25 @@ static inline int32_t INTPL(uint32_t instr)
 {
  DECODE_FIELDS;
 
+ // With a small far color (see SmallVector), no sum reaches 44 bits, and each fits 32 bits as MAC keeps it
+ if(SmallVector(CRVectors.FC))
+ {
+  const int32_t ir0 = IR0, ir1 = IR1, ir2 = IR2, ir3 = IR3;
+  const int32_t d1 = sf ? CRVectors.FC[0] - ir1 : (int32_t)((uint32_t)(CRVectors.FC[0] - ir1) << 12);
+  const int32_t d2 = sf ? CRVectors.FC[1] - ir2 : (int32_t)((uint32_t)(CRVectors.FC[1] - ir2) << 12);
+  const int32_t d3 = sf ? CRVectors.FC[2] - ir3 : (int32_t)((uint32_t)(CRVectors.FC[2] - ir3) << 12);
+
+  MAC[1] = (ir1 * 4096 + ir0 * Lm_B(0, d1, false)) >> sf;
+  MAC[2] = (ir2 * 4096 + ir0 * Lm_B(1, d2, false)) >> sf;
+  MAC[3] = (ir3 * 4096 + ir0 * Lm_B(2, d3, false)) >> sf;
+
+  MAC_to_IR(lm);
+
+  MAC_to_RGB_FIFO();
+
+  return(8);
+ }
+
  MAC[1] = A_MV(0, ((int64_t)((uint64_t)(int64_t)CRVectors.FC[0] << 12) - (int32_t)((uint32_t)(int32_t)IR1 << 12))) >> sf;
  MAC[2] = A_MV(1, ((int64_t)((uint64_t)(int64_t)CRVectors.FC[1] << 12) - (int32_t)((uint32_t)(int32_t)IR2 << 12))) >> sf;
  MAC[3] = A_MV(2, ((int64_t)((uint64_t)(int64_t)CRVectors.FC[2] << 12) - (int32_t)((uint32_t)(int32_t)IR3 << 12))) >> sf;
