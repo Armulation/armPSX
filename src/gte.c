@@ -693,15 +693,23 @@ uint32_t GTE_ReadDR(unsigned int which)
 // (A_MV, F and Lm_B: one unsigned range test for the usual value in range, then which way it's out)
 static inline int64_t A_MV(unsigned which, int64_t value)
 {
- if((uint64_t)value + (1ULL << 43) >= (1ULL << 44))
- {
-  if(value >= (1LL << 43))
-   FLAGS |= 1 << (30 - which);
-  else
-   FLAGS |= 1 << (27 - which);
- }
+ if((uint64_t)value + (1ULL << 43) < (1ULL << 44))
+  return value;
+
+ if(value >= (1LL << 43))
+  FLAGS |= 1 << (30 - which);
+ else
+  FLAGS |= 1 << (27 - which);
 
  return sign_x_to_s64(44, value);
+}
+
+// Whether a vector added in (<< 12) to three products of 16-bit values keeps every sum within 44
+// bits, so that A_MV would neither flag nor change any of them.
+static inline bool SmallVector(const int32_t *crv)
+{
+ return (uint32_t)crv[0] + (1U << 30) < (1U << 31) && (uint32_t)crv[1] + (1U << 30) < (1U << 31) &&
+        (uint32_t)crv[2] + (1U << 30) < (1U << 31);
 }
 
 static inline int64_t F(int64_t value)
@@ -867,6 +875,7 @@ static inline void MAC_to_IR(int lm)
 static inline void MultiplyMatrixByVector(const gtematrix *matrix, const int16_t *v, const int32_t *crv, uint32_t sf, int lm)
 {
  unsigned i;
+ const bool small = SmallVector(crv);
 
  for(i = 0; i < 3; i++)
  {
@@ -897,15 +906,20 @@ static inline void MultiplyMatrixByVector(const gtematrix *matrix, const int16_t
    mulr[2] = matrix->MX[i][2] * v[2];
   }
 
-  tmp = A_MV(i, tmp + mulr[0]);
+  tmp = small ? tmp + mulr[0] : A_MV(i, tmp + mulr[0]);
   if(crv == CRVectors.FC)
   {
    Lm_B(i, tmp >> sf, false);
    tmp = 0;
   }
 
-  tmp = A_MV(i, tmp + mulr[1]);
-  tmp = A_MV(i, tmp + mulr[2]);
+  if(small)
+   tmp += (int64_t)mulr[1] + mulr[2];
+  else
+  {
+   tmp = A_MV(i, tmp + mulr[1]);
+   tmp = A_MV(i, tmp + mulr[2]);
+  }
 
   MAC[1 + i] = tmp >> sf;
  }
@@ -920,6 +934,7 @@ static inline void MultiplyMatrixByVector_PT(const gtematrix *matrix, const int1
 {
  int64_t tmp[3];
  unsigned i;
+ const bool small = SmallVector(crv);
 
  for(i = 0; i < 3; i++)
  {
@@ -931,9 +946,14 @@ static inline void MultiplyMatrixByVector_PT(const gtematrix *matrix, const int1
   mulr[1] = matrix->MX[i][1] * v[1];
   mulr[2] = matrix->MX[i][2] * v[2];
 
-  tmp[i] = A_MV(i, tmp[i] + mulr[0]);
-  tmp[i] = A_MV(i, tmp[i] + mulr[1]);
-  tmp[i] = A_MV(i, tmp[i] + mulr[2]);
+  if(small)
+   tmp[i] += (int64_t)mulr[0] + mulr[1] + mulr[2];
+  else
+  {
+   tmp[i] = A_MV(i, tmp[i] + mulr[0]);
+   tmp[i] = A_MV(i, tmp[i] + mulr[1]);
+   tmp[i] = A_MV(i, tmp[i] + mulr[2]);
+  }
 
   MAC[1 + i] = tmp[i] >> sf;
  }
