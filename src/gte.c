@@ -1017,15 +1017,7 @@ static inline int32_t MVMVA(uint32_t instr)
 
 static inline unsigned CountLeadingZeroU16(uint16_t val)
 {
- unsigned ret = 0;
-
- while(!(val & 0x8000) && ret < 16)
- {
-  val <<= 1;
-  ret++;
- }
-
- return ret;
+ return val ? (unsigned)__builtin_clz(val) - 16 : 16;
 }
 
 static inline uint32_t Divide(uint32_t dividend, uint32_t divisor)
@@ -1073,8 +1065,24 @@ static inline float pgxp_precise_h_div_sz(float precise_z)
  return (float)0x1FFFF / 65536.0f;
 }
 
-// With PGXP, the precise (sub-pixel) position too (Beetle PSX's gte.c)
-static inline void TransformXY(int64_t h_div_sz, int64_t precise_z_acc)
+// The precise (sub-pixel) position PGXP keeps (Beetle PSX's gte.c)
+static __attribute__((noinline, cold)) void TransformXYPrecise(int64_t precise_z_acc)
+{
+ float precise_z = pgxp_precise_z(precise_z_acc);
+ float precise_h_div_sz = pgxp_precise_h_div_sz(precise_z);
+ float fofx = ((float)OFX / (float)(1 << 16));
+ float fofy = ((float)OFY / (float)(1 << 16));
+ float aspect = widescreenQ16 ? (float)widescreenQ16 / 65536.0f : 1.0f;
+ float precise_x = fofx + ((float)IR1 * precise_h_div_sz) * aspect;
+ float precise_y = fofy + ((float)IR2 * precise_h_div_sz);
+ uint32_t value;
+ memcpy(&value, &XY_FIFO[3], sizeof(value));
+ precise_x = float_clamp(precise_x, -0x400, 0x3ff);
+ precise_y = float_clamp(precise_y, -0x400, 0x3ff);
+ PGXP_pushSXYZ2f(precise_x, precise_y, precise_z, value);
+}
+
+static inline __attribute__((always_inline)) void TransformXY(int64_t h_div_sz, int64_t precise_z_acc)
 {
  if (widescreenQ16)
   MAC[0] = F((int64_t)OFX + ((IR1 * h_div_sz * widescreenQ16) >> 16)) >> 16;
@@ -1090,20 +1098,7 @@ static inline void TransformXY(int64_t h_div_sz, int64_t precise_z_acc)
  XY_FIFO[2] = XY_FIFO[3];
 
  if (PGXP_GetModes())
- {
-  float precise_z = pgxp_precise_z(precise_z_acc);
-  float precise_h_div_sz = pgxp_precise_h_div_sz(precise_z);
-  float fofx = ((float)OFX / (float)(1 << 16));
-  float fofy = ((float)OFY / (float)(1 << 16));
-  float aspect = widescreenQ16 ? (float)widescreenQ16 / 65536.0f : 1.0f;
-  float precise_x = fofx + ((float)IR1 * precise_h_div_sz) * aspect;
-  float precise_y = fofy + ((float)IR2 * precise_h_div_sz);
-  uint32_t value;
-  memcpy(&value, &XY_FIFO[3], sizeof(value));
-  precise_x = float_clamp(precise_x, -0x400, 0x3ff);
-  precise_y = float_clamp(precise_y, -0x400, 0x3ff);
-  PGXP_pushSXYZ2f(precise_x, precise_y, precise_z, value);
- }
+  TransformXYPrecise(precise_z_acc);
 }
 
 static inline void TransformDQ(int64_t h_div_sz)
