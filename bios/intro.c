@@ -13,9 +13,9 @@
 #define SPU16(a) REG16(0xbf801c00 + (a))
 
 enum { FRAMES = 480, FADE_IN = 6, SHOWN = 180, REVEAL = 195, FADE_OUT = 390, HIDDEN = 438 };
-// ARMPSX white, "Open BIOS" grey (LEVEL of the texture's greys, of 128), a band every BAND_FRAMES,
-// each brightening over BAND_FADE.
-enum { LEVEL = 80, BAND = 6, BAND_FRAMES = 2, BAND_FADE = 8, GAP = 10 };
+// ARMPSX white, "Open BIOS" a blue grey (SUB_COLOUR times the texture's greys, 0x80 for 1: #b8b8c8), a
+// band every BAND_FRAMES, each brightening over BAND_FADE.
+enum { SUB_COLOUR = 0x685f5f, BAND = 6, BAND_FRAMES = 2, BAND_FADE = 8, GAP = 10 };
 // ARM comes down and PSX up as they fade in, DRIFT pixels each, meeting as the chord arrives.
 // Behind them, two flat 3-4-5 triangles (data.h's shapes), one the other turned half way round, tilted
 // against the letters with their short sides on the diagonals: steel blues, a lighter one and a darker,
@@ -245,7 +245,7 @@ static void draw(int f) {
 		if (t <= 0) break;
 		uint32_t band = t >= BAND_FADE ? 128 : ease(t, BAND_FADE);
 		int w = SUB_W - b * BAND < BAND ? SUB_W - b * BAND : BAND;
-		sprite(0x64, ((band * level >> 7) * LEVEL >> 7) * 0x010101, (320 - SUB_W) / 2 + b * BAND, SUB_TOP, b * BAND, SUB_Y, w, SUB_H);
+		sprite(0x64, dim(SUB_COLOUR, band * level >> 7), (320 - SUB_W) / 2 + b * BAND, SUB_TOP, b * BAND, SUB_Y, w, SUB_H);
 	}
 }
 
