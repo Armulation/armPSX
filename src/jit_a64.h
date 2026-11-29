@@ -243,7 +243,8 @@ static void setGprI(struct Compile* k, int reg, uint32_t v) {
 // The primitives jit.c's state uses (w0-w2 only).
 
 static void bAddCycles(struct Compile* k, int n) {
-	aDpImm(&k->e, A_ADD_IMM | W64, X21, X21, n);
+	if (n < 0) aDpImm(&k->e, A_SUB_IMM | W64, X21, X21, (unsigned) -n);
+	else aDpImm(&k->e, A_ADD_IMM | W64, X21, X21, (unsigned) n);
 }
 
 static void bStoreAbsorb(struct Compile* k, int reg, int v) {

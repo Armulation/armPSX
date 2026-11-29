@@ -586,17 +586,27 @@ static void stAfterWait(struct Compile* k) {
 	}
 }
 
+// The CPU clock option: the core's cycles at its clock, at least one (the bus's waits as they are)
+static int stClocked(struct Compile* k, int cycles) {
+	if (cycles && k->j->clock != 100) {
+		cycles = (cycles * 100 + k->j->clock / 2) / k->j->clock;
+		if (cycles < 1) cycles = 1;
+	}
+	return cycles;
+}
+
 static void stFlushCycles(struct Compile* k) {
 	if (k->st.cycles) {
-		int cycles = k->st.cycles;
-		// The CPU clock option: the core's cycles at its clock, at least one (the bus's waits as they are)
-		if (k->j->clock != 100) {
-			cycles = (cycles * 100 + k->j->clock / 2) / k->j->clock;
-			if (cycles < 1) cycles = 1;
-		}
-		bAddCycles(k, cycles);
+		bAddCycles(k, stClocked(k, k->st.cycles));
 		k->st.cycles = 0;
 	}
+}
+
+// The Fast mode: the instructions whose fast path reads the cycle count (the GTE's and the
+// multiplier's waits); the others' cycles wait until a call into C or the block's end.
+static bool readsCycles(uint32_t instr) {
+	int op = instr >> 26, fn = instr & 63;
+	return op == 0x12 || op == 0x32 || op == 0x3A || (op == 0 && fn >= 0x10 && fn <= 0x1B);
 }
 
 // Memory gets everything the compiler kept to itself.
@@ -709,7 +719,7 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 				bCheck(&k, bound, gte, reads, i + 1);
 			}
 		} else {
-			if (fallible(instr)) stFlushCycles(&k);
+			if (fallible(instr) && (!b->fast || readsCycles(instr))) stFlushCycles(&k);
 			struct State before = k.st;
 			k.slowCount = 0;
 			k.cold.site = NULL;
@@ -765,6 +775,7 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		if (d->cold.site) bCold(&k, &d->cold);
 		bPatchSlows(&k);
 		k.st = d->before;
+		int pending = stClocked(&k, k.st.cycles);
 		stFlush(&k);
 		bSlowBegin(&k, b, i);
 		// (a load's slow way is mostly a device's register: cpuJitLoad skips the decoding)
@@ -772,6 +783,8 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		bool load = op >= 0x20 && op <= 0x25 && op != 0x22;
 		bHelper(&k, load ? (const void*) cpuJitLoad : (const void*) cpuJitExecute, b->pc + 4 * i, b->words[i], b->delay && i == b->count - 1);
 		if (d->commit) bCommitDynamicFast(&k);
+		// (the fast path's cycles before the instruction are still to come after it)
+		if (b->fast && pending) bAddCycles(&k, -pending);
 		if (d->after) {
 			bool gte;
 			int reads;
