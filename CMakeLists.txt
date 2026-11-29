@@ -96,16 +96,16 @@ add_executable(psxrun tests/psxrun.c)
 set_target_properties(psxrun PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
 target_link_libraries(psxrun armpsx)
 
-add_library(armpsx_libretro SHARED libretro/libretro.c libretro/options.c)
-target_include_directories(armpsx_libretro PRIVATE libretro)
+add_library(armpsx_libretro SHARED libretro/libretro.c libretro/options.c shared/libretro/stick.c)
+target_include_directories(armpsx_libretro PRIVATE libretro shared/libretro)
 target_link_libraries(armpsx_libretro armpsx)
 set_target_properties(armpsx_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
 
 # armpsx_archives, the same core taking .zip and .7z unopened: a zipped .cue keeps its .bin, at the cost of
 # achievements identifying the disc (built with armpsx for each release)
-add_library(armpsx_archives_libretro SHARED libretro/libretro.c libretro/options.c)
+add_library(armpsx_archives_libretro SHARED libretro/libretro.c libretro/options.c shared/libretro/stick.c)
 target_compile_definitions(armpsx_archives_libretro PRIVATE ARMPSX_ARCHIVES)
-target_include_directories(armpsx_archives_libretro PRIVATE libretro)
+target_include_directories(armpsx_archives_libretro PRIVATE libretro shared/libretro)
 target_link_libraries(armpsx_archives_libretro armpsx)
 set_target_properties(armpsx_archives_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
 

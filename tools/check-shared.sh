@@ -13,6 +13,8 @@ done <<EOT
 vkgl/vkgl.c vkgl/vkgl.c
 vkgl/vkgl.h vkgl/vkgl.h
 vkgl/glslang.cmake vkgl/glslang.cmake
+libretro/stick.c libretro/stick.c
+libretro/stick.h libretro/stick.h
 EOT
 [ $status = 0 ] && echo "shared/ matches $(git -C "$from" log -1 --format=%h 2>/dev/null || echo "$from")"
 exit $status

@@ -10,6 +10,7 @@
 #include "libretro.h"
 #include "options.h"
 #include "psx.h"
+#include "stick.h"
 #include "disc.h"
 #include "gles.h"
 #include "glr.h"
@@ -399,6 +400,12 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		  { "140%", NULL }, { "150%", NULL }, { NULL, NULL } },
 		"100%" },
 	{ "armpsx_analog_dpad", "Left Stick as D-Pad", NULL, "On the digital pad, or a DualShock in digital mode.", NULL, "input", OFF_ON, "Off" },
+	{ "armpsx_stick_calibration", "Stick Calibration", NULL,
+		"Learns how far each controller's sticks really reach all the way round and evens them out to a full circle. Roll each stick slowly around its edge once.",
+		NULL, "input", OFF_ON, "Off" },
+	{ "armpsx_stick_calibration_reset", "Reset Stick Calibration", NULL,
+		"Forgets what Stick Calibration learned, for another controller, and goes back to Off.", NULL, "input",
+		{ { "Off", NULL }, { "Reset", NULL }, { NULL, NULL } }, "Off" },
 
 	{ "armpsx_crosshair", "Light Gun Crosshair", NULL, NULL, NULL, "guns", OFF_ON, "On" },
 	{ "armpsx_guncon_scale", "Light Gun X Calibration", NULL, "Stretches the aim across, for a gun that hits off to the side.", NULL, "guns",
@@ -720,6 +727,18 @@ static void frameSkip(void) {
 
 // The options that take effect at once.
 static void liveOptions(void) {
+	// Reset Stick Calibration acts as it's set, then goes back to Off (or, where the frontend can't do
+	// that, acts again only after being set to Off).
+	static bool resetSet;
+	const char* value = option("armpsx_stick_calibration_reset");
+	bool const reset = value && !strcmp(value, "Reset");
+	if (reset && !resetSet) {
+		struct retro_variable off = { "armpsx_stick_calibration_reset", "Off" };
+		environ_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &off);
+		stickCalibrationReset();
+		showMessage("Stick calibration reset: roll each stick slowly around its edge once", 300);
+	}
+	resetSet = reset;
 	rotation();
 	frameSkip();
 	psx->pictureLate = isOn("armpsx_late_picture");
@@ -1108,6 +1127,15 @@ bool retro_load_game(const struct retro_game_info* game) {
 		if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) return false;
 	}
 	shaderCache();
+	// What Stick Calibration learned, in system/armPSX/sticks.txt
+	const char* system = NULL;
+	if (environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system) && system) {
+		char sticks[4096];
+		snprintf(sticks, sizeof sticks, "%s/armPSX", system);
+		mkdir(sticks, 0755);
+		snprintf(sticks, sizeof sticks, "%s/armPSX/sticks.txt", system);
+		stickCalibrationLoad(sticks);
+	}
 	psx = psxCreate();
 	psx->picture565 = format == RETRO_PIXEL_FORMAT_RGB565;
 	rotationSet = ~0u;
@@ -1205,6 +1233,7 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info* info, 
 
 void retro_unload_game(void) {
 	if (!psx) return;
+	stickCalibrationSave(true);
 	for (int n = 0; n < 2; n++) {
 		if (cardPath[n][0] && (cardWait[n] || psx->sio.card[n].dirty)) saveCard(n);
 	}
@@ -1250,8 +1279,7 @@ static uint16_t readPad(unsigned port) {
 
 // A stick's axis from the frontend (-32768 to 32767) as the DualShock gives it (0-255): within the
 // deadzone centred, beyond it scaled to the full travel and by the sensitivity.
-static uint8_t padAxis(unsigned port, unsigned stick, unsigned axis) {
-	int32_t v = input_state_cb(port, RETRO_DEVICE_ANALOG, stick, axis);
+static uint8_t axisByte(int32_t v) {
 	const char* dz = option("armpsx_deadzone");
 	const char* sens = option("armpsx_sensitivity");
 	int32_t dead = dz ? atoi(dz) * 32767 / 100 : 0, scale = sens ? atoi(sens) : 100;
@@ -1264,12 +1292,21 @@ static uint8_t padAxis(unsigned port, unsigned stick, unsigned axis) {
 	return (uint8_t) (((v + 32768) * 255 + 32767) / 65535);
 }
 
-// A DualShock's or Dual Analog's sticks.
+static uint8_t padAxis(unsigned port, unsigned stick, unsigned axis) {
+	return axisByte(input_state_cb(port, RETRO_DEVICE_ANALOG, stick, axis));
+}
+
+// A DualShock's or Dual Analog's sticks, evened out by Stick Calibration when it's on.
 static void readSticks(unsigned port, struct Pad* d) {
-	d->axes[0][0] = padAxis(port, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X);
-	d->axes[0][1] = padAxis(port, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y);
-	d->axes[1][0] = padAxis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
-	d->axes[1][1] = padAxis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+	bool const calibrate = isOn("armpsx_stick_calibration");
+	for (int n = 0; n < 2; n++) {
+		unsigned const stick = n ? RETRO_DEVICE_INDEX_ANALOG_LEFT : RETRO_DEVICE_INDEX_ANALOG_RIGHT;
+		int x = input_state_cb(port, RETRO_DEVICE_ANALOG, stick, RETRO_DEVICE_ID_ANALOG_X);
+		int y = input_state_cb(port, RETRO_DEVICE_ANALOG, stick, RETRO_DEVICE_ID_ANALOG_Y);
+		if (calibrate) stickCalibrate(port, stick, &x, &y);
+		d->axes[n][0] = axisByte(x);
+		d->axes[n][1] = axisByte(y);
+	}
 }
 
 // A DualShock's, and its Analog button: L3 and R3 held about a second (when that's on).
@@ -1426,6 +1463,7 @@ void retro_run(void) {
 		if (d->jogcon) d->jogPos = (int16_t) (padAxis(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X) - 128);
 		if (d->gun || d->justifier) readGun(port, d);
 	}
+	stickCalibrationSave(false);
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) liveOptions();
 	// Frames the frontend won't show or play (run-ahead's): no picture made, no sound given
