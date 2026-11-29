@@ -28,6 +28,9 @@ struct Compile {
 	bool immediate;  // the Fast mode: this load writes its register at once (the next instruction doesn't read it)
 	bool late;  // (unused here: the AArch64 backend decides such a block's branch at its end)
 	uint32_t known, value[32];  // (unused here: jit.c's stKnown, for the AArch64 backend)
+	// The GTE known usable here (cop2Usable), and whether this version may know it (not the careful
+	// one, which is entered at any instruction)
+	bool cop2, cop2Once;
 	uint8_t* coldP;  // (unused here: the AArch64 backend's cold code)
 	uint8_t* coldEnd;
 	uint8_t* hotEnd;
@@ -618,8 +621,6 @@ static void emitStore(struct Compile* k, uint32_t instr, int pending) {
 	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
 	int width = op == 0x2B ? 4 : op == 0x29 ? 2 : 1;
 	address(k, instr, width);
-	xTestI(e, 4, P(cpu.sr), 0x10000);
-	slowJump(k, CC_NE);
 	uint8_t* otherSite;
 	ramOffset(k, &otherSite);
 	codePageCheck(k);
@@ -844,18 +845,22 @@ static void waitGte(struct Emitter* e) {
 	xCmov(e, CC_L, 8, R13, R(RAX));
 }
 
+// The GTE usable (otherwise the interpreter raises the exception): checked at a block's first COP2
+// instruction, after which nothing but an instruction left to the interpreter can change it.
+static void cop2Usable(struct Compile* k) {
+	if (k->cop2) return;
+	xTestI(&k->e, 4, P(cpu.sr), 0x40000000);
+	slowJump(k, CC_E);
+	k->cop2 = k->cop2Once;
+}
+
 // LWC2/SWC2: a word between RAM or the scratchpad and a GTE register, when the GTE is usable. LWC2's
 // read is a load's but a cycle shorter (and hides one less) from RAM; both wait for the GTE.
 static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 	struct Emitter* e = &k->e;
 	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
-	xTestI(e, 4, P(cpu.sr), 0x40000000);
-	slowJump(k, CC_E);
+	cop2Usable(k);
 	address(k, instr, 4);
-	if (op == 0x3A) {
-		xTestI(e, 4, P(cpu.sr), 0x10000);
-		slowJump(k, CC_NE);
-	}
 	uint8_t* otherSite;
 	ramOffset(k, &otherSite);
 	if (op == 0x3A) {
@@ -888,8 +893,7 @@ static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 	struct Emitter* e = &k->e;
 	int rs = instr >> 21 & 31, rt = instr >> 16 & 31, rd = instr >> 11 & 31;
-	xTestI(e, 4, P(cpu.sr), 0x40000000);
-	slowJump(k, CC_E);
+	cop2Usable(k);
 	if (instr & 0x02000000) {
 		stCommit(k, pending);
 		xLoad(e, 8, RAX, P(cpu.gteDone));

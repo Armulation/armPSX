@@ -861,7 +861,8 @@ int cpuJitExecute(struct Psx* p, uint32_t pc, uint32_t instr, int delay) {
 		c->next = pc + 4;
 	}
 	cpuExecute(p, pc, instr);
-	return c->branched || delay || c->pc != pc + 4 || c->icacheChanges != changes || irqPending(p);
+	// (caches isolated: the interpreter goes on, the blocks' stores not looking for it)
+	return c->branched || delay || c->pc != pc + 4 || c->icacheChanges != changes || irqPending(p) || (c->sr & 0x10000);
 }
 
 // The recompiler's way for a load outside RAM and the scratchpad: what cpuJitExecute does for it,

@@ -100,6 +100,9 @@ struct Compile {
 	bool late;  // the block's conditional branch is decided at its end (jit.c's lateBranch)
 	// The Fast and Balanced modes: the guest registers known to hold value[r] here (jit.c's stKnown)
 	uint32_t known, value[32];
+	// The GTE known usable here (cop2Usable), and whether this version may know it (not the careful
+	// one, which is entered at any instruction)
+	bool cop2, cop2Once;
 	bool codePages;  // stores check RAM's code pages (the Fast and Balanced modes' blocks, and the BIOS ROM's)
 	uint8_t* stubSites[BLOCK_MAX + 1];
 	uint8_t* slows[BLOCK_MAX * 2];
@@ -910,8 +913,6 @@ static void emitStore(struct Compile* k, uint32_t instr, int pending) {
 	int width = op == 0x2B ? 4 : op == 0x29 ? 2 : 1;
 	int known = knownAddress(k, instr, width);
 	if (!known) address(k, instr, width, pending);
-	aLdr(e, X0, X19, OFF(cpu.sr));
-	slowAt(k, aTbnz(e, X0, 16, NULL));
 	if (known == 1) {
 		codePageCheck(k);
 		aDp(e, A_ADD | W64, X11, X23, X9, S_LSL, 0);
@@ -1189,18 +1190,21 @@ static void waitGte(struct Emitter* e) {
 	aCselX(e, X21, X0, X21, C_LT);
 }
 
+// The GTE usable (see jit_x64.h).
+static void cop2Usable(struct Compile* k) {
+	if (k->cop2) return;
+	aLdr(&k->e, X0, X19, OFF(cpu.sr));
+	slowAt(k, aTbz(&k->e, X0, 30, NULL));
+	k->cop2 = k->cop2Once;
+}
+
 // LWC2/SWC2 (see jit_x64.h). Calls keep x19-x28 only, so SWC2 keeps its address on the stack across
 // the GTE call.
 static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 	struct Emitter* e = &k->e;
 	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
-	aLdr(e, X0, X19, OFF(cpu.sr));
-	slowAt(k, aTbz(e, X0, 30, NULL));
+	cop2Usable(k);
 	address(k, instr, 4, pending);
-	if (op == 0x3A) {
-		aLdr(e, X0, X19, OFF(cpu.sr));
-		slowAt(k, aTbnz(e, X0, 16, NULL));
-	}
 	uint8_t* otherSite;
 	ramOffset(k, &otherSite);
 	if (op == 0x3A) {
@@ -1239,8 +1243,7 @@ static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 	struct Emitter* e = &k->e;
 	int rs = instr >> 21 & 31, rt = instr >> 16 & 31, rd = instr >> 11 & 31;
-	aLdr(e, X0, X19, OFF(cpu.sr));
-	slowAt(k, aTbz(e, X0, 30, NULL));
+	cop2Usable(k);
 	if (instr & 0x02000000) {
 		stCommit(k, pending);
 		aLdrX(e, X0, X19, OFF(cpu.gteDone));

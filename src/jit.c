@@ -638,6 +638,8 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		inl[i] = inlinable(b, i);
 	}
 	bCacheBegin(&k, b);
+	k.cop2 = false;
+	k.cop2Once = version != CAREFUL;
 	k.known = 1;
 	k.value[0] = 0;
 	stUnknown(&k.st);
@@ -677,6 +679,7 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 			stFlush(&k);
 			bHelper(&k, (const void*) cpuJitExecute, a, instr, delay);
 			stUnknown(&k.st);
+			k.cop2 = false;
 			if (after) {
 				bool gte;
 				int reads;
@@ -1081,7 +1084,8 @@ bool jitRun(struct Psx* p, int64_t until) {
 		j->pgxp = PGXP_GetModes();
 	}
 	uint32_t pc = c->pc;
-	if (p->watch || p->pcRing || !(c->biu & 0x800) || !(fetchable(pc) || romUncached(pc)) || special(p, pc) ||
+	// (and while the caches are isolated, for which the blocks' stores don't look)
+	if (p->watch || p->pcRing || !(c->biu & 0x800) || (c->sr & 0x10000) || !(fetchable(pc) || romUncached(pc)) || special(p, pc) ||
 	    (j->staleUntil && staleCached(p, j))) {
 		return false;
 	}
