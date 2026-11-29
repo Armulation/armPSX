@@ -2,9 +2,9 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * The intro, run where a shell would be (0x80030000, so an emulator's fast boot skips it): ARM and PSX
- * in Chakra Petch (SIL Open Font License 1.1) fading in on two blue triangles that slide together as a
- * cluster of voices slides into a wide C major chord, then "Open BIOS" coming in from left to right in
- * bands between two plucked notes, all dying away in the SPU's reverb. Its texture and waves come from
+ * in Chakra Petch (SIL Open Font License 1.1) fading in as two blue triangles spiral together round them
+ * and a cluster of voices slides into a wide C major chord, then "Open BIOS" coming in from left to right
+ * in bands between two plucked notes, all dying away in the SPU's reverb. Its texture and waves come from
  * intro/make.py. */
 
 #include "kernel.h"
@@ -17,16 +17,14 @@ enum { FRAMES = 480, FADE_IN = 6, SHOWN = 180, REVEAL = 195, FADE_OUT = 390, HID
 // each brightening over BAND_FADE.
 enum { LEVEL = 80, BAND = 6, BAND_FRAMES = 2, BAND_FADE = 8, GAP = 10 };
 // ARM comes down and PSX up as they fade in, DRIFT pixels each, meeting as the chord arrives.
-// Behind them, two flat 3-4-5 triangles (data.h's shapes), one the other turned half way round, tilted
-// against the letters with their short sides on the diagonals: a teal one and an indigo one, which add
-// up to Armulators blue (#3a78e8, dimmed) where they overlap. They start turned SHAPE_SWING degrees apart either way, larger by
-// GROW of 128 and MOVE out toward opposite corners, lit before the letters, and close like scissors:
-// their sides only come parallel at the end, the overlap then a parallelogram as high as the letters,
-// as the chord arrives. It's brighter then by BLOOM of 128, settling over BLOOM_FRAMES.
-enum { DRIFT = 36, GROW = 32, MOVE_X = 18, MOVE_Y = 22, BLOOM = 44, BLOOM_FRAMES = 24 };
-enum { UPPER = 0x60400a, LOWER = 0x561e24, BOTH = UPPER + LOWER };  // (0xBBGGRR)
-// (the triangles reach 73 above and below the middle of the letters)
-enum { TOP = 74, SUB_TOP = TOP + LOGO_H / 2 + 73 + 15 };
+// Behind them, two blue 3-4-5 triangles (data.h's shapes), one the other turned half way round, that come
+// together into a 4:3 rectangle round all the words. They spiral in, each the other turned half way round
+// all along: turned SHAPE_SWING degrees, larger by GROW of 128 and APART pixels from the diagonal they meet
+// on at the start, lit before the letters, edge to edge as the chord arrives. Then brighter by BLOOM of
+// 128, settling over BLOOM_FRAMES.
+enum { DRIFT = 36, GROW = 44, APART = 48, BLOOM = 36, BLOOM_FRAMES = 24 };
+enum { UPPER = 0xa25429, LOWER = 0x8c4622 };  // (0xBBGGRR: #3a78e8 at 70% and 60%)
+enum { TOP = (240 - LOGO_H - GAP - SUB_H) / 2, SUB_TOP = TOP + LOGO_H + GAP };
 enum { WAVES_AT = 0x1000, REVERB_BASE = 0xe128, CLUT_Y = 256 };
 // The sound: pitches and levels as base-2 logarithms in 1/256ths (data.h), so glides go evenly in pitch
 // and swells and fades evenly in decibels. The chord comes in with the logo at -40 dB and swells
@@ -176,15 +174,15 @@ static void triangle(uint32_t colour, const int xy[6]) {
 	gp0(words, 4);
 }
 
-// A shape's n corners k of 128 of the way out: turned about the middle of the letters (sign: which
-// way), grown and moved.
-static void placed(const int16_t shape[][2], int n, int sign, int k, int* xy) {
-	int cosine = shapeTurn[k][0], sine = sign * shapeTurn[k][1], grow = 128 + GROW * k / 128;
-	for (int i = 0; i < n; i++) {
-		int x = shape[i][0], y = shape[i][1];
-		int tx = ((x * cosine - y * sine) >> 14) * grow >> 7, ty = ((x * sine + y * cosine) >> 14) * grow >> 7;
-		xy[i * 2] = 160 + ((tx + 8) >> 4) + sign * MOVE_X * k / 128;
-		xy[i * 2 + 1] = TOP + LOGO_H / 2 + ((ty + 8) >> 4) + sign * MOVE_Y * k / 128;
+// A triangle's corners k of 128 of the way out: moved apart from the diagonal (side 1 for A, -1 for B,
+// away from the other), grown and turned about the middle of the screen.
+static void placed(const int16_t shape[3][2], int side, int k, int* xy) {
+	int cosine = shapeTurn[k][0], sine = shapeTurn[k][1], grow = 128 + GROW * k / 128;
+	int dx = -side * APART * 3 * 16 / 5 * k / 128, dy = -side * APART * 4 * 16 / 5 * k / 128;
+	for (int i = 0; i < 3; i++) {
+		int x = (shape[i][0] + dx) * grow >> 7, y = (shape[i][1] + dy) * grow >> 7;
+		xy[i * 2] = 160 + ((((x * cosine - y * sine) >> 14) + 8) >> 4);
+		xy[i * 2 + 1] = 120 + ((((x * sine + y * cosine) >> 14) + 8) >> 4);
 	}
 }
 
@@ -217,25 +215,21 @@ static void draw(int f) {
 		out = 128 - (int) level;
 		blue = f - FADE_IN < half ? ease(f - FADE_IN, half) : 128;
 	}
-	int xy[8], drift = DRIFT * out / 128;
-	blend(1);
-	placed(shapeA, 3, -1, out, xy);
-	triangle(dim(UPPER, blue), xy);
-	placed(shapeB, 3, 1, out, xy);
-	triangle(dim(LOWER, blue), xy);
-	if (since >= 0 && since < BLOOM_FRAMES) {
+	int xy[6], drift = DRIFT * out / 128;
+	if (since >= 0 && since < BLOOM_FRAMES)
 		bloom = BLOOM * (uint32_t) ((BLOOM_FRAMES - since) * (BLOOM_FRAMES - since)) / (BLOOM_FRAMES * BLOOM_FRAMES);
-		placed(shapeBand, 4, 1, 0, xy);
-		triangle(dim(BOTH, bloom), xy);
-		triangle(dim(BOTH, bloom), xy + 2);
-	}
+	blend(1);
+	placed(shapeA, 1, out, xy);
+	triangle(dim(UPPER, blue + bloom), xy);
+	placed(shapeB, -1, out, xy);
+	triangle(dim(LOWER, blue + bloom), xy);
 	// The letters: the picture under them taken away by as much as each texel covers and they've faded
-	// in (exactly so on the overlap, where they end up), then their grey added, so their soft edges and
-	// their fade mix with the blue
+	// in (exactly so on the upper triangle, a little more on the lower), then their grey added, so their
+	// soft edges and their fade mix with the blue
 	int left = (320 - LOGO_INK) / 2;
 	for (int pass = 0; pass < 2; pass++) {
 		// (a texel's 31 of 31 times 0x84 comes to 1)
-		uint32_t colour = pass ? (level * LEVEL >> 7) * 0x010101 : dim(dim(BOTH, (blue + bloom) * 0x84 >> 8), level);
+		uint32_t colour = pass ? (level * LEVEL >> 7) * 0x010101 : dim(dim(UPPER, (blue + bloom) * 0x84 >> 8), level);
 		blend(pass ? 1 : 2);
 		sprite(0x66, colour, left, TOP - drift, 0, 0, LOGO_SPLIT, LOGO_H);
 		sprite(0x66, colour, left + LOGO_SPLIT, TOP + drift, LOGO_SPLIT, 0, LOGO_W - LOGO_SPLIT, LOGO_H);
