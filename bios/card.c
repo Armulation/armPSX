@@ -158,8 +158,10 @@ int cardInfo(int device) {
 // card read whole comes back when retail consoles finish reading its sectors 0-35, two frames each.
 static uint32_t loadSpec;
 static int loadFrames;
+static volatile uint32_t ticks;
 
 void cardTick(void) {
+	ticks++;
 	if (loadFrames && !--loadFrames) deliverEvent(EVENT_SWCARD, loadSpec);
 }
 
@@ -391,5 +393,7 @@ int busInit(void) {
 			if (queued[port] && cardWait(port) == 0x11) present[port] = false;
 		}
 	}
+	// (it returns two vertical blanks after the last sector, as on a console)
+	for (uint32_t at = ticks; ticks - at < 2;) {}
 	return 0;
 }
