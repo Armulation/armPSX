@@ -1436,8 +1436,9 @@ struct GpuThread {
 	uint32_t* frame;
 	uint16_t* hires;  // upscaled: the high-resolution VRAM and its pictures
 	uint32_t* hiresFrame[2];
-	// Upscaled, shown a frame late: the picture this frame's lines go to, and the last frame's (the
-	// jobs it waits for, its place and size), shown once they're done
+	uint32_t* lateFrame;  // not upscaled, shown a frame late: the second picture (the first is frame)
+	// Shown a frame late: the picture this frame's lines go to, and the last frame's (the jobs it waits
+	// for, its place and size), shown once they're done
 	int lateBuffer;
 	bool lateReady;
 	unsigned lateMark;
@@ -1478,6 +1479,8 @@ static unsigned consumed(struct GpuThread* t) {
 }
 
 static bool allPassed(struct GpuThread* t, unsigned mark) {
+	// (one drawing thread not upscaled counts its jobs done a batch at a time)
+	if (t->drawers == 1 && !t->g.hires) return (int) (atomic_load(&t->drawer[0].head) - mark) >= 0;
 	for (int k = 0; k < t->drawers; k++) {
 		if ((int) (atomic_load(&t->drawer[k].progress) - mark) < 0) return false;
 	}
@@ -1803,9 +1806,10 @@ static void hiresLine(struct GpuThread* t, const uint32_t* w) {
 }
 
 static void pictureLine(struct GpuThread* t, const uint32_t* w) {
+	uint32_t* frame = (w[6] & 4) && t->lateFrame ? t->lateFrame : t->frame;
 	if (t->g.hires) hiresLine(t, w);
-	else if (w[6] & 2) linePixels565((uint16_t*) t->frame + w[0], &t->g.vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], w[6] & 1);
-	else linePixels(t->frame + w[0], &t->g.vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], w[6] & 1);
+	else if (w[6] & 2) linePixels565((uint16_t*) frame + w[0], &t->g.vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], w[6] & 1);
+	else linePixels(frame + w[0], &t->g.vram[w[1] * 1024], (int32_t) w[2], (int32_t) w[3], (int32_t) w[4], (int32_t) w[5], w[6] & 1);
 }
 
 // At a frame's end: the picture's lines still waiting, drawn here when no job before them may write
@@ -2566,6 +2570,7 @@ void gpuFree(struct Psx* p) {
 	free(t->hires);
 	free(t->hiresFrame[0]);
 	free(t->hiresFrame[1]);
+	free(t->lateFrame);
 	free(t);
 	p->gpuThread = NULL;
 	p->gpu.drawPixels = true;
@@ -2974,7 +2979,7 @@ static void outputLine(struct Psx* p) {
 		} else if (t) {
 			uint32_t w[7] = { at, y, (uint32_t) xs, (uint32_t) xe, (uint32_t) dmw, (uint32_t) fbx, mode24 | p->picture565 << 1 | t->lateBuffer << 2 };
 			// (a frame late, each line drawn: the other picture doesn't have it)
-			if ((p->pictureLate && t->g.hires) || !lineKept(t, at / FB_WIDTH, w)) queueJob(p, JOB_LINE, w, 7, 0);
+			if ((p->pictureLate && t->g.hires) || (p->pictureLateAll && t->lateFrame) || !lineKept(t, at / FB_WIDTH, w)) queueJob(p, JOB_LINE, w, 7, 0);
 		} else if (p->picture565) {
 			linePixels565((uint16_t*) g->frame + at, &g->vram[y * 1024], xs, xe, dmw, fbx, mode24);
 		} else {
@@ -3152,10 +3157,10 @@ int gpuPictureScale(struct Psx* p) {
 	return p->gpuThread && p->gpuThread->g.hires && !p->gpuGl ? p->gpuThread->g.hiresScale : 1;
 }
 
-// Upscaled, a frame late: the last frame's picture once its jobs are done, this frame's lines drawn
-// into the other one meanwhile. Coming to it (or after a frame without a picture), this frame's,
-// shown again next frame.
-static uint32_t* latePicture(struct Psx* p, int* x, int* width, int* height) {
+// A frame late: the last frame's picture once its jobs are done, this frame's lines drawn into the
+// other one meanwhile. Coming to it (or after a frame without a picture), this frame's, shown again
+// next frame. Which of the two pictures to show.
+static int latePicture(struct Psx* p, int* x, int* width, int* height) {
 	struct GpuThread* t = p->gpuThread;
 	const struct Gpu* g = &p->gpu;
 	int shown = t->lateBuffer;
@@ -3177,7 +3182,7 @@ static uint32_t* latePicture(struct Psx* p, int* x, int* width, int* height) {
 	t->lateH = g->frameH;
 	t->lateReady = true;
 	t->lateBuffer ^= 1;
-	return t->hiresFrame[shown];
+	return shown;
 }
 
 // Auto: the second drawing thread in (every other line, as the first's partner) or out, with
@@ -3247,7 +3252,7 @@ const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch) {
 		int x = g->frameX, w = g->frameW, h = g->frameH;
 		uint32_t* frame;
 		if (p->pictureLate && !interlace && t->hiresFrame[1]) {
-			frame = latePicture(p, &x, &w, &h);
+			frame = t->hiresFrame[latePicture(p, &x, &w, &h)];
 		} else {
 			if (!pictureLines(p)) gpuSync(p);
 			frame = t->hiresFrame[t->lateBuffer];
@@ -3260,22 +3265,34 @@ const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch) {
 		if (p->picture565) return (const uint16_t*) frame + x * s;
 		return frame + x * s;
 	}
-	if (p->gpuGl || !pictureLines(p)) gpuSync(p);
+	// (not upscaled, a frame late as well, when that's asked for)
+	bool late = t && p->pictureLateAll && !interlace && !p->gpuGl;
+	if (late && !t->lateFrame) t->lateFrame = calloc(sizeof g->frame / sizeof *g->frame, sizeof *t->lateFrame);
+	int x = g->frameX, w = g->frameW, h = g->frameH;
+	const uint32_t* frame = g->frame;
+	if (late && t->lateFrame) {
+		if (latePicture(p, &x, &w, &h)) frame = t->lateFrame;
+	} else {
+		if (p->gpuGl || !pictureLines(p)) gpuSync(p);
+		if (t && t->lateBuffer && t->lateFrame) frame = t->lateFrame;
+		if (t && t->lateReady) t->forget = true;
+		if (t) t->lateReady = false;
+	}
 	if (t && t->autoDrawers && !p->gpuGl) chooseDrawers(p);
-	*width = g->frameW;
-	*height = g->frameH;
+	*width = w;
+	*height = h;
 	if (p->picture565) {
 		*pitch = FB_WIDTH * 2;
-		return (const uint16_t*) g->frame + g->frameX;
+		return (const uint16_t*) frame + x;
 	}
 	*pitch = FB_WIDTH * 4;
-	return g->frame + g->frameX;
+	return frame + x;
 }
 
 // Whether a line of the picture was drawn anew since the last time this was asked.
 bool gpuPictureChanged(struct Psx* p) {
 	struct GpuThread* t = p->gpuThread;
-	if (!t || p->gpuGl || (p->pictureLate && t->g.hires)) return true;
+	if (!t || p->gpuGl || (p->pictureLate && t->g.hires) || (p->pictureLateAll && t->lateFrame)) return true;
 	bool changed = t->pictureChanged;
 	t->pictureChanged = false;
 	return changed;
