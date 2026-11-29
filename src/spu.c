@@ -182,6 +182,14 @@ static int32_t ReverbVol[2];
 static int32_t CDVol[2];
 static int32_t ExternVol[2];
 static uint32_t IRQAddr;
+// The Fast mode's SPU IRQ comes IRQ_LAG samples after the sample that raises it, so that the samples
+// can be made on a thread of its own while it's armed: the thread is never let fall further behind,
+// so the IRQ is always known by then, and it comes at the same point however fast the thread is.
+// (spuMade: samples made; spuQueued: the emulation's samples asked for; irqDue: spuMade when the IRQ is
+// due, plus 1, or 0.)
+enum { IRQ_LAG = 256 };
+static _Atomic uint64_t spuMade, irqDue;
+static uint64_t spuQueued;
 static uint32_t RWAddr;
 static uint16_t SPUControl;
 static uint32_t VoiceOn;
@@ -1582,6 +1590,7 @@ static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
   }
 
   sample_clocks--;
+  atomic_store_explicit(&spuMade, atomic_load_explicit(&spuMade, memory_order_relaxed) + 1, memory_order_release);
 
   // Clock global sweep
   for(unsigned lr = 0; lr < 2; lr++)
@@ -1590,7 +1599,9 @@ static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
 }
 
 static bool spuThreaded(void);
+static bool spuLagged(void);
 static void spuQueueSamples(int32_t n);
+static void spuDue(int32_t n);
 
 int32_t SPU_UpdateFromCDC(int32_t clocks)
 //int64_t Update(const int64_t timestamp)
@@ -1610,7 +1621,11 @@ int32_t SPU_UpdateFromCDC(int32_t clocks)
  if(sample_clocks > 0)
  {
   if(spuThreaded())
+  {
    spuQueueSamples(sample_clocks);
+   if(spuLagged())
+    spuDue(sample_clocks);
+  }
   else
    makeSamples(sample_clocks, NULL);
  }
@@ -1924,8 +1939,13 @@ int32_t SPU_EndFrame(int16_t *SoundBuf)
 
 static bool irqLevel;
 
+static bool spuLagged(void);
+
 static void spuIrq(bool level) {
- if (level && !irqLevel) psxIrq(P, IRQ_SPU);
+ if (level && !irqLevel) {
+  if (spuLagged()) atomic_store(&irqDue, atomic_load_explicit(&spuMade, memory_order_relaxed) + IRQ_LAG + 1);
+  else psxIrq(P, IRQ_SPU);
+ }
  irqLevel = level;
 }
 
@@ -1950,9 +1970,14 @@ struct SpuThread {
 
 static struct SpuThread* spuThread;
 
+static bool spuLagged(void)
+{
+ return spuThread && P->mode == MODE_FAST;
+}
+
 static bool spuThreaded(void)
 {
- return spuThread && !(spuThread->control & 0x40);
+ return spuThread && (!(spuThread->control & 0x40) || P->mode == MODE_FAST);
 }
 
 // The queued jobs from head to tail; the new head.
@@ -2073,8 +2098,31 @@ static void spuQueueSamples(int32_t n)
  }
 }
 
-// Everything queued is done.
+// The Fast mode's IRQ once it's due, the thread kept within IRQ_LAG samples of the emulation first.
+static void spuDue(int32_t n)
+{
+ struct SpuThread* t = spuThread;
+ spuQueued += (uint64_t)n;
+ while((int64_t)(spuQueued - atomic_load(&spuMade)) > IRQ_LAG)
+ {
+  spuWake(t);
+  sched_yield();
+ }
+ uint64_t due = atomic_load(&irqDue);
+ if(due && spuQueued + 1 >= due && atomic_compare_exchange_strong(&irqDue, &due, 0))
+  psxIrq(P, IRQ_SPU);
+}
+
+static void spuSyncJobs(void);
+
+// Everything queued is done, and the samples asked for counted from those made.
 static void spuSync(void)
+{
+ spuSyncJobs();
+ spuQueued = atomic_load(&spuMade);
+}
+
+static void spuSyncJobs(void)
 {
  struct SpuThread* t = spuThread;
  if(!t) return;
@@ -2141,15 +2189,27 @@ static void spuStartThread(struct Psx* p)
  spuThread = t;
 }
 
-// Whether SPU RAM accesses can raise the SPU's IRQ (then its samples have to come on time).
+// Whether SPU RAM accesses can raise the SPU's IRQ (then its samples have to come on time; not in the
+// Fast mode, where it comes IRQ_LAG samples late anyway).
 bool spuIrqArmed(void) {
+ if(spuLagged()) return false;
  return spuThread ? spuThread->control & 0x40 : SPUControl & 0x40;
+}
+
+// Before a state is saved or loaded: everything queued made, and an IRQ found but not yet due
+// raised now (so that a run from the state goes on as this one does) or, loading, dropped.
+void spuSettle(bool load) {
+ spuSync();
+ uint64_t due = atomic_exchange(&irqDue, 0);
+ if(due && !load)
+  psxIrq(P, IRQ_SPU);
 }
 
 void spuReset(struct Psx* p) {
  spuSync();
  P = p;
  irqLevel = false;
+ atomic_store(&irqDue, 0);
  memset(SPURAM, 0, sizeof SPURAM);
  IntermediateBufferPos = 0;
  SPU_Power();
@@ -2173,7 +2233,7 @@ uint16_t spuRead(struct Psx* p, uint32_t address) {
 void spuWrite(struct Psx* p, uint32_t address, uint16_t value) {
  // The Fast and Balanced modes make samples 32 at a time while the IRQ is off: arming it, they're
  // made up to now first, and then one by one
- bool arming = p->mode != MODE_EXACT && (address & 0x3FF) == 0x1AA && (value & 0x40) && !spuIrqArmed();
+ bool arming = p->mode != MODE_EXACT && !spuLagged() && (address & 0x3FF) == 0x1AA && (value & 0x40) && !spuIrqArmed();
  if(arming)
   cdromRun(p);
  if(spuThreaded() && !arming)

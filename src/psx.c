@@ -210,6 +210,7 @@ static void ramState(struct Psx* p, struct SaveState* s) {
 static void psxState(struct Psx* p, struct SaveState* s) {
 	char magic[4] = "APSX";
 	uint32_t version = STATE_VERSION;
+	if (s->data) spuSettle(s->load);
 	STATE(s, magic);
 	STATE(s, version);
 	cpuState(p, s);

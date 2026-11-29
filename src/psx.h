@@ -454,6 +454,7 @@ int32_t SPU_UpdateFromCDC(int32_t clocks);
 bool spuIrqArmed(void);
 int spuSamples(int16_t* out);
 void spuState(struct SaveState* s);
+void spuSettle(bool load);
 
 // cdrom.c
 void cdromReset(struct Psx* p);
