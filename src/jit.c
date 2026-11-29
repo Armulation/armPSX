@@ -104,9 +104,10 @@ struct Jit {
 	} loops[16];
 	int64_t idleCycles;
 	uint32_t idleEvents;
-	// The Fast mode's map of the guest's memory (FASTMEM): its physical addresses at fast (RAM and its
-	// mirrors, the scratchpad's page, the BIOS read only, nothing else), and before it fastCode, a byte
-	// for each 256 of them, set where codePage is (a store there goes the slow way). An access that
+	// The Fast mode's map of the guest's memory (FASTMEM): its 4 GB at fast, RAM (and its mirrors)
+	// and the BIOS (read only) in KUSEG, KSEG0 and KSEG1, the scratchpad's page in KUSEG and KSEG0,
+	// nothing else; and before it fastCode, a byte for each 256 physical addresses, set where codePage
+	// is (a store there goes the slow way). An access that
 	// faults (a device's register) has its instruction made a branch to its slow way: faultSite and
 	// faultStub hold where each access and its way are (arena offsets + 1, hashed), and pending
 	// those of the block being compiled until it's done.
@@ -119,7 +120,8 @@ struct Jit {
 	int pendingCount;
 };
 
-enum { FAST_SPACE = 0x20000000, FAST_CODE = FAST_SPACE >> CODE_SHIFT, FAULTS = 1 << 20 };
+enum { FAST_CODE = 0x20000000 >> CODE_SHIFT, FAULTS = 1 << 20 };
+#define FAST_SPACE ((size_t) 1 << 32)
 
 // codePage's piece i, and its mirrors in the fast map.
 static void setCodePiece(struct Psx* p, uint32_t i, uint8_t v) {
@@ -160,6 +162,7 @@ struct Slow {
 	uint8_t* sites[BLOCK_MAX * 2];
 	uint8_t* faults[2];  // its accesses through the fast map (FASTMEM), which a fault sends here
 	int count, faultCount, i;
+	int cyclesAfter;  // the fast path's cycles still to come after the instruction
 	bool after;
 	bool commit;  // the interpreter leaves the load in flight that the fast path wrote at once
 	struct State before;
@@ -784,6 +787,7 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 				d->i = i;
 				d->after = after;
 				d->back = bHere(&k);
+				d->cyclesAfter = k.st.cycles;
 				d->commit = k.immediate;
 			}
 		}
@@ -815,7 +819,6 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 			j->pending[j->pendingCount++].stub = bHere(&k);
 		}
 		k.st = d->before;
-		int pending = stClocked(&k, k.st.cycles);
 		stFlush(&k);
 		bSlowBegin(&k, b, i);
 		// (a load's slow way is mostly a device's register: cpuJitLoad skips the decoding)
@@ -823,8 +826,9 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		bool load = op >= 0x20 && op <= 0x25 && op != 0x22;
 		bHelper(&k, load ? (const void*) cpuJitLoad : (const void*) cpuJitExecute, b->pc + 4 * i, b->words[i], b->delay && i == b->count - 1);
 		if (d->commit) bCommitDynamicFast(&k);
-		// (the fast path's cycles before the instruction are still to come after it)
-		if (b->fast && pending) bAddCycles(&k, -pending);
+		// (the fast path's cycles still to come after the instruction aren't this way's)
+		int later = stClocked(&k, d->cyclesAfter);
+		if (b->fast && later) bAddCycles(&k, -later);
 		if (d->after) {
 			bool gte;
 			int reads;
@@ -1097,6 +1101,7 @@ static void faultsCommit(struct Jit* j) {
 }
 
 #if FASTMEM
+static const uint32_t fastSegments[3] = { 0x00000000, 0x80000000, 0xA0000000 };
 static struct Jit* faultJit;
 static struct sigaction faultOld[2];
 
@@ -1133,10 +1138,12 @@ static void fastFault(int sig, siginfo_t* info, void* context) {
 	}
 }
 
-// RAM at the fast map's start, mirrored to 8 MB.
+// RAM at each segment's start, mirrored to 8 MB.
 static bool fastMapRam(struct Psx* p, struct Jit* j) {
-	for (uint32_t o = 0; o < RAM_MAX; o += p->ramMask + 1) {
-		if (mmap(j->fast + o, p->ramMask + 1, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, p->memFd, (off_t) offsetof(struct Psx, ram)) == MAP_FAILED) return false;
+	for (int s = 0; s < 3; s++) {
+		for (uint32_t o = 0; o < RAM_MAX; o += p->ramMask + 1) {
+			if (mmap(j->fast + fastSegments[s] + o, p->ramMask + 1, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, p->memFd, (off_t) offsetof(struct Psx, ram)) == MAP_FAILED) return false;
+		}
 	}
 	memset(j->fastCode, 0, RAM_MAX >> CODE_SHIFT);
 	return true;
@@ -1159,9 +1166,11 @@ static void fastCreate(struct Psx* p, struct Jit* j) {
 	j->fast = m + FAST_CODE;
 	j->faultSite = calloc(FAULTS, sizeof *j->faultSite);
 	j->faultStub = calloc(FAULTS, sizeof *j->faultStub);
-	bool ok = j->faultSite && j->faultStub && !mprotect(j->fastCode, FAST_CODE, PROT_READ | PROT_WRITE) && fastMapRam(p, j) &&
-	          mmap(j->fast + 0x1F800000, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, p->memFd, (off_t) offsetof(struct Psx, scratch)) != MAP_FAILED &&
-	          mmap(j->fast + 0x1FC00000, BIOS_SIZE, PROT_READ, MAP_SHARED | MAP_FIXED, p->memFd, (off_t) offsetof(struct Psx, bios)) != MAP_FAILED;
+	bool ok = j->faultSite && j->faultStub && !mprotect(j->fastCode, FAST_CODE, PROT_READ | PROT_WRITE) && fastMapRam(p, j);
+	for (int s = 0; s < 3 && ok; s++) {
+		ok = (s == 2 || mmap(j->fast + fastSegments[s] + 0x1F800000, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, p->memFd, (off_t) offsetof(struct Psx, scratch)) != MAP_FAILED) &&
+		     mmap(j->fast + fastSegments[s] + 0x1FC00000, BIOS_SIZE, PROT_READ, MAP_SHARED | MAP_FIXED, p->memFd, (off_t) offsetof(struct Psx, bios)) != MAP_FAILED;
+	}
 	if (!ok) {
 		fastFree(j);
 		return;

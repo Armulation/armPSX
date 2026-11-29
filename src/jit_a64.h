@@ -112,6 +112,7 @@ struct Compile {
 	int slowCount;
 	uint8_t* faults[2];  // the instruction's accesses through the fast map
 	int faultCount;
+	bool batchLoad;  // a load's cycles go with the block's others (the fast map's, with no other way back)
 	struct Cold cold;
 	struct { uint8_t* site; uint8_t* cont; int i, k; struct State st; } lines[BLOCK_MAX / 4 + 2];
 	int lineCount;
@@ -158,7 +159,7 @@ static int branchCompare(struct Compile* k, uint32_t instr, int pending) {
 	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
 	int a = gprIn(k, X6, rs, pending);
 	if (op == 0x04 || op == 0x05) {
-		aCmp(e, a, gprIn(k, X7, rt, pending));
+		aCmp(e, a, rt ? gprIn(k, X7, rt, pending) : ZR);
 		return op == 0x04 ? C_EQ : C_NE;
 	}
 	aCmp(e, a, ZR);
@@ -217,6 +218,15 @@ static int gprIn(struct Compile* k, int scratch, int reg, int pending) {
 	}
 	if (pending != reg && pending != DYNAMIC) return c;
 	aMov(&k->e, scratch, c);
+	return scratch;
+}
+
+// Guest register reg for an operand read before the instruction's commit (the register keeping it,
+// which has it as it was; wzr for register 0, so only for register forms).
+static int gprOp(struct Compile* k, int scratch, int reg) {
+	if (!reg) return ZR;
+	if (k->cache[reg]) return k->cache[reg];
+	aLdr(&k->e, scratch, X19, GPR_OFF(reg));
 	return scratch;
 }
 
@@ -820,6 +830,17 @@ static void address(struct Compile* k, uint32_t instr, int width, int pending) {
 	}
 }
 
+// The fast map's way: w9 = the address (all 4 GB are mapped, misaligned accesses go on as the host
+// does them).
+static void fastAddress(struct Compile* k, uint32_t instr, int pending) {
+	struct Emitter* e = &k->e;
+	int rs = instr >> 21 & 31;
+	int32_t imm = (int16_t) instr;
+	int base = gprIn(k, X9, rs, pending);
+	if (imm) aAddImm(e, X9, base, imm, X3);
+	else if (base != X9) aMov(e, X9, base);
+}
+
 static int cancelSame(struct Compile* k, int pending, int rt) {
 	struct Emitter* e = &k->e;
 	if (pending == DYNAMIC && k->fast) {
@@ -862,13 +883,15 @@ static void loadPass(struct Compile* k, uint32_t instr, int pending, int pass) {
 	stUses(k, rs);
 	stCommit(k, cancelSame(k, pending, rt));
 	if (k->immediate) {
-		if (pass == 0) aDpImm(e, A_ADD_IMM | W64, X21, X21, 5);
+		if (k->batchLoad) k->st.cycles += 5;
+		else if (pass == 0) aDpImm(e, A_ADD_IMM | W64, X21, X21, 5);
 		if (rt) setGpr(k, X5, rt);
 		return;
 	}
 	int surcharge = stBeginRead(k);
 	if (k->fast) {
-		if (pass == 0) aDpImm(e, A_ADD_IMM | W64, X21, X21, 5);
+		if (k->batchLoad) k->st.cycles += 5;
+		else if (pass == 0) aDpImm(e, A_ADD_IMM | W64, X21, X21, 5);
 	} else if (pass == 0) {
 		if (surcharge < 0) bSurchargeIndirect(k);
 		aDpImm(e, A_ADD_IMM | W64, X21, X21, 5 + (surcharge > 0 ? surcharge : 0));
@@ -926,11 +949,11 @@ static void emitLoad(struct Compile* k, uint32_t instr, int pending) {
 		return;
 	}
 	if (k->fast && k->j->fast) {
-		// (through the fast map: misaligned accesses go on as the host does them)
-		address(k, instr, 1, pending);
-		aLogicImm(&k->e, A_AND_IMM, X9, X10, 0x1FFFFFFF);
+		fastAddress(k, instr, pending);
 		k->faults[k->faultCount++] = k->e.p;
+		k->batchLoad = true;
 		loadPass(k, instr, pending, 0);
+		k->batchLoad = false;
 		return;
 	}
 	address(k, instr, width, pending);
@@ -1021,10 +1044,9 @@ static void emitStore(struct Compile* k, uint32_t instr, int pending) {
 	int known = knownAddress(k, instr, width);
 	if (!known && k->fast && k->j->fast) {
 		// (through the fast map; the load in flight commits after the store, which may fault first)
-		address(k, instr, 1, pending);
-		aLogicImm(e, A_AND_IMM, X9, X10, 0x1FFFFFFF);
+		fastAddress(k, instr, pending);
 		if (k->codePages) {
-			aLsrImm(e, X0, X9, CODE_SHIFT);
+			aUbfx(e, X0, X9, CODE_SHIFT, 29 - CODE_SHIFT);
 			aDpImm(e, A_SUB_IMM | W64, X1, X23, FAST_CODE);
 			aLdst(e, L_LDRB, X0, X1, X0, L_UXTW);
 			slowAt(k, aCbnz(e, X0, NULL));
@@ -1106,7 +1128,7 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 	if (op == 0) {
 		switch (fn) {
 		case 0x00: case 0x02: case 0x03: {
-			int t = gprIn(k, X7, rt, pending);
+			int t = gprOp(k, X7, rt);
 			if (!sa) aMov(e, out, t);
 			else if (fn == 0) aLslImm(e, out, t, sa);
 			else if (fn == 2) aLsrImm(e, out, t, sa);
@@ -1115,7 +1137,7 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 			break;
 		}
 		case 0x04: case 0x06: case 0x07:
-			aDp(e, fn == 4 ? A_LSLV : fn == 6 ? A_LSRV : A_ASRV, out, gprIn(k, X7, rt, pending), gprIn(k, X6, rs, pending), S_LSL, 0);
+			aDp(e, fn == 4 ? A_LSLV : fn == 6 ? A_LSRV : A_ASRV, out, gprOp(k, X7, rt), gprOp(k, X6, rs), S_LSL, 0);
 			stUses(k, rs); stUses(k, rt); stUses(k, rd);
 			break;
 		case 0x11: case 0x13: {
@@ -1144,7 +1166,7 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 			}
 			return;
 		case 0x18: case 0x19: {
-			int a = gprIn(k, X6, rs, pending), b = gprIn(k, X7, rt, pending);
+			int a = gprOp(k, X6, rs), b = gprOp(k, X7, rt);
 			if (fn == 0x18) {
 				aAsrImm(e, X8, a, 31);
 				aDp(e, A_EOR, X8, a, X8, S_LSL, 0);
@@ -1187,13 +1209,20 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 			stCommit(k, pending);
 			return;
 		case 0x2A: case 0x2B:
-			aCmp(e, gprIn(k, X6, rs, pending), gprIn(k, X7, rt, pending));
+			aCmp(e, gprOp(k, X6, rs), gprOp(k, X7, rt));
 			aCset(e, out, fn == 0x2A ? C_LT : C_LO);
 			stUses(k, rs); stUses(k, rt); stUses(k, rd);
 			break;
 		default: {
 			static const uint32_t alu[8] = { A_ADDS, A_ADD, A_SUBS, A_SUB, A_AND, A_ORR, A_EOR, A_ORR };
-			aDp(e, alu[fn & 7], out, gprIn(k, X6, rs, pending), gprIn(k, X7, rt, pending), S_LSL, 0);
+			if ((fn == 0x21 || fn == 0x25) && (!rs || !rt)) {
+				// (a move)
+				int v = gprOp(k, out, rs ? rs : rt);
+				if (v != out) aMov(e, out, v);
+				stUses(k, rs); stUses(k, rt); stUses(k, rd);
+				break;
+			}
+			aDp(e, alu[fn & 7], out, gprOp(k, X6, rs), gprOp(k, X7, rt), S_LSL, 0);
 			if (fn == 0x20 || fn == 0x22) slowAt(k, aBcond(e, C_VS, NULL));
 			if (fn == 0x27) aMvn(e, out, out);
 			stUses(k, rs); stUses(k, rt); stUses(k, rd);
@@ -1204,19 +1233,20 @@ static void emitAlu(struct Compile* k, uint32_t instr, int pending) {
 		switch (op) {
 		case 0x08:
 			movI(e, X7, imm);
-			aDp(e, A_ADDS, X5, gprIn(k, X6, rs, pending), X7, S_LSL, 0);
+			aDp(e, A_ADDS, X5, gprOp(k, X6, rs), X7, S_LSL, 0);
 			slowAt(k, aBcond(e, C_VS, NULL));
 			break;
 		case 0x09:
-			aAddImm(e, out, gprIn(k, X6, rs, pending), (int32_t) imm, X7);
+			if (!rs) movI(e, out, imm);
+			else aAddImm(e, out, gprOp(k, X6, rs), (int32_t) imm, X7);
 			break;
 		case 0x0A: case 0x0B:
 			movI(e, X7, imm);
-			aCmp(e, gprIn(k, X6, rs, pending), X7);
+			aCmp(e, gprOp(k, X6, rs), X7);
 			aCset(e, out, op == 0x0A ? C_LT : C_LO);
 			break;
 		case 0x0C: case 0x0D: case 0x0E: {
-			int a = gprIn(k, X6, rs, pending);
+			int a = gprOp(k, X6, rs);
 			if (!immu) {
 				if (op == 0x0C) aMov(e, out, ZR);
 				else aMov(e, out, a);
