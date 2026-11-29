@@ -2175,7 +2175,8 @@ static void spuStartThread(struct Psx* p)
 {
  const char* env = getenv("PSX_SPU_THREAD");
  if(spuThread || p->mode == MODE_EXACT || (env && !strcmp(env, "0"))) return;
- struct SpuThread* t = calloc(1, sizeof *t);
+ void* m;
+ struct SpuThread* t = posix_memalign(&m, _Alignof(struct SpuThread), sizeof *t) ? NULL : memset(m, 0, sizeof *t);
  if(!t) return;
  pthread_mutex_init(&t->lock, NULL);
  pthread_cond_init(&t->work, NULL);

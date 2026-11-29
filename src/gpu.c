@@ -2582,7 +2582,8 @@ static void hiresFromNative(struct Gpu* g);
 static void startDrawThread(struct Psx* p) {
 	const char* env = getenv("PSX_GPU_THREAD");
 	if (!p->gpuThread && (!env || strcmp(env, "0"))) {
-		struct GpuThread* t = calloc(1, sizeof *t);
+		void* m;
+		struct GpuThread* t = posix_memalign(&m, _Alignof(struct GpuThread), sizeof *t) ? NULL : memset(m, 0, sizeof *t);
 		if (t) {
 			pthread_mutex_init(&t->lock, NULL);
 			pthread_cond_init(&t->work, NULL);
