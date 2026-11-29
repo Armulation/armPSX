@@ -24,12 +24,14 @@ set(APP_ARCHIVED cue chd ccd pbp ecm mds m3u)
 set(APP_SYSTEMS psx)
 set(APP_SYSTEM_psx "PlayStation" ps1 psone playstation "sony playstation")
 # The keyboard's default keys, as SDL names them (NONE for none), in libretro's order: B, Y, Select,
-# Start, Up, Down, Left, Right, A, X, L, R, L2, R2, L3, R3. APP_BUTTON_NAMES names them in the menus,
-# and APP_BUTTON_ORDER lists them by libretro's numbers.
+# Start, Up, Down, Left, Right, A, X, L, R, L2, R2, L3, R3, then the left stick's up, down, left and
+# right and the right stick's. APP_BUTTON_NAMES names them in the menus, and APP_BUTTON_ORDER lists
+# the buttons by libretro's numbers.
 # RetroArch's keys: Z, A, X and S are Cross, Square, Circle and Triangle, Q and W the shoulders, 1 to 4
-# L2 to R3.
-set(APP_KEYS Z A BACKSPACE RETURN UP DOWN LEFT RIGHT X S Q W 1 2 3 4)
-set(APP_BUTTON_NAMES Cross Square Select Start "D-Pad Up" "D-Pad Down" "D-Pad Left" "D-Pad Right" Circle Triangle L1 R1 L2 R2 L3 R3)
+# L2 to R3; the sticks have none until they're set.
+set(APP_KEYS Z A BACKSPACE RETURN UP DOWN LEFT RIGHT X S Q W 1 2 3 4 NONE NONE NONE NONE NONE NONE NONE NONE)
+set(APP_BUTTON_NAMES Cross Square Select Start "D-Pad Up" "D-Pad Down" "D-Pad Left" "D-Pad Right" Circle Triangle L1 R1 L2 R2 L3 R3
+	"Left Stick Up" "Left Stick Down" "Left Stick Left" "Left Stick Right" "Right Stick Up" "Right Stick Down" "Right Stick Left" "Right Stick Right")
 # Cross, Circle, Square, Triangle, the shoulders, Select, Start, the D-pad, then L3 and R3.
 set(APP_BUTTON_ORDER 0 8 1 9 10 11 12 13 2 3 4 5 6 7 14 15)
 # Help texts that name the console's buttons and what the app draws over its picture.
