@@ -1301,6 +1301,12 @@ struct GpuThread {
 	unsigned seen;  // the emulation's: jobs it last saw done (they can only be more by now)
 	int drawers;
 	struct Drawer drawer[DRAWERS];
+	// Auto (gpuWorkers 0): a second drawing thread made but sitting out (active 1); see chooseDrawers
+	int made;
+	_Atomic int active;
+	bool autoDrawers, trying;
+	int autoFrames, tryIn, tryGap;
+	int64_t waited, busy, frameFrom, before;
 	// Upscaled with more drawing threads, by tiles of VRAM (64 by 32): the jobs that last read them
 	// (as textures, CLUTs or a copy's source), wrote them, and wrote them across the threads' shares
 	// (copies); the textured polygon's tiles, for its quad's second triangle, and a VRAM write's
@@ -1358,11 +1364,22 @@ static bool allPassed(struct GpuThread* t, unsigned mark) {
 	return true;
 }
 
+static int64_t nowNs(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (int64_t) ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
 // Until every drawing thread has done the jobs before mark: a short spin, then asleep until a drawing
 // thread passes it.
 static void waitFor(struct GpuThread* t, unsigned mark) {
+	if (allPassed(t, mark)) return;
+	int64_t from = nowNs();
 	for (int spin = 0; spin < 4096; spin++) {
-		if (allPassed(t, mark)) return;
+		if (allPassed(t, mark)) {
+			t->waited += nowNs() - from;
+			return;
+		}
 		relax();
 	}
 	atomic_store(&t->syncMark, mark);
@@ -1371,6 +1388,7 @@ static void waitFor(struct GpuThread* t, unsigned mark) {
 	while (!allPassed(t, mark)) pthread_cond_wait(&t->done, &t->lock);
 	pthread_mutex_unlock(&t->lock);
 	atomic_store(&t->syncing, false);
+	t->waited += nowNs() - from;
 }
 
 static bool anySleeping(struct GpuThread* t) {
@@ -1403,10 +1421,12 @@ static struct GpuJob* reserve(struct GpuThread* t) {
 	unsigned tail = t->queued;
 	if (tail - t->seen == JOBS) {
 		passOn(t);
+		int64_t from = nowNs();
 		while (tail - t->seen == JOBS) {
 			t->seen = consumed(t);
 			if (tail - t->seen == JOBS) sched_yield();
 		}
+		t->waited += nowNs() - from;
 	}
 	return &t->jobs[tail % JOBS];
 }
@@ -1709,21 +1729,21 @@ void gpuSync(struct Psx* p) {
 	if (consumed(t) == tail) return;
 	wake(t);
 	// A wait at a frame's end is mostly short: spinning for it beats waking up again
-	struct timespec start, now;
-	clock_gettime(CLOCK_MONOTONIC, &start);
+	int64_t from = nowNs();
 	for (int spin = 1; consumed(t) != tail; spin++) {
 		relax();
 		if (spin % 256) continue;
-		clock_gettime(CLOCK_MONOTONIC, &now);
-		if ((now.tv_sec - start.tv_sec) * 1000000000L + now.tv_nsec - start.tv_nsec > 200000) break;
+		if (nowNs() - from > 200000) break;
 	}
-	if (consumed(t) == tail) return;
-	atomic_store(&t->syncMark, tail);
-	atomic_store(&t->syncing, true);
-	pthread_mutex_lock(&t->lock);
-	while (consumed(t) != tail) pthread_cond_wait(&t->done, &t->lock);
-	pthread_mutex_unlock(&t->lock);
-	atomic_store(&t->syncing, false);
+	if (consumed(t) != tail) {
+		atomic_store(&t->syncMark, tail);
+		atomic_store(&t->syncing, true);
+		pthread_mutex_lock(&t->lock);
+		while (consumed(t) != tail) pthread_cond_wait(&t->done, &t->lock);
+		pthread_mutex_unlock(&t->lock);
+		atomic_store(&t->syncing, false);
+	}
+	t->waited += nowNs() - from;
 }
 
 const uint16_t* gpuVram(struct Psx* p) {
@@ -2355,6 +2375,14 @@ static void drawLoop(struct GpuThread* t, int id) {
 	_Atomic unsigned* progress = &t->drawer[id].progress;
 	atomic_bool* sleeping = &t->drawer[id].sleeping;
 	for (;;) {
+		// (sitting out, Auto, until the emulation lets it in again)
+		if (id >= atomic_load(&t->active)) {
+			pthread_mutex_lock(&t->lock);
+			while (id >= atomic_load(&t->active) && !atomic_load(&t->quit)) pthread_cond_wait(&t->work, &t->lock);
+			pthread_mutex_unlock(&t->lock);
+			if (atomic_load(&t->quit)) break;
+			continue;
+		}
 		unsigned head = atomic_load(mine), tail = atomic_load(&t->tail);
 		for (int spin = 0; spin < 2000 && head == tail; spin++) tail = atomic_load(&t->tail);
 		if (head == tail) {
@@ -2366,6 +2394,7 @@ static void drawLoop(struct GpuThread* t, int id) {
 			if (atomic_load(&t->tail) == head) break;
 			continue;
 		}
+		if (id >= atomic_load(&t->active)) continue;
 		for (unsigned i = head; i != tail; i++) {
 			const struct GpuJob* j = &t->jobs[i % JOBS];
 			uint32_t done = t->g.hires ? j->after + 1 : i;
@@ -2408,8 +2437,8 @@ void gpuFree(struct Psx* p) {
 	atomic_store(&t->quit, true);
 	pthread_cond_broadcast(&t->work);
 	pthread_mutex_unlock(&t->lock);
-	for (int i = 0; i < t->drawers; i++) pthread_join(t->drawer[i].thread, NULL);
-	for (int i = 0; i < t->drawers - 1; i++) free(t->others[i]);
+	for (int i = 0; i < t->made; i++) pthread_join(t->drawer[i].thread, NULL);
+	for (int i = 0; i < t->made - 1; i++) free(t->others[i]);
 	memcpy(p->gpu.vramStore, t->g.vram, sizeof p->gpu.vramStore);
 	pthread_mutex_destroy(&t->lock);
 	pthread_cond_destroy(&t->work);
@@ -2434,11 +2463,14 @@ static void startDrawThread(struct Psx* p) {
 			pthread_cond_init(&t->work, NULL);
 			pthread_cond_init(&t->done, NULL);
 			t->drawer[0] = (struct Drawer) { .t = t, .id = 0 };
+			atomic_store(&t->active, DRAWERS);
 			if (pthread_create(&t->drawer[0].thread, NULL, drawThread, &t->drawer[0]) == 0) {
 				p->gpuThread = t;
-				t->drawers = 1;
+				t->drawers = t->made = 1;
 				// Upscaled, a drawing thread a core but one (PSX_GPU_DRAWERS), else two with PSX_GPU_WORKERS=2
-				int want = p->gpu.roughTime && p->gpuWorkers == 2 ? 2 : 1;
+				// (or with 0, Auto, two, the second sitting out at first)
+				t->autoDrawers = p->gpu.roughTime && p->gpuWorkers == 0 && p->softScale <= 1;
+				int want = p->gpu.roughTime && (p->gpuWorkers == 2 || t->autoDrawers) ? 2 : 1;
 				if (p->softScale > 1) {
 					long cores = sysconf(_SC_NPROCESSORS_ONLN);
 					want = getenv("PSX_GPU_DRAWERS") ? atoi(getenv("PSX_GPU_DRAWERS")) : cores > 1 ? (int) cores - 1 : 1;
@@ -2453,8 +2485,14 @@ static void startDrawThread(struct Psx* p) {
 						free(t->others[i - 1]);
 						break;
 					}
-					t->drawers++;
+					t->drawers = ++t->made;
 				}
+				if (t->made < 2) t->autoDrawers = false;
+				if (t->autoDrawers) {
+					t->drawers = 1;
+					t->tryGap = 4;
+				}
+				atomic_store(&t->active, t->drawers);
 			} else {
 				pthread_mutex_destroy(&t->lock);
 				pthread_cond_destroy(&t->work);
@@ -3021,6 +3059,62 @@ static uint32_t* latePicture(struct Psx* p, int* x, int* width, int* height) {
 	return t->hiresFrame[shown];
 }
 
+// Auto: the second drawing thread in (every other line, as the first's partner) or out, with
+// everything drawn first.
+static void setDrawers(struct Psx* p, int n) {
+	struct GpuThread* t = p->gpuThread;
+	gpuSync(p);
+	if (n == 2) {
+		struct Gpu* o = t->others[0];
+		*o = t->g;
+		t->g.drawParity = 0;
+		o->drawParity = 1;
+		atomic_store(&t->drawer[1].head, t->queued);
+		atomic_store(&t->drawer[1].progress, t->queued);
+		atomic_store(&t->drawer[0].progress, t->queued);
+	} else {
+		t->g.drawParity = -1;
+	}
+	t->drawers = n;
+	atomic_store(&t->active, n);
+	pthread_mutex_lock(&t->lock);
+	pthread_cond_broadcast(&t->work);
+	pthread_mutex_unlock(&t->lock);
+}
+
+// The emulation's start of a frame, for Auto's time each frame takes (to its picture).
+void gpuFrameStarts(struct Psx* p) {
+	struct GpuThread* t = p->gpuThread;
+	if (t && t->autoDrawers) t->frameFrom = nowNs();
+}
+
+// Auto, every 32 pictures: the other number of drawing threads tried for 32 pictures (one to two only
+// when the emulation waited for the drawing a tenth of its time), kept if the emulation took a
+// twentieth less time a frame with it; tried again after 4, 8, ... up to 64 such stretches.
+static void chooseDrawers(struct Psx* p) {
+	struct GpuThread* t = p->gpuThread;
+	t->busy += nowNs() - t->frameFrom;
+	if (++t->autoFrames < 32) return;
+	int64_t each = t->busy / 32;
+	bool waits = t->waited * 10 > t->busy;
+	t->autoFrames = 0;
+	if (t->trying) {
+		t->trying = false;
+		if (each * 20 < t->before * 19) {
+			t->tryGap = 4;
+		} else {
+			setDrawers(p, 3 - t->drawers);
+			if (t->tryGap < 64) t->tryGap *= 2;
+		}
+		t->tryIn = t->tryGap;
+	} else if (--t->tryIn <= 0 && (t->drawers == 2 || waits)) {
+		t->before = each;
+		setDrawers(p, 3 - t->drawers);
+		t->trying = true;
+	}
+	t->busy = t->waited = 0;
+}
+
 const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch) {
 	struct Gpu* g = &p->gpu;
 	struct GpuThread* t = p->gpuThread;
@@ -3046,6 +3140,7 @@ const void* gpuPicture(struct Psx* p, int* width, int* height, int* pitch) {
 		return frame + x * s;
 	}
 	if (p->gpuGl || !pictureLines(p)) gpuSync(p);
+	if (t && t->autoDrawers && !p->gpuGl) chooseDrawers(p);
 	*width = g->frameW;
 	*height = g->frameH;
 	if (p->picture565) {

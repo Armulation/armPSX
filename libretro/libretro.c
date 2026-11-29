@@ -310,9 +310,9 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"enhancements. Applies when a game next starts.",
 		NULL, "video", { { "Software", NULL }, { "OpenGL", NULL }, { "Vulkan", NULL }, { NULL, NULL } }, "Software" },
 	{ "armpsx_draw_threads", "Software Renderer Threads", NULL,
-		"2 draws on another core, faster in games that draw a lot. Fast and Balanced, at 1x, only. Applies when "
-		"a game next starts.",
-		NULL, "video", { { "1", NULL }, { "2", NULL }, { NULL, NULL } }, "1" },
+		"2 draws on another core, faster in games that draw a lot; Auto does so only while the drawing holds "
+		"the game up. Fast and Balanced, at 1x, only. Applies when a game next starts.",
+		NULL, "video", { { "Auto", NULL }, { "1", NULL }, { "2", NULL }, { NULL, NULL } }, "Auto" },
 	{ "armpsx_colors", "Software Picture Depth", NULL,
 		"24-bit shows movies in full color; 16-bit is less for the frontend to copy. Applies when a game next "
 		"starts.",
@@ -1116,7 +1116,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (!strcmp(option("armpsx_cpu") ? option("armpsx_cpu") : "", "Interpreter")) jitFree(psx);
 	psx->cdReadSpeed = option("armpsx_cd_read") ? atoi(option("armpsx_cd_read")) : 1;
 	psx->cdSeekSpeed = option("armpsx_cd_seek") ? atoi(option("armpsx_cd_seek")) : 1;
-	if (option("armpsx_draw_threads")) psx->gpuWorkers = !strcmp(option("armpsx_draw_threads"), "2") ? 2 : 1;
+	if (option("armpsx_draw_threads")) psx->gpuWorkers = !strcmp(option("armpsx_draw_threads"), "2") ? 2 : !strcmp(option("armpsx_draw_threads"), "Auto") ? 0 : 1;
 	if (psx->cdReadSpeed < 1) psx->cdReadSpeed = 1;
 	if (psx->cdSeekSpeed < 1) psx->cdSeekSpeed = 1;
 	liveOptions();

@@ -457,6 +457,7 @@ bool spuIrqArmed(void);
 int spuSamples(int16_t* out);
 void spuState(struct SaveState* s);
 void spuSettle(bool load);
+void gpuFrameStarts(struct Psx* p);
 
 // cdrom.c
 void cdromReset(struct Psx* p);

@@ -17,7 +17,10 @@ struct Psx* psxCreate(void) {
 	p->logGpu = getenv("PSX_GPULOG") != NULL;
 	p->ttyOut = getenv("PSX_TTY") != NULL;
 	p->mode = psxMode(getenv("PSX_MODE"));
-	p->gpuWorkers = getenv("PSX_GPU_WORKERS") && !strcmp(getenv("PSX_GPU_WORKERS"), "2") ? 2 : 1;
+	// (PSX_GPU_WORKERS=2 or auto: two drawing threads, or the second only while the drawing holds the
+	// emulation up)
+	const char* workers = getenv("PSX_GPU_WORKERS");
+	p->gpuWorkers = workers && !strcmp(workers, "2") ? 2 : workers && !strcmp(workers, "auto") ? 0 : 1;
 	p->cdReadSpeed = p->cdSeekSpeed = 1;
 	p->cpuClock = 100;
 	p->ramMask = RAM_SIZE - 1;
@@ -128,6 +131,7 @@ void psxRunFrame(struct Psx* p) {
 	cheatApply(p);
 	p->gpu.frameDone = false;
 	p->frameStart = p->cycles;
+	gpuFrameStarts(p);
 	int64_t limit = p->cycles + CPU_HZ / 10;
 	while (!p->gpu.frameDone && p->cycles < limit) {
 		int64_t until = p->nextEvent;
