@@ -150,8 +150,10 @@ struct Glr {
 	int pictureW, pictureH;
 	GLuint full, fullFb;  // downsampling: the picture at scale, before it's averaged down
 	int fullW, fullH;
-	GLuint draw, blit, vao, buffer;
-	GLint drawScale, drawZoom, drawVram, drawOptions, blitWords, blitVram, blitScale, blitKind, blitMask, blitRect, blitFlip;
+	// The shaders built for the scale and the options as constants (a tiling GPU spills and runs fewer
+	// threads with every path in one): the drawing's, and the blit's for each of its 7 kinds
+	GLuint draw, blit[7], vao, buffer;
+	GLint drawZoom, blitMask[7], blitRect[7], blitFlip[7];
 	// The picture made where the frontend asks for it (glrPictureInto): the last one's place and kind,
 	// until it is; and the framebuffer it's drawn into there
 	bool later, pending;
@@ -215,7 +217,6 @@ static const char* drawFragment =
 	"precision highp float;\n"
 	"precision highp int;\n"
 	"uniform highp sampler2D uVram;\n"
-	"uniform int uScale, uOptions;\n"
 	"flat in uvec4 vInfo;\n"
 	"flat in uvec4 vPlane0;\n"
 	"flat in uvec4 vPlane1;\n"
@@ -382,7 +383,7 @@ static const char* blitFragment =
 	"precision highp int;\n"
 	"uniform highp sampler2D uWords;\n"
 	"uniform highp sampler2D uVram;\n"
-	"uniform int uScale, uKind, uMask, uFlip;\n"
+	"uniform int uMask, uFlip;\n"
 	"uniform ivec4 uRect;\n"
 	"out vec4 oColor;\n"
 	"int word(int x, int y) {\n"
@@ -455,9 +456,18 @@ static GLuint shader(struct Gl* gl, GLenum type, const char* source, char* error
 	return s;
 }
 
-static GLuint program(struct Gl* gl, const char* vertex, const char* fragment, char* error, size_t errorSize) {
+// The fragment shader with defines after its first line (#version).
+static GLuint program(struct Gl* gl, const char* vertex, const char* fragment, const char* defines, char* error, size_t errorSize) {
+	const char* rest = strchr(fragment, '\n') + 1;
+	size_t first = (size_t) (rest - fragment);
+	char* source = malloc(first + strlen(defines) + strlen(rest) + 1);
+	if (!source) return 0;
+	memcpy(source, fragment, first);
+	strcpy(source + first, defines);
+	strcat(source, rest);
 	GLuint vs = shader(gl, GL_VERTEX_SHADER, vertex, error, errorSize);
-	GLuint fs = vs ? shader(gl, GL_FRAGMENT_SHADER, fragment, error, errorSize) : 0;
+	GLuint fs = vs ? shader(gl, GL_FRAGMENT_SHADER, source, error, errorSize) : 0;
+	free(source);
 	if (!fs) {
 		if (vs) gl->DeleteShader(vs);
 		return 0;
@@ -523,6 +533,38 @@ static GLuint framebuffer(struct Gl* gl, GLuint t) {
 	return f;
 }
 
+// The drawing's shader for the scale and options now; the old one kept if it can't be built.
+static bool drawProgram(struct Glr* r, char* error, size_t errorSize) {
+	struct Gl* gl = &r->gl;
+	char defines[64];
+	snprintf(defines, sizeof defines, "#define uScale %d\n#define uOptions %d\n", r->scale, r->options);
+	GLuint p = program(gl, drawVertex, drawFragment, defines, error, errorSize);
+	if (!p) return false;
+	if (r->draw) gl->DeleteProgram(r->draw);
+	r->draw = p;
+	r->drawZoom = gl->GetUniformLocation(p, "uZoom");
+	gl->UseProgram(p);
+	gl->Uniform1i(gl->GetUniformLocation(p, "uVram"), 0);
+	return true;
+}
+
+static bool blitPrograms(struct Glr* r, char* error, size_t errorSize) {
+	struct Gl* gl = &r->gl;
+	for (int k = 0; k < 7; k++) {
+		char defines[64];
+		snprintf(defines, sizeof defines, "#define uScale %d\n#define uKind %d\n", r->scale, k);
+		GLuint p = r->blit[k] = program(gl, blitVertex, blitFragment, defines, error, errorSize);
+		if (!p) return false;
+		r->blitMask[k] = gl->GetUniformLocation(p, "uMask");
+		r->blitRect[k] = gl->GetUniformLocation(p, "uRect");
+		r->blitFlip[k] = gl->GetUniformLocation(p, "uFlip");
+		gl->UseProgram(p);
+		gl->Uniform1i(gl->GetUniformLocation(p, "uWords"), 1);
+		gl->Uniform1i(gl->GetUniformLocation(p, "uVram"), 0);
+	}
+	return true;
+}
+
 struct Glr* glrCreate(struct Gles* gles, int scale, char* error, size_t errorSize) {
 	struct Glr* r = calloc(1, sizeof *r);
 	if (!r) return NULL;
@@ -536,9 +578,7 @@ struct Glr* glrCreate(struct Gles* gles, int scale, char* error, size_t errorSiz
 		return NULL;
 	}
 	struct Gl* gl = &r->gl;
-	r->draw = program(gl, drawVertex, drawFragment, error, errorSize);
-	r->blit = r->draw ? program(gl, blitVertex, blitFragment, error, errorSize) : 0;
-	if (!r->blit) {
+	if (!drawProgram(r, error, errorSize) || !blitPrograms(r, error, errorSize)) {
 		glrDestroy(r);
 		return NULL;
 	}
@@ -559,17 +599,6 @@ struct Glr* glrCreate(struct Gles* gles, int scale, char* error, size_t errorSiz
 	gl->BindFramebuffer(GL_FRAMEBUFFER, r->sampleFb);
 	gl->Clear(GL_COLOR_BUFFER_BIT);
 
-	r->drawScale = gl->GetUniformLocation(r->draw, "uScale");
-	r->drawZoom = gl->GetUniformLocation(r->draw, "uZoom");
-	r->drawOptions = gl->GetUniformLocation(r->draw, "uOptions");
-	r->drawVram = gl->GetUniformLocation(r->draw, "uVram");
-	r->blitWords = gl->GetUniformLocation(r->blit, "uWords");
-	r->blitVram = gl->GetUniformLocation(r->blit, "uVram");
-	r->blitScale = gl->GetUniformLocation(r->blit, "uScale");
-	r->blitKind = gl->GetUniformLocation(r->blit, "uKind");
-	r->blitMask = gl->GetUniformLocation(r->blit, "uMask");
-	r->blitRect = gl->GetUniformLocation(r->blit, "uRect");
-	r->blitFlip = gl->GetUniformLocation(r->blit, "uFlip");
 
 	gl->GenVertexArrays(1, &r->vao);
 	gl->BindVertexArray(r->vao);
@@ -601,7 +630,9 @@ void glrDestroy(struct Glr* r) {
 		if (r->buffer) gl->DeleteBuffers(1, &r->buffer);
 		if (r->vao) gl->DeleteVertexArrays(1, &r->vao);
 		if (r->draw) gl->DeleteProgram(r->draw);
-		if (r->blit) gl->DeleteProgram(r->blit);
+		for (int k = 0; k < 7; k++) {
+			if (r->blit[k]) gl->DeleteProgram(r->blit[k]);
+		}
 	}
 	for (int i = 0; i < r->replacedCount; i++) gl->DeleteTextures(1, &r->replaced[i].texture);
 	texrepDestroy(r->texrep);
@@ -762,9 +793,6 @@ static void flush(struct Glr* r) {
 	gl->Viewport(0, 0, 1024 * s, 512 * s);
 	gl->UseProgram(r->draw);
 	gl->Uniform1f(r->drawZoom, (float) s);
-	gl->Uniform1i(r->drawScale, s);
-	gl->Uniform1i(r->drawVram, 0);
-	gl->Uniform1i(r->drawOptions, r->options);
 	gl->ActiveTexture(GL_TEXTURE0);
 	gl->BindTexture(GL_TEXTURE_2D, r->sample);
 	gl->BindVertexArray(r->vao);
@@ -1102,24 +1130,25 @@ void glrFill(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t
 }
 
 // A blit program pass over the target pixels of rectangle (x, y, w, h) in VRAM pixels.
+static void blitKind(struct Glr* r, int kind, bool mask, int flip) {
+	struct Gl* gl = &r->gl;
+	gl->UseProgram(r->blit[kind]);
+	gl->Uniform1i(r->blitMask[kind], mask);
+	gl->Uniform1i(r->blitFlip[kind], flip);
+}
+
 static void blitPass(struct Glr* r, int kind, int32_t x, int32_t y, int32_t w, int32_t h, int32_t sx, int32_t sy, bool mask) {
 	struct Gl* gl = &r->gl;
 	int s = r->scale;
 	gl->Viewport(x * s, y * s, w * s, h * s);
-	gl->Uniform1i(r->blitKind, kind);
-	gl->Uniform1i(r->blitMask, mask);
-	gl->Uniform4iv(r->blitRect, 1, (const GLint[4]) { x * s, y * s, sx, sy });
+	blitKind(r, kind, mask, 0);
+	gl->Uniform4iv(r->blitRect[kind], 1, (const GLint[4]) { x * s, y * s, sx, sy });
 	gl->DrawArrays(GL_TRIANGLES, 0, 3);
 }
 
 static void useBlit(struct Glr* r, GLuint fb) {
 	struct Gl* gl = &r->gl;
 	gl->BindFramebuffer(GL_FRAMEBUFFER, fb);
-	gl->UseProgram(r->blit);
-	gl->Uniform1i(r->blitScale, r->scale);
-	gl->Uniform1i(r->blitFlip, 0);
-	gl->Uniform1i(r->blitWords, 1);
-	gl->Uniform1i(r->blitVram, 0);
 	gl->ActiveTexture(GL_TEXTURE0 + 1);
 	gl->BindTexture(GL_TEXTURE_2D, r->words);
 	gl->ActiveTexture(GL_TEXTURE0);
@@ -1316,6 +1345,8 @@ void glrOptions(struct Glr* r, int options) {
 	int was = r->options;
 	r->options = options;
 	if ((was ^ options) & (GLR_DEPTH | GLR_MSAA_MASK)) surfaces(r, 1 << (options >> GLR_MSAA_SHIFT & 3), options & GLR_DEPTH);
+	char error[256];
+	drawProgram(r, error, sizeof error);
 }
 
 void glrStats(struct Glr* r, uint64_t stats[GLR_STATS]) {
@@ -1337,10 +1368,9 @@ static void picturePass(struct Glr* r, GLuint fb, int flip) {
 	useBlit(r, fb);
 	gl->BindTexture(GL_TEXTURE_2D, r->target);
 	gl->Viewport(0, 0, w, h);
-	gl->Uniform1i(r->blitKind, r->picture24 ? (r->options & GLR_CHROMA ? 4 : 3) : 2);
-	gl->Uniform1i(r->blitMask, 0);
-	gl->Uniform1i(r->blitFlip, flip);
-	gl->Uniform4iv(r->blitRect, 1, (const GLint[4]) { 0, 0, r->pictureX & 1023, r->pictureY & 511 });
+	int kind = r->picture24 ? (r->options & GLR_CHROMA ? 4 : 3) : 2;
+	blitKind(r, kind, false, flip);
+	gl->Uniform4iv(r->blitRect[kind], 1, (const GLint[4]) { 0, 0, r->pictureX & 1023, r->pictureY & 511 });
 	gl->DrawArrays(GL_TRIANGLES, 0, 3);
 }
 
@@ -1390,7 +1420,7 @@ void glrPicture(struct Glr* r, int32_t x, int32_t y, int32_t width, int32_t heig
 		gl->BindFramebuffer(GL_FRAMEBUFFER, r->pictureFb);
 		gl->BindTexture(GL_TEXTURE_2D, r->full);
 		gl->Viewport(0, 0, r->pictureW, r->pictureH);
-		gl->Uniform1i(r->blitKind, 5);
+		blitKind(r, 5, false, 0);
 		gl->DrawArrays(GL_TRIANGLES, 0, 3);
 	}
 }
