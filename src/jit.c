@@ -434,10 +434,8 @@ static bool inlinable(struct Block* b, int i) {
 	                        cpuPgxpTracked(instr))) {
 		return false;
 	}
-#if defined(__aarch64__)
 	if ((op == 0x22 || op == 0x26) && b->fast) return i > 0;
 	if ((op == 0x2A || op == 0x2E) && b->fast) return true;
-#endif
 	if (op >= 0x20 && op <= 0x25 && op != 0x22) return true;
 	if (op == 0x28 || op == 0x29 || op == 0x2B) return true;
 	if (op == 0x12) return gteInlinable(instr);
@@ -774,10 +772,8 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 			k.cold.site = NULL;
 			int op = instr >> 26;
 			k.immediate = immediateLoad(b, i);
-#if defined(__aarch64__)
 			if (op == 0x22 || op == 0x26 || op == 0x2A || op == 0x2E) emitUnaligned(&k, instr, pending);
 			else
-#endif
 			if (op >= 0x20 && op <= 0x25) emitLoad(&k, instr, pending);
 			else if (op == 0x32 || op == 0x3A) emitGteMemory(&k, instr, pending);
 			else if (op >= 0x28) emitStore(&k, instr, pending);

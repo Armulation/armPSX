@@ -621,6 +621,79 @@ static void emitLoad(struct Compile* k, uint32_t instr, int pending) {
 	coldHere(k, COLD_LOAD, otherSite, instr, pending, start);
 }
 
+// The Fast mode's LWL, LWR, SWL and SWR in RAM or the scratchpad: the aligned word with the register merged in (as
+// cpu.c's; a load's merge takes the load in flight to its register, which instruction 0 can't know).
+static void emitUnaligned(struct Compile* k, uint32_t instr, int pending) {
+	struct Emitter* e = &k->e;
+	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
+	address(k, instr, 1);
+	// (rdx = the word, in RAM or the scratchpad; ecx = the address)
+	uint8_t* other;
+	ramOffset(k, &other);
+	if (op >= 0x28) codePageCheck(k);
+	xAluI(e, X_AND, 4, R(RDX), ~3);
+	xAluRR(e, X_ADD, 8, R(RDX), R15);
+	if (op < 0x28) xAluI(e, X_ADD, 8, R(R13), 5);
+	uint8_t* join = xJmp(e, NULL);
+	patchHere(e, other);
+	scratchOffset(k);
+	xAluI(e, X_AND, 4, R(RDX), ~3);
+	xAluRR(e, X_ADD, 8, R(RDX), RBX);
+	xAluI(e, X_ADD, 8, R(RDX), (int32_t) offsetof(struct Psx, scratch));
+	patchHere(e, join);
+	xLoad(e, 4, RSI, M(RDX, 0));
+	xAluI(e, X_AND, 4, R(RCX), 3);
+	xShiftI(e, X_SHL, 4, R(RCX), 3);
+	if (op >= 0x28) {
+		loadGpr(e, RDI, rt);
+		stUses(k, rs);
+		stUses(k, rt);
+		stCommit(k, pending);
+		if (op == 0x2A) {
+			// (bytes 0 to k take the register's top k + 1)
+			movI(e, RAX, 0xFFFFFF00);
+			xShiftCl(e, X_SHL, 4, R(RAX));
+			xAluRR(e, X_AND, 4, R(RSI), RAX);
+			xNeg(e, 4, R(RCX));
+			xAluI(e, X_ADD, 4, R(RCX), 24);
+			xShiftCl(e, X_SHR, 4, R(RDI));
+		} else {
+			// (bytes k to 3 take its low 4 - k)
+			xShiftCl(e, X_SHL, 4, R(RDI));
+			xNeg(e, 4, R(RCX));
+			xAluI(e, X_ADD, 4, R(RCX), 24);
+			movI(e, RAX, 0x00FFFFFF);
+			xShiftCl(e, X_SHR, 4, R(RAX));
+			xAluRR(e, X_AND, 4, R(RSI), RAX);
+		}
+		xAluRR(e, X_OR, 4, R(RSI), RDI);
+		xStore(e, 4, M(RDX, 0), RSI);
+		return;
+	}
+	stUses(k, rs);
+	if (pending == rt) xLoad(e, 4, RDI, P(cpu.ldValue));
+	else loadGpr(e, RDI, rt);
+	stCommit(k, cancelSame(k, pending, rt));
+	if (op == 0x22) {
+		movI(e, RAX, 0x00FFFFFF);
+		xShiftCl(e, X_SHR, 4, R(RAX));
+		xAluRR(e, X_AND, 4, R(RDI), RAX);
+		xNeg(e, 4, R(RCX));
+		xAluI(e, X_ADD, 4, R(RCX), 24);
+		xShiftCl(e, X_SHL, 4, R(RSI));
+	} else {
+		movI(e, RAX, 0xFFFFFFFF);
+		xShiftCl(e, X_SHR, 4, R(RAX));
+		xNot(e, 4, R(RAX));
+		xAluRR(e, X_AND, 4, R(RDI), RAX);
+		xShiftCl(e, X_SHR, 4, R(RSI));
+	}
+	xAluRR(e, X_OR, 4, R(RSI), RDI);
+	stBeginRead(k);
+	xStore(e, 4, P(cpu.ldValue), RSI);
+	xStoreI(e, 4, P(cpu.ldReg), rt);
+}
+
 static void emitStore(struct Compile* k, uint32_t instr, int pending) {
 	struct Emitter* e = &k->e;
 	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
