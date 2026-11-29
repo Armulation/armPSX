@@ -1132,6 +1132,44 @@ static inline int32_t RTPT(uint32_t instr)
  DECODE_FIELDS;
  int i;
 
+ // With a small translation (see SmallVector), MultiplyMatrixByVector_PT's work with the matrix and
+ // the vector kept at hand for the three vertices (stores to the registers could otherwise be stores
+ // to the matrix, as far as a compiler knows, so it would fetch them again for each).
+ if(SmallVector(CRVectors.T))
+ {
+  const int32_t t0 = CRVectors.T[0], t1 = CRVectors.T[1], t2 = CRVectors.T[2];
+  const gtematrix m = Matrices.Rot;
+
+  for(i = 0; i < 3; i++)
+  {
+   const int32_t v0 = Vectors[i][0], v1 = Vectors[i][1], v2 = Vectors[i][2];
+   int64_t z;
+
+   MAC[1] = ((int64_t)t0 * 4096 + (int64_t)(m.MX[0][0] * v0) + (m.MX[0][1] * v1) + (m.MX[0][2] * v2)) >> sf;
+   MAC[2] = ((int64_t)t1 * 4096 + (int64_t)(m.MX[1][0] * v0) + (m.MX[1][1] * v1) + (m.MX[1][2] * v2)) >> sf;
+   z = (int64_t)t2 * 4096 + (int64_t)(m.MX[2][0] * v0) + (m.MX[2][1] * v1) + (m.MX[2][2] * v2);
+   MAC[3] = z >> sf;
+
+   IR1 = Lm_B(0, MAC[1], lm);
+   IR2 = Lm_B(1, MAC[2], lm);
+   IR3 = Lm_B_PTZ(2, MAC[3], z >> 12, lm);
+
+   Z_FIFO[0] = Z_FIFO[1];
+   Z_FIFO[1] = Z_FIFO[2];
+   Z_FIFO[2] = Z_FIFO[3];
+   Z_FIFO[3] = Lm_D(z >> 12, true);
+
+   int64_t h_div_sz = Divide(H, Z_FIFO[3]);
+
+   TransformXY(h_div_sz, z);
+
+   if(i == 2)
+    TransformDQ(h_div_sz);
+  }
+
+  return(23);
+ }
+
  for(i = 0; i < 3; i++)
  {
   int64_t h_div_sz;
