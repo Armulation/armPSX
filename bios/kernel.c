@@ -550,7 +550,7 @@ static void* getC0Table(void) {
 	return tableC0;
 }
 
-// The low vectors in place: 0x80 the exception handler's, 0xa0, 0xb0 and 0xc0 the tables'.
+// The low vectors in place: 0 and 0x80 the exception handler's, 0xa0, 0xb0 and 0xc0 the tables'.
 extern uint32_t vectorException[4], vectorA0[4], vectorB0[4], vectorC0[4];
 
 static void copyVector(const uint32_t* from, uint32_t address) {
@@ -564,6 +564,7 @@ void installVectors(void) {
 }
 
 static void installExceptionVector(void) {
+	copyVector(vectorException, 0);
 	copyVector(vectorException, 0x80);
 }
 

@@ -105,6 +105,8 @@ int cdInit(void) {
 	CD_REG(3) = 0;
 	bool ok = cdLong(0x0a, NULL, 0);
 	interruptsBack(sr);
+	// Starting the CD leaves 3 at address 0, which games that follow a null pointer read.
+	*(volatile uint32_t*) 0 = 3;
 	cdOpenEvents();
 	addCdDevice();
 	return ok;
