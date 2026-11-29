@@ -150,9 +150,12 @@ void psxIrq(struct Psx* p, int irq) {
 }
 
 // Brings everything besides the CPU up to the CPU's cycle; each part schedules its next event.
+#ifndef EVENT_GAP_FAST
+#define EVENT_GAP_FAST 32768
+#endif
 void psxEvents(struct Psx* p) {
 	p->eventCount++;
-	p->nextEvent = p->cycles + 4096;
+	p->nextEvent = p->cycles + (p->mode == MODE_FAST ? EVENT_GAP_FAST : 4096);
 	if (p->lightpenAt) {
 		if (p->cycles >= p->lightpenAt) {
 			p->lightpenAt = 0;
