@@ -285,8 +285,12 @@ ALWAYS V16 vsel(V16 m, V16 a, V16 b) {
 }
 
 ALWAYS V16 clamp31(S16 v) {
+#if defined(__aarch64__)
+	return (V16) vminq_s16(vmaxq_s16((int16x8_t) v, vdupq_n_s16(0)), vdupq_n_s16(31));
+#else
 	v &= ~(v >> 15);
 	return vsel((V16) (v > 31), (V16) {} + 31, (V16) v);
+#endif
 }
 
 ALWAYS V16 shadeChannel(V16 t, V16 c, S16 off) {
@@ -417,6 +421,14 @@ ALWAYS void drawSpan(struct Gpu* g, bool hires, bool draw, int y, int32_t xStart
 							for (int k = 0; k < 8; k++) texels[k] = (uint16_t) words[k];
 						} else {
 							V32 index = texMode == 0 ? (words >> ((uExt & 3) * 4)) & 0xF : (words >> ((uExt & 1) * 8)) & 0xFF;
+#if defined(__aarch64__)
+							if (texMode == 0) {
+								uint8x8_t i2 = vshl_n_u8((uint8x8_t) __builtin_convertvector(index, V8), 1);
+								uint8x8x2_t pair = vzip_u8(i2, vadd_u8(i2, vdup_n_u8(1)));
+								tex = (V16) vqtbl2q_u8(clut16, vcombine_u8(pair.val[0], pair.val[1]));
+								goto fetched;
+							}
+#endif
 							for (int k = 0; k < 8; k++) texels[k] = g->clut[index[k]];
 						}
 					}
@@ -634,6 +646,14 @@ ALWAYS void drawTriangle(struct Gpu* g, bool hires, bool draw, struct GpuVertex*
 		int32_t yi = part[i].yCoord, yb = part[i].yBound;
 		uint64_t lc = part[i].xCoord[0], ls = part[i].xStep[0], rc = part[i].xCoord[1], rs = part[i].xStep[1];
 		if (part[i].dec) {
+			// (the rows below the drawing area at once, while the 11-bit wrap leaves them as they are)
+			int32_t n = yi - (clipY1 + 1 > yb ? clipY1 + 1 : yb);
+			if (n > 0 && (hires || (yi <= 1024 && yi - n >= -1024))) {
+				yi -= n;
+				lc -= (uint64_t) n * ls;
+				rc -= (uint64_t) n * rs;
+				g->drawTime -= 2 * n;
+			}
 			while (yi > yb) {
 				yi--;
 				lc -= ls;
@@ -647,6 +667,14 @@ ALWAYS void drawTriangle(struct Gpu* g, bool hires, bool draw, struct GpuVertex*
 				drawSpan(g, hires, draw, yi, (int32_t) (lc >> 32), (int32_t) (rc >> 32), ig, &d, gouraud, textured, blend, texMult, texMode, maskEval);
 			}
 		} else {
+			// (the rows above it at once, the same way)
+			int32_t n = (clipY0 < yb ? clipY0 : yb) - yi;
+			if (n > 0 && (hires || yi >= -1024)) {
+				yi += n;
+				lc += (uint64_t) n * ls;
+				rc += (uint64_t) n * rs;
+				g->drawTime -= 2 * n;
+			}
 			while (yi < yb) {
 				int32_t y = hires ? yi : sx11(yi);
 				if (y > clipY1) break;
