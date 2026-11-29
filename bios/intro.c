@@ -19,10 +19,11 @@ enum { LEVEL = 80, BAND = 6, BAND_FRAMES = 2, BAND_FADE = 8, GAP = 10 };
 // ARM comes down and PSX up as they fade in, DRIFT pixels each, meeting as the chord arrives.
 // Behind them, two flat 3-4-5 triangles (data.h's shapes), one the other turned half way round, tilted
 // against the letters with their short sides on the diagonals: a teal one and an indigo one, which add
-// up to Armulators blue (#3a78e8, dimmed) where they overlap. They start turned SHAPE_SWING degrees apart either way, larger by
-// GROW of 128 and MOVE out toward opposite corners, lit before the letters, and close like scissors:
-// their sides only come parallel at the end, the overlap then a parallelogram as high as the letters,
-// as the chord arrives. It's brighter then by BLOOM of 128, settling over BLOOM_FRAMES.
+// up to Armulators blue (#3a78e8, dimmed) where they overlap. They start both turned SHAPE_SWING degrees
+// the same way, larger by GROW of 128 and MOVE out toward opposite corners, lit before the letters, and
+// turn in together, one still the other turned half way round, their overlap a parallelogram that grows
+// to as high as the letters as the chord arrives. It's brighter then by BLOOM of 128, settling over
+// BLOOM_FRAMES.
 enum { DRIFT = 36, GROW = 32, MOVE_X = 18, MOVE_Y = 22, BLOOM = 44, BLOOM_FRAMES = 24 };
 enum { UPPER = 0x60400a, LOWER = 0x561e24, BOTH = UPPER + LOWER };  // (0xBBGGRR)
 // (the triangles reach 73 above and below the middle of the letters)
@@ -176,10 +177,10 @@ static void triangle(uint32_t colour, const int xy[6]) {
 	gp0(words, 4);
 }
 
-// A shape's n corners k of 128 of the way out: turned about the middle of the letters (sign: which
-// way), grown and moved.
+// A shape's n corners k of 128 of the way out: turned about the middle of the letters, grown and moved
+// (sign: toward which corner).
 static void placed(const int16_t shape[][2], int n, int sign, int k, int* xy) {
-	int cosine = shapeTurn[k][0], sine = sign * shapeTurn[k][1], grow = 128 + GROW * k / 128;
+	int cosine = shapeTurn[k][0], sine = -shapeTurn[k][1], grow = 128 + GROW * k / 128;
 	for (int i = 0; i < n; i++) {
 		int x = shape[i][0], y = shape[i][1];
 		int tx = ((x * cosine - y * sine) >> 14) * grow >> 7, ty = ((x * sine + y * cosine) >> 14) * grow >> 7;
