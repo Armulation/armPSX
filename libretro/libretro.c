@@ -400,6 +400,12 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		  { "140%", NULL }, { "150%", NULL }, { NULL, NULL } },
 		"100%" },
 	{ "armpsx_analog_dpad", "Left Stick as D-Pad", NULL, "On the digital pad, or a DualShock in digital mode.", NULL, "input", OFF_ON, "Off" },
+	{ "armpsx_control_swap", "Control Swap", NULL, "D-Pad / Left Stick: the D-pad moves the left stick all the way, and the left stick presses the D-pad.",
+		NULL, "input", { { "Off", NULL }, { "D-Pad / Left Stick", NULL }, { NULL, NULL } }, "Off" },
+	{ "armpsx_swap_hotkeys", "Control Swap Hotkey", NULL,
+		"Player 1 switches Control Swap with Start or Select held and the D-pad or L3. A short Start press on its own still presses Start.", NULL, "input",
+		{ { "Start + D-Pad", NULL }, { "Start + L3", NULL }, { "Select + D-Pad", NULL }, { "Select + L3", NULL }, { "Off", NULL }, { NULL, NULL } },
+		"Start + D-Pad" },
 	{ "armpsx_stick_calibration", "Stick Calibration", NULL,
 		"Learns how far each controller's sticks really reach all the way round and evens them out to a full circle. Roll each stick slowly around its edge once.",
 		NULL, "input", OFF_ON, "Off" },
@@ -1253,6 +1259,60 @@ unsigned retro_get_region(void) {
 	return psx && psx->pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
 }
 
+// Control Swap's hotkey (as armN64's): player 1's Start or Select held, the D-pad (or L3) switches it.
+// Start goes to the game as a short press when let go before START_LONG frames without the switch, or
+// as held after them; the D-pad (or L3) doesn't while Start or Select is held.
+enum { START_LONG = 20, START_PULSE = 2 };
+static bool startCombo, selectHeld, startUsed, hotkeyL3;
+static int startFrames, startPulse, swapLocal = -1;
+
+static bool controlSwap(void) {
+	if (swapLocal >= 0) return swapLocal;
+	const char* swap = option("armpsx_control_swap");
+	return swap && !strcmp(swap, "D-Pad / Left Stick");
+}
+
+static void controlHotkeys(void) {
+	const char* hotkeys = option("armpsx_swap_hotkeys");
+	if (!hotkeys) hotkeys = "Start + D-Pad";
+	startCombo = !strncmp(hotkeys, "Start", 5);
+	hotkeyL3 = strstr(hotkeys, "L3") != NULL;
+	bool start = startCombo && input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START);
+	selectHeld = !strncmp(hotkeys, "Select", 6) && input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT);
+	startPulse -= startPulse > 0;
+	if (start) {
+		startFrames++;
+	} else {
+		if (startFrames && startFrames <= START_LONG && !startUsed) startPulse = START_PULSE;
+		startFrames = 0;
+		startUsed = false;
+	}
+	bool trigger = false;
+	if (hotkeyL3) trigger = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3) != 0;
+	for (unsigned id = RETRO_DEVICE_ID_JOYPAD_UP; !hotkeyL3 && id <= RETRO_DEVICE_ID_JOYPAD_RIGHT; id++) trigger |= input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, id) != 0;
+	bool down = (start || selectHeld) && trigger;
+	static bool held;
+	if (down && !held) {
+		bool now = !controlSwap();
+		struct retro_variable set = { "armpsx_control_swap", now ? "D-Pad / Left Stick" : "Off" };
+		swapLocal = environ_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &set) ? -1 : now;
+		showMessage(now ? "Control Swap: D-Pad / Left Stick" : "Control Swap: Off", 120);
+	}
+	held = down;
+	startUsed |= down && start;
+}
+
+// A button as the game sees it: player 1's Start, and the D-pad (or L3), held back while the hotkey's held.
+static bool pressed(unsigned port, unsigned id) {
+	bool trigger = hotkeyL3 ? id == RETRO_DEVICE_ID_JOYPAD_L3 : id >= RETRO_DEVICE_ID_JOYPAD_UP && id <= RETRO_DEVICE_ID_JOYPAD_RIGHT;
+	if (port == 0 && selectHeld && trigger) return false;
+	if (port == 0 && startCombo) {
+		if (id == RETRO_DEVICE_ID_JOYPAD_START) return startPulse > 0 || (startFrames > START_LONG && !startUsed);
+		if (startFrames && trigger) return false;
+	}
+	return input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, id) != 0;
+}
+
 static uint16_t readPad(unsigned port) {
 	static const unsigned ids[16] = {
 		RETRO_DEVICE_ID_JOYPAD_SELECT, RETRO_DEVICE_ID_JOYPAD_L3, RETRO_DEVICE_ID_JOYPAD_R3, RETRO_DEVICE_ID_JOYPAD_START,
@@ -1262,10 +1322,17 @@ static uint16_t readPad(unsigned port) {
 	};
 	uint16_t buttons = 0;
 	for (int i = 0; i < 16; i++) {
-		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, ids[i])) buttons |= 1 << i;
+		if (pressed(port, ids[i])) buttons |= 1 << i;
+	}
+	const struct Pad* d = sioPlayer(psx, (int) port);
+	if (controlSwap() && ((d->dualShock && d->analogMode) || d->dualAnalog)) {
+		// (the left stick as the D-pad, pushed past halfway; the D-pad is the stick, readSticks. Only
+		// while the pad's analog: a digital one keeps its D-pad)
+		int x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+		int y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+		buttons = (buttons & ~0xF0) | (y < -16384 ? 1 << 4 : 0) | (x > 16384 ? 1 << 5 : 0) | (y > 16384 ? 1 << 6 : 0) | (x < -16384 ? 1 << 7 : 0);
 	}
 	const char* dpad = option("armpsx_analog_dpad");
-	const struct Pad* d = sioPlayer(psx, (int) port);
 	if (dpad && !strcmp(dpad, "On") && !(d->dualShock && d->analogMode) && !d->dualAnalog) {
 		int x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
 		int y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
@@ -1303,7 +1370,13 @@ static void readSticks(unsigned port, struct Pad* d) {
 		unsigned const stick = n ? RETRO_DEVICE_INDEX_ANALOG_LEFT : RETRO_DEVICE_INDEX_ANALOG_RIGHT;
 		int x = input_state_cb(port, RETRO_DEVICE_ANALOG, stick, RETRO_DEVICE_ID_ANALOG_X);
 		int y = input_state_cb(port, RETRO_DEVICE_ANALOG, stick, RETRO_DEVICE_ID_ANALOG_Y);
-		if (calibrate) stickCalibrate(port, stick, &x, &y);
+		if (n && controlSwap() && ((d->dualShock && d->analogMode) || d->dualAnalog)) {
+			// (Control Swap: the D-pad as the left stick pushed all the way)
+			x = (pressed(port, RETRO_DEVICE_ID_JOYPAD_RIGHT) - pressed(port, RETRO_DEVICE_ID_JOYPAD_LEFT)) * 32767;
+			y = (pressed(port, RETRO_DEVICE_ID_JOYPAD_DOWN) - pressed(port, RETRO_DEVICE_ID_JOYPAD_UP)) * 32767;
+		} else if (calibrate) {
+			stickCalibrate(port, stick, &x, &y);
+		}
 		d->axes[n][0] = axisByte(x);
 		d->axes[n][1] = axisByte(y);
 	}
@@ -1448,6 +1521,7 @@ static void padRumble(void) {
 
 void retro_run(void) {
 	input_poll_cb();
+	controlHotkeys();
 	for (unsigned port = 0; port < 8; port++) {
 		struct Pad* d = sioPlayer(psx, (int) port);
 		if (!d) break;
