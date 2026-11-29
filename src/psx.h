@@ -217,10 +217,13 @@ struct Psx {
 	bool dmaWriting;  // RAM's being written by DMA (or a state, or a cheat), not the CPU
 	uint32_t skipPc;  // the instruction the last skip was at, and the cycle it went to
 	int64_t skipAt;
-	uint8_t ram[RAM_MAX];
+	// (RAM, the BIOS and the scratchpad each start a page: the recompiler maps them, see psxCreate)
+	uint8_t ram[RAM_MAX] __attribute__((aligned(4096)));
 	uint32_t ramMask;  // RAM_SIZE - 1 (mirrored every 2 MB), or a development console's 8 MB less one
-	uint8_t bios[BIOS_SIZE];
-	uint8_t scratch[1024];
+	uint8_t bios[BIOS_SIZE] __attribute__((aligned(4096)));
+	uint8_t scratch[1024] __attribute__((aligned(4096)));
+	uint8_t scratchPage[3072];  // the rest of the scratchpad's page
+	int memFd;  // the file the state is in (shared memory the recompiler maps its parts of), or -1
 	uint32_t memControl[9], ramSize, cacheControl;
 	uint16_t iStat, iMask;
 	struct Dma dma;
@@ -299,6 +302,7 @@ static inline void stateBytes(struct SaveState* s, void* v, size_t n) {
 
 // psx.c
 struct Psx* psxCreate(void);
+void psxDestroy(struct Psx* p);
 int psxMode(const char* name);
 void psxPgxp(const char* modes);
 bool psxLoadBios(struct Psx* p, const char* path);

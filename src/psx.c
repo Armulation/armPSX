@@ -5,11 +5,56 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#if defined(__aarch64__) && defined(__linux__)
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include "psx.h"
 #include "pgxp/pgxp_main.h"
 
+static size_t psxBytes(void) {
+	return (sizeof(struct Psx) + 4095) & ~(size_t) 4095;
+}
+
+// The state in shared memory where the recompiler can map RAM, the BIOS and the scratchpad into the
+// guest's address space (PSX_FASTMEM=0 turns it off); otherwise plain memory.
+static struct Psx* psxAlloc(void) {
+#if defined(__aarch64__) && defined(__linux__)
+	const char* fast = getenv("PSX_FASTMEM");
+	int fd = fast && !strcmp(fast, "0") ? -1 : (int) syscall(SYS_memfd_create, "armpsx", 1u /* MFD_CLOEXEC */);
+	if (fd >= 0) {
+		void* m = ftruncate(fd, (off_t) psxBytes()) ? MAP_FAILED : mmap(NULL, psxBytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		if (m != MAP_FAILED) {
+			struct Psx* p = m;
+			p->memFd = fd;
+			return p;
+		}
+		close(fd);
+	}
+#endif
+	struct Psx* p = aligned_alloc(4096, psxBytes());
+	if (p) {
+		memset(p, 0, psxBytes());
+		p->memFd = -1;
+	}
+	return p;
+}
+
+void psxDestroy(struct Psx* p) {
+#if defined(__aarch64__) && defined(__linux__)
+	if (p->memFd >= 0) {
+		int fd = p->memFd;
+		munmap(p, psxBytes());
+		close(fd);
+		return;
+	}
+#endif
+	free(p);
+}
+
 struct Psx* psxCreate(void) {
-	struct Psx* p = calloc(1, sizeof *p);
+	struct Psx* p = psxAlloc();
 	GTE_Init();
 	PGXP_Init();
 	p->logCd = getenv("PSX_CDLOG") != NULL;

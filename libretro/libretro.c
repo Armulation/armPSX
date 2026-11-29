@@ -1242,7 +1242,7 @@ void retro_unload_game(void) {
 	jitFree(psx);
 	gpuFree(psx);
 	spuFree(psx);
-	free(psx);
+	psxDestroy(psx);
 	psx = NULL;
 	if (zipFolder[0]) zipRemove(zipFolder);
 	zipFolder[0] = 0;

@@ -7,6 +7,13 @@
 #include <string.h>
 #include <sys/mman.h>
 #include "psx.h"
+#if defined(__aarch64__) && defined(__linux__)
+#include <signal.h>
+#include <ucontext.h>
+#define FASTMEM 1
+#else
+#define FASTMEM 0
+#endif
 #include "pgxp/pgxp_main.h"
 
 // Native code for blocks of instructions the instruction cache holds. A block is compiled from the
@@ -97,7 +104,30 @@ struct Jit {
 	} loops[16];
 	int64_t idleCycles;
 	uint32_t idleEvents;
+	// The Fast mode's map of the guest's memory (FASTMEM): its physical addresses at fast (RAM and its
+	// mirrors, the scratchpad's page, the BIOS read only, nothing else), and before it fastCode, a byte
+	// for each 256 of them, set where codePage is (a store there goes the slow way). An access that
+	// faults (a device's register) has its instruction made a branch to its slow way: faultSite and
+	// faultStub hold where each access and its way are (arena offsets + 1, hashed), and pending
+	// those of the block being compiled until it's done.
+	uint8_t* fast;
+	uint8_t* fastCode;
+	uint32_t* faultSite;
+	uint32_t* faultStub;
+	uint32_t faults;
+	struct { uint8_t* site; uint8_t* stub; } pending[2 * BLOCK_MAX];
+	int pendingCount;
 };
+
+enum { FAST_SPACE = 0x20000000, FAST_CODE = FAST_SPACE >> CODE_SHIFT, FAULTS = 1 << 20 };
+
+// codePage's piece i, and its mirrors in the fast map.
+static void setCodePiece(struct Psx* p, uint32_t i, uint8_t v) {
+	struct Jit* j = p->jit;
+	p->codePage[i] = v;
+	if (!j || !j->fastCode) return;
+	for (uint32_t o = i << CODE_SHIFT; o < RAM_MAX; o += p->ramMask + 1) j->fastCode[o >> CODE_SHIFT] = v;
+}
 
 // What the compiler knows of the interpreter's state at a point in a block.
 struct State {
@@ -128,7 +158,8 @@ struct Cold {
 // An instruction's way to the interpreter when its fast path can't do it, compiled after the block's end.
 struct Slow {
 	uint8_t* sites[BLOCK_MAX * 2];
-	int count, i;
+	uint8_t* faults[2];  // its accesses through the fast map (FASTMEM), which a fault sends here
+	int count, faultCount, i;
 	bool after;
 	bool commit;  // the interpreter leaves the load in flight that the fast path wrote at once
 	struct State before;
@@ -435,6 +466,7 @@ static int boundFrom(struct Jit* j, struct Block* b, const bool* inl, int s, boo
 static uint8_t* jitEnterMiss(struct Psx* p, uint32_t pc);
 static uint8_t* jitLineMiss(struct Psx* p, struct Block* b, int k, int i);
 static uint8_t* jitLink(struct Psx* p, struct Block** slot, uint32_t pc);
+static void faultsCommit(struct Jit* j);
 
 #if defined(__x86_64__)
 #include "jit_x64.h"
@@ -656,6 +688,7 @@ static uint32_t writes(uint32_t instr) {
 static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* start, uint8_t* end, uint8_t* cold, uint8_t* coldEnd, uint8_t** hotEnd) {
 	struct Compile k;
 	k.late = false;
+	j->pendingCount = 0;
 	bBegin(&k, j, start, end);
 	k.coldP = cold;
 	k.coldEnd = coldEnd;
@@ -722,6 +755,7 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 			if (fallible(instr) && (!b->fast || readsCycles(instr))) stFlushCycles(&k);
 			struct State before = k.st;
 			k.slowCount = 0;
+			k.faultCount = 0;
 			k.cold.site = NULL;
 			int op = instr >> 26;
 			k.immediate = immediateLoad(b, i);
@@ -738,12 +772,14 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 				emitBranch(&k, a, instr, pending);
 			}
 			else emitAlu(&k, instr, pending);
-			if (k.slowCount || k.cold.site) {
+			if (k.slowCount || k.cold.site || k.faultCount) {
 				// The scratchpad and slow paths, after the block's end
 				struct Slow* d = &slow[slowCount++];
 				d->cold = k.cold;
 				memcpy(d->sites, k.slows, k.slowCount * sizeof *k.slows);
 				d->count = k.slowCount;
+				memcpy(d->faults, k.faults, k.faultCount * sizeof *k.faults);
+				d->faultCount = k.faultCount;
 				d->before = before;
 				d->i = i;
 				d->after = after;
@@ -774,6 +810,10 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		k.slowCount = d->count;
 		if (d->cold.site) bCold(&k, &d->cold);
 		bPatchSlows(&k);
+		for (int f = 0; f < d->faultCount; f++) {
+			j->pending[j->pendingCount].site = d->faults[f];
+			j->pending[j->pendingCount++].stub = bHere(&k);
+		}
 		k.st = d->before;
 		int pending = stClocked(&k, k.st.cycles);
 		stFlush(&k);
@@ -836,7 +876,7 @@ static void markCode(struct Psx* p, const struct Block* b) {
 	for (uint32_t w = start; w < start + (uint32_t) b->count; w++) {
 		uint32_t i = w & (TABLE_SIZE - 1);
 		j->code[i >> 6] |= (uint64_t) 1 << (i & 63);
-		p->codePage[i >> (CODE_SHIFT - 2)] = 1;
+		setCodePiece(p, i >> (CODE_SHIFT - 2), 1);
 	}
 }
 
@@ -857,7 +897,7 @@ static void newChunk(struct Jit* j) {
 static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, bool mayFlush) {
 	struct Cpu* c = &p->cpu;
 	j->hint = c->r;
-	if (j->blockCount == BLOCKS_MAX || j->used + 64 * 1024 > ARENA_SIZE) {
+	if (j->blockCount == BLOCKS_MAX || j->used + 64 * 1024 > ARENA_SIZE || j->faults > FAULTS / 2) {
 		if (!mayFlush) return NULL;
 		jitFlush(p);
 	}
@@ -916,6 +956,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 			}
 			flushCode(start, hotEnd);
 			flushCode(j->arena + j->cold, end);
+			faultsCommit(j);
 			j->hot = (size_t) (hotEnd - j->arena + 15) & ~(size_t) 15;
 			j->cold = (size_t) (end - j->arena + 15) & ~(size_t) 15;
 			b->body[version] = start;
@@ -931,6 +972,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 			return NULL;
 		}
 		flushCode(start, end);
+		faultsCommit(j);
 		j->used = (size_t) (end - j->arena + 15) & ~(size_t) 15;
 		b->body[version] = start;
 		b->end[version] = end;
@@ -1042,6 +1084,105 @@ static uint8_t* enterAt(struct Psx* p, struct Jit* j, uint32_t pc) {
 	return cpuIrqPending(p) ? j->leave : j->dispatch;
 }
 
+// The fast map's faults: the slow way for the access at site.
+static void faultsCommit(struct Jit* j) {
+	for (int i = 0; i < j->pendingCount && j->faultSite; i++) {
+		uint32_t key = (uint32_t) (j->pending[i].site - j->arena) + 1, h = (key * 2654435761u) >> 12;
+		while (j->faultSite[h & (FAULTS - 1)]) h++;
+		j->faultSite[h & (FAULTS - 1)] = key;
+		j->faultStub[h & (FAULTS - 1)] = (uint32_t) (j->pending[i].stub - j->arena);
+		j->faults++;
+	}
+	j->pendingCount = 0;
+}
+
+#if FASTMEM
+static struct Jit* faultJit;
+static struct sigaction faultOld[2];
+
+static uint8_t* faultStubAt(struct Jit* j, const uint8_t* site) {
+	uint32_t key = (uint32_t) (site - j->arena) + 1, h = (key * 2654435761u) >> 12;
+	for (; j->faultSite[h & (FAULTS - 1)]; h++) {
+		if (j->faultSite[h & (FAULTS - 1)] == key) return j->arena + j->faultStub[h & (FAULTS - 1)];
+	}
+	return NULL;
+}
+
+// A recompiled access that faulted (a device's register, or a write to the BIOS) becomes a branch to
+// its slow way, which runs at once; any other fault is whoever's was before.
+static void fastFault(int sig, siginfo_t* info, void* context) {
+	ucontext_t* uc = context;
+	struct Jit* j = faultJit;
+	uint8_t* pc = (uint8_t*) uc->uc_mcontext.pc;
+	if (j && pc >= j->arena && pc < j->arena + ARENA_SIZE) {
+		uint8_t* to = faultStubAt(j, pc);
+		if (to) {
+			uint32_t b = 0x14000000 | ((uint32_t) ((to - pc) >> 2) & 0x3FFFFFF);
+			memcpy(pc, &b, 4);
+			__builtin___clear_cache((char*) pc, (char*) pc + 4);
+			return;
+		}
+	}
+	struct sigaction* old = &faultOld[sig == SIGBUS];
+	if ((old->sa_flags & SA_SIGINFO) && old->sa_sigaction) {
+		old->sa_sigaction(sig, info, context);
+	} else if (!(old->sa_flags & SA_SIGINFO) && old->sa_handler != SIG_DFL && old->sa_handler != SIG_IGN) {
+		old->sa_handler(sig);
+	} else {
+		signal(sig, SIG_DFL);
+	}
+}
+
+// RAM at the fast map's start, mirrored to 8 MB.
+static bool fastMapRam(struct Psx* p, struct Jit* j) {
+	for (uint32_t o = 0; o < RAM_MAX; o += p->ramMask + 1) {
+		if (mmap(j->fast + o, p->ramMask + 1, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, p->memFd, (off_t) offsetof(struct Psx, ram)) == MAP_FAILED) return false;
+	}
+	memset(j->fastCode, 0, RAM_MAX >> CODE_SHIFT);
+	return true;
+}
+
+static void fastFree(struct Jit* j) {
+	if (j->fastCode) munmap(j->fastCode, FAST_CODE + FAST_SPACE);
+	free(j->faultSite);
+	free(j->faultStub);
+	j->fast = j->fastCode = NULL;
+	j->faultSite = j->faultStub = NULL;
+	if (faultJit == j) faultJit = NULL;
+}
+
+static void fastCreate(struct Psx* p, struct Jit* j) {
+	if (p->memFd < 0) return;
+	uint8_t* m = mmap(NULL, FAST_CODE + FAST_SPACE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (m == MAP_FAILED) return;
+	j->fastCode = m;
+	j->fast = m + FAST_CODE;
+	j->faultSite = calloc(FAULTS, sizeof *j->faultSite);
+	j->faultStub = calloc(FAULTS, sizeof *j->faultStub);
+	bool ok = j->faultSite && j->faultStub && !mprotect(j->fastCode, FAST_CODE, PROT_READ | PROT_WRITE) && fastMapRam(p, j) &&
+	          mmap(j->fast + 0x1F800000, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, p->memFd, (off_t) offsetof(struct Psx, scratch)) != MAP_FAILED &&
+	          mmap(j->fast + 0x1FC00000, BIOS_SIZE, PROT_READ, MAP_SHARED | MAP_FIXED, p->memFd, (off_t) offsetof(struct Psx, bios)) != MAP_FAILED;
+	if (!ok) {
+		fastFree(j);
+		return;
+	}
+	static bool installed;
+	if (!installed) {
+		struct sigaction sa;
+		memset(&sa, 0, sizeof sa);
+		sa.sa_sigaction = fastFault;
+		sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+		sigemptyset(&sa.sa_mask);
+		installed = !sigaction(SIGSEGV, &sa, &faultOld[0]) && !sigaction(SIGBUS, &sa, &faultOld[1]);
+	}
+	if (!installed) {
+		fastFree(j);
+		return;
+	}
+	faultJit = j;
+}
+#endif
+
 // RAM's pages: KUSEG, KSEG0 or KSEG1 below 8 MB, mirrored every 2 MB unless it's 8 MB.
 static void ramPages(struct Psx* p, struct Jit* j) {
 	for (int i = 0; j->pages && i < PAGES; i++) {
@@ -1057,6 +1198,9 @@ void jitRamSize(struct Psx* p) {
 	if (!j) return;
 	jitFlush(p);
 	ramPages(p, j);
+#if FASTMEM
+	if (j->fast && !fastMapRam(p, j)) fastFree(j);
+#endif
 }
 
 bool jitCreate(struct Psx* p) {
@@ -1075,6 +1219,9 @@ bool jitCreate(struct Psx* p) {
 		j->gteCost[i] = (int8_t) GTE_Instruction(0x4A000000 | i);
 	}
 	GTE_Power();
+#if FASTMEM
+	if (j->arena != MAP_FAILED && j->code) fastCreate(p, j);
+#endif
 	if (j->arena != MAP_FAILED && j->table && j->blocks) {
 		emitShared(p, j);
 		flushCode(j->arena, j->arena + j->used);
@@ -1094,6 +1241,9 @@ bool jitCreate(struct Psx* p) {
 void jitFree(struct Psx* p) {
 	struct Jit* j = p->jit;
 	if (!j) return;
+#if FASTMEM
+	fastFree(j);
+#endif
 	munmap(j->arena, ARENA_SIZE);
 	free(j->pages);
 	free(j->code);
@@ -1108,6 +1258,9 @@ void jitFlush(struct Psx* p) {
 	memset(j->table, 0, TABLE_SIZE * sizeof *j->table);
 	memset(p->codePage, 0, sizeof p->codePage);
 	memset(j->code, 0, TABLE_SIZE / 8);
+	if (j->fastCode) memset(j->fastCode, 0, RAM_MAX >> CODE_SHIFT);
+	if (j->faultSite) memset(j->faultSite, 0, FAULTS * sizeof *j->faultSite);
+	j->faults = 0;
 	j->blockCount = 0;
 	j->resumeBlock = NULL;
 	j->idleBlock = NULL;
@@ -1250,7 +1403,7 @@ void jitInvalidate(struct Psx* p, uint32_t offset) {
 	struct Jit* j = p->jit;
 	uint32_t word = (offset & p->ramMask) >> 2;
 	if (!j) {
-		p->codePage[word / PIECE] = 0;
+		setCodePiece(p, word / PIECE, 0);
 		return;
 	}
 	if (!(j->code[word >> 6] >> (word & 63) & 1)) return;
@@ -1276,7 +1429,7 @@ void jitInvalidate(struct Psx* p, uint32_t offset) {
 	}
 	for (uint32_t w = (word - back) & ~(PIECE - 1); w != ((word + ahead - 1) | (PIECE - 1)) + 1; w += PIECE) {
 		uint32_t i = w & (TABLE_SIZE - 1);
-		if (!(j->code[i >> 6] >> (i & 63) & (~(uint64_t) 0 >> (64 - PIECE)))) p->codePage[i / PIECE] = 0;
+		if (!(j->code[i >> 6] >> (i & 63) & (~(uint64_t) 0 >> (64 - PIECE)))) setCodePiece(p, i / PIECE, 0);
 	}
 	if (j->resumeBlock && j->resumeBlock->dead) j->resumeBlock = NULL;
 }

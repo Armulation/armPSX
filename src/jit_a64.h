@@ -110,6 +110,8 @@ struct Compile {
 	uint8_t* stubSites[BLOCK_MAX + 1];
 	uint8_t* slows[BLOCK_MAX * 2];
 	int slowCount;
+	uint8_t* faults[2];  // the instruction's accesses through the fast map
+	int faultCount;
 	struct Cold cold;
 	struct { uint8_t* site; uint8_t* cont; int i, k; struct State st; } lines[BLOCK_MAX / 4 + 2];
 	int lineCount;
@@ -923,6 +925,14 @@ static void emitLoad(struct Compile* k, uint32_t instr, int pending) {
 		loadPass(k, instr, pending, known - 1);
 		return;
 	}
+	if (k->fast && k->j->fast) {
+		// (through the fast map: misaligned accesses go on as the host does them)
+		address(k, instr, 1, pending);
+		aLogicImm(&k->e, A_AND_IMM, X9, X10, 0x1FFFFFFF);
+		k->faults[k->faultCount++] = k->e.p;
+		loadPass(k, instr, pending, 0);
+		return;
+	}
 	address(k, instr, width, pending);
 	uint8_t* otherSite;
 	bool scratch = blockHint(k, instr);
@@ -1009,6 +1019,24 @@ static void emitStore(struct Compile* k, uint32_t instr, int pending) {
 	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
 	int width = op == 0x2B ? 4 : op == 0x29 ? 2 : 1;
 	int known = knownAddress(k, instr, width);
+	if (!known && k->fast && k->j->fast) {
+		// (through the fast map; the load in flight commits after the store, which may fault first)
+		address(k, instr, 1, pending);
+		aLogicImm(e, A_AND_IMM, X9, X10, 0x1FFFFFFF);
+		if (k->codePages) {
+			aLsrImm(e, X0, X9, CODE_SHIFT);
+			aDpImm(e, A_SUB_IMM | W64, X1, X23, FAST_CODE);
+			aLdst(e, L_LDRB, X0, X1, X0, L_UXTW);
+			slowAt(k, aCbnz(e, X0, NULL));
+		}
+		int v = gprIn(k, X5, rt, pending);
+		stUses(k, rs);
+		stUses(k, rt);
+		k->faults[k->faultCount++] = e->p;
+		aLdst(e, width == 4 ? L_STR : width == 2 ? L_STRH : L_STRB, v, X23, X9, L_UXTW);
+		stCommit(k, pending);
+		return;
+	}
 	if (!known) address(k, instr, width, pending);
 	if (known == 1) {
 		codePageCheck(k);
@@ -1416,7 +1444,9 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	aMovX(&e, X19, X0);
 	aMovX(&e, X20, X1);
 	aLdrX(&e, X21, X19, OFF(cycles));
-	aAddImmX(&e, X23, X19, OFF(ram));
+	// (RAM, or the fast map whose start is RAM)
+	if (j->fast) aMovImm64(&e, X23, (uint64_t) (uintptr_t) j->fast);
+	else aAddImmX(&e, X23, X19, OFF(ram));
 	aMovImm64(&e, X24, (uint64_t) (uintptr_t) j->pages);
 	aAddImmX(&e, X25, X19, OFF(scratch));
 	aAddImmX(&e, X26, X19, OFF(cpu.absorb));

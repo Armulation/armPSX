@@ -41,6 +41,8 @@ struct Compile {
 	uint8_t* stubSites[BLOCK_MAX + 1];  // the check before instruction i that leaves near the limit
 	uint8_t* slows[BLOCK_MAX * 2];
 	int slowCount;
+	uint8_t* faults[2];  // (the fast map is AArch64's: none)
+	int faultCount;
 	struct Cold cold;
 	// Each new line's check, for its way out: where, what follows it, and the state there
 	struct { uint8_t* site; uint8_t* cont; int i, k; struct State st; } lines[BLOCK_MAX / 4 + 2];
