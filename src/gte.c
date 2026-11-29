@@ -690,29 +690,28 @@ uint32_t GTE_ReadDR(unsigned int which)
 }
 
 #define sign_x_to_s64(_bits, _value) (((int64_t)((uint64_t)(_value) << (64 - _bits))) >> (64 - _bits))
+// (A_MV, F and Lm_B: one unsigned range test for the usual value in range, then which way it's out)
 static inline int64_t A_MV(unsigned which, int64_t value)
 {
- if(value >= (1LL << 43))
-  FLAGS |= 1 << (30 - which);
-
- if(value < -(1LL << 43))
-  FLAGS |= 1 << (27 - which);
+ if((uint64_t)value + (1ULL << 43) >= (1ULL << 44))
+ {
+  if(value >= (1LL << 43))
+   FLAGS |= 1 << (30 - which);
+  else
+   FLAGS |= 1 << (27 - which);
+ }
 
  return sign_x_to_s64(44, value);
 }
 
 static inline int64_t F(int64_t value)
 {
- if(value < -2147483648LL)
+ if((uint64_t)value + 0x80000000ULL > 0xFFFFFFFFULL)
  {
-  // flag set here
-  FLAGS |= 1 << 15;
- }
-
- if(value > 2147483647LL)
- {
-  // flag set here
-  FLAGS |= 1 << 16;
+  if(value < -2147483648LL)
+   FLAGS |= 1 << 15;
+  else
+   FLAGS |= 1 << 16;
  }
  return(value);
 }
@@ -720,20 +719,12 @@ static inline int64_t F(int64_t value)
 
 static inline int16_t Lm_B(unsigned int which, int32_t value, int lm)
 {
- int32_t tmp = lm << 15;
+ int32_t low = -32768 + (lm << 15);
 
- if(value < (-32768 + tmp))
+ if((uint32_t)value - (uint32_t)low > (uint32_t)(32767 - low))
  {
-  // set flag here
   FLAGS |= 1 << (24 - which);
-  value = -32768 + tmp;
- }
-
- if(value > 32767)
- {
-  // Set flag here
-  FLAGS |= 1 << (24 - which);
-  value = 32767;
+  value = value < low ? low : 32767;
  }
 
  return(value);
