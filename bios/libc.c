@@ -145,12 +145,16 @@ char* strrchr(const char* s, int c) {
 	}
 }
 
-// (an empty string isn't found)
+// (an empty string isn't found; after a partial match the search goes on one past where it failed,
+// missing some matches as on a console)
 char* strstr(const char* s, const char* w) {
 	if (!s || !w || !*w) return NULL;
-	size_t n = strlen(w);
-	for (; *s; s++) {
-		if (!strncmp(s, w, n)) return (char*) s;
+	while (*s) {
+		size_t k = 0;
+		while (w[k] && s[k] == w[k]) k++;
+		if (!w[k]) return (char*) s;
+		if (!s[k]) return NULL;
+		s += k + 1;
 	}
 	return NULL;
 }
