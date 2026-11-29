@@ -1165,6 +1165,17 @@ static bool gteWriteData(struct Emitter* e, int value, int reg) {
 	return true;
 }
 
+static bool gteWriteControl(struct Emitter* e, int value, int reg) {
+	void* second;
+	uint32_t* place = GTE_ControlPlace(reg, &second);
+	if (!place) return false;
+	aMovImm64(e, X1, (uint64_t) (uintptr_t) place);
+	aStr(e, value, X1, 0);
+	aMovImm64(e, X1, (uint64_t) (uintptr_t) second);
+	aStr(e, value, X1, 0);
+	return true;
+}
+
 static bool gteReadData(struct Emitter* e, int dst, int reg) {
 	int how;
 	void* place = GTE_DataPlace(reg, false, &how);
@@ -1270,7 +1281,7 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 	aLdrX(e, X0, X19, OFF(cpu.gteDone));
 	aCmpX(e, X21, X0);
 	aCselX(e, X21, X0, X21, C_LT);
-	if (rs == 4 && gteWriteData(e, X5, rd))
+	if (rs == 4 ? gteWriteData(e, X5, rd) : gteWriteControl(e, X5, rd))
 		return;
 	cacheFlush(k);
 	movI(e, X0, rd);

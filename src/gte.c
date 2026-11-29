@@ -510,6 +510,21 @@ void GTE_WriteDR(unsigned int which, uint32_t value)
  }
 }
 
+// Where the recompiler can write control register `which` with two stores of the word as it is: the
+// register itself (the return value) and the matrix, vector or value GTE_Instruction reads (*second).
+// NULL: GTE_WriteCR does more.
+uint32_t* GTE_ControlPlace(unsigned int which, void** second)
+{
+ which &= 0x1F;
+ if(which < 24 && (which & 7) != 4)
+  *second = (which & 7) >= 5 ? (void*)&CRVectors.All[which >> 3][(which & 7) - 5] : (void*)&Matrices.Raw[which >> 3][which & 7];
+ else if(which == 24 || which == 25 || which == 28)
+  *second = which == 24 ? (void*)&OFX : which == 25 ? (void*)&OFY : (void*)&DQB;
+ else
+  return NULL;
+ return &CR[which];
+}
+
 // Where the recompiler can move data register `which` to or from with one load or store, and how
 // (*how): the word as it is, or a halfword read sign- or zero-extended and written cut short; data
 // register 14 is written to two places a word apart. NULL: GTE_ReadDR or GTE_WriteDR does more.
