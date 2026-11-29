@@ -240,12 +240,24 @@ static bool lateBranch(struct Block* b, const bool* inl, int i, int pending) {
 	uint32_t instr = b->words[i];
 	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
 	if (!b->fast || !b->delay || i != b->count - 2 || !inl[i + 1]) return false;
+	if (op == 0x02 || op == 0x03) return true;
 	if (op != 0x01 && (op < 0x04 || op > 0x07)) return false;
 	if (op == 0x01 && (rt & 0x1E) == 0x10) return false;
 	bool two = op == 0x04 || op == 0x05;
 	if (pending == DYNAMIC || pending == rs || (two && pending == rt)) return false;
 	int w = written(b->words[i + 1]);
 	return !w || (w != rs && !(two && w == rt));
+}
+
+// The Fast mode: whether the block's conditional branch at i, not late, can keep which way it goes
+// (taken or not) in a host register over its compiled delay slot, which calls no C on its way.
+static bool flagBranch(struct Block* b, const bool* inl, int i) {
+	uint32_t instr = b->words[i], slot = b->words[i + 1];
+	int op = instr >> 26, rt = instr >> 16 & 31, sop = slot >> 26, fn = slot & 63;
+	if (!b->fast || !b->delay || i != b->count - 2 || !inl[i + 1]) return false;
+	if (op != 0x01 && (op < 0x04 || op > 0x07)) return false;
+	if (op == 0x01 && (rt & 0x1E) == 0x10) return false;
+	return sop != 0x12 && sop != 0x32 && sop != 0x3A && !(sop == 0 && fn >= 0x10 && fn <= 0x1B);
 }
 
 // The registers an instruction idleLoop allows reads.
@@ -772,6 +784,7 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 			else if (op == 0x12) emitGte(&k, instr, pending);
 			else if (kind(instr) == 2) {
 				k.late = lateBranch(b, inl, i, pending);
+				k.flag = !k.late && flagBranch(b, inl, i);
 				emitBranch(&k, a, instr, pending);
 			}
 			else emitAlu(&k, instr, pending);

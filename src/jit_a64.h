@@ -98,6 +98,7 @@ struct Compile {
 	bool balanced;
 	bool immediate;
 	bool late;  // the block's conditional branch is decided at its end (jit.c's lateBranch)
+	bool flag;  // or before its delay slot, which way kept in w12 (jit.c's flagBranch)
 	// The Fast and Balanced modes: the guest registers known to hold value[r] here (jit.c's stKnown)
 	uint32_t known, value[32];
 	// The GTE known usable here (cop2Usable), and whether this version may know it (not the careful
@@ -112,6 +113,8 @@ struct Compile {
 	int slowCount;
 	uint8_t* faults[2];  // the instruction's accesses through the fast map
 	int faultCount;
+	uint8_t* limitSite;  // the Fast block's one check of the limit before its branch, and its ways out
+	uint8_t* limitTo[2];
 	bool batchLoad;  // a load's cycles go with the block's others (the fast map's, with no other way back)
 	struct Cold cold;
 	struct { uint8_t* site; uint8_t* cont; int i, k; struct State st; } lines[BLOCK_MAX / 4 + 2];
@@ -175,10 +178,23 @@ static void bSlowBegin(struct Compile* k, const struct Block* b, int i) {
 	if (k->late && i == b->count - 1) {
 		uint32_t pc = b->pc + 4 * (b->count - 2), instr = b->words[b->count - 2];
 		uint32_t after = pc + 8, target = pc + 4 + ((uint32_t) (int32_t) (int16_t) instr << 2);
+		if ((instr >> 26) == 0x02 || (instr >> 26) == 0x03) {
+			storeWordI(&k->e, OFF(cpu.next), ((pc + 4) & 0xF0000000) | (instr & 0x3FFFFFF) << 2);
+			return;
+		}
 		int cc = branchCompare(k, instr, NO_LOAD);
 		movI(&k->e, X0, after);
 		movI(&k->e, X1, target);
 		aCsel(&k->e, X0, X1, X0, cc);
+		aStr(&k->e, X0, X19, OFF(cpu.next));
+	}
+	if (k->flag && i == b->count - 1) {
+		uint32_t pc = b->pc + 4 * (b->count - 2), instr = b->words[b->count - 2];
+		uint32_t after = pc + 8, target = pc + 4 + ((uint32_t) (int32_t) (int16_t) instr << 2);
+		movI(&k->e, X0, after);
+		movI(&k->e, X1, target);
+		aCmpImm(&k->e, X12, 0);
+		aCsel(&k->e, X0, X1, X0, C_NE);
 		aStr(&k->e, X0, X19, OFF(cpu.next));
 	}
 }
@@ -583,6 +599,14 @@ static void linkFast(struct Compile* k, struct Block* b, int s, uint32_t pc) {
 
 static void bEndExits(struct Compile* k, struct Block* b, int version);
 
+// linkFast past the limit's check, which came before (the out of the block's end after its own).
+static void linkThrough(struct Compile* k, struct Block* b, int s, uint32_t pc) {
+	struct Emitter* e = &k->e;
+	b->exitSite[s] = aB(e, NULL);
+	patchHere(e, b->exitSite[s]);
+	k->outs[k->outCount++] = (struct Out) { NULL, aB(e, NULL), s, pc };
+}
+
 // Code from here on goes to the cold part, away from the code that runs.
 static void bColdBegin(struct Compile* k) {
 	if (!k->coldP || k->hotEnd) return;
@@ -597,11 +621,34 @@ static void bColdBegin(struct Compile* k) {
 static void bEnd(struct Compile* k, struct Block* b, int version) {
 	struct Emitter* e = &k->e;
 	k->outCount = 0;
+	k->limitSite = NULL;
 	bEndExits(k, b, version);
 	if (k->fast) bColdBegin(k);
+	if (k->limitSite) {
+		// The limit came before the block's branch: its way out decides the branch again
+		patchHere(e, k->limitSite);
+		const struct Block* bb = b;
+		uint32_t pc = bb->pc + 4 * (bb->count - 2), instr = bb->words[bb->count - 2];
+		uint32_t target = pc + 4 + ((uint32_t) (int32_t) (int16_t) instr << 2);
+		int cc;
+		if (k->late) {
+			cc = branchCompare(k, instr, NO_LOAD);
+		} else if (k->flag) {
+			aCmpImm(e, X12, 0);
+			cc = C_NE;
+		} else {
+			aLdr(e, X0, X19, OFF(cpu.next));
+			movI(e, X1, target);
+			aCmp(e, X0, X1);
+			cc = C_EQ;
+		}
+		k->limitTo[0] = aBcond(e, cc, NULL);
+		k->limitTo[1] = aB(e, NULL);
+	}
 	for (int i = 0; i < k->outCount; i++) {
 		const struct Out* o = &k->outs[i];
-		patchHere(e, o->store);
+		if (k->limitSite && k->limitTo[o->s]) patchHere(e, k->limitTo[o->s]);
+		if (o->store) patchHere(e, o->store);
 		patchHere(e, o->site);
 		storeWordI(e, OFF(cpu.pc), o->pc);
 		storeWordI(e, OFF(cpu.next), o->pc + 4);
@@ -634,23 +681,36 @@ static void bEndExits(struct Compile* k, struct Block* b, int version) {
 			linkFast(k, b, 0, ((pc + 4) & 0xF0000000) | (instr & 0x3FFFFFF) << 2);
 		} else if (target == after) {
 			linkFast(k, b, 0, target);
-		} else if (k->late) {
-			uint8_t* other = aBcond(e, branchCompare(k, instr, NO_LOAD) ^ 1, NULL);
-			idleRound(k, b);
-			if (target <= pc) loopRound(k, b);
-			linkFast(k, b, 0, target);
-			patchHere(e, other);
-			linkFast(k, b, 1, after);
 		} else {
-			aLdr(e, X0, X19, OFF(cpu.next));
-			movI(e, X1, target);
-			aCmp(e, X0, X1);
-			uint8_t* other = aBcond(e, C_NE, NULL);
+			// (the limit once for both ways, unless the way taken goes round a loop, whose looks come
+			// before the limit's as they would on their own)
+			bool rounds = b->idle || (target <= pc && !k->balanced);
+			if (!rounds) {
+				aCmpX(e, X21, X22);
+				k->limitSite = aBcond(e, C_GE, NULL);
+			}
+			uint8_t* other;
+			if (k->late) {
+				other = aBcond(e, branchCompare(k, instr, NO_LOAD) ^ 1, NULL);
+			} else if (k->flag) {
+				other = aCbz(e, X12, NULL);
+			} else {
+				aLdr(e, X0, X19, OFF(cpu.next));
+				movI(e, X1, target);
+				aCmp(e, X0, X1);
+				other = aBcond(e, C_NE, NULL);
+			}
 			idleRound(k, b);
 			if (target <= pc) loopRound(k, b);
-			linkFast(k, b, 0, target);
-			patchHere(e, other);
-			linkFast(k, b, 1, after);
+			if (rounds) {
+				linkFast(k, b, 0, target);
+				patchHere(e, other);
+				linkFast(k, b, 1, after);
+			} else {
+				linkThrough(k, b, 0, target);
+				patchHere(e, other);
+				linkThrough(k, b, 1, after);
+			}
 		}
 		return;
 	}
@@ -1277,7 +1337,8 @@ static void emitBranch(struct Compile* k, uint32_t pc, uint32_t instr, int pendi
 		if (op == 0x03) stUses(k, 31);
 		stCommit(k, pending);
 		if (op == 0x03) setGprI(k, 31, after);
-		storeWordI(e, OFF(cpu.next), jump);
+		// (a late jump's way on is the block's link; its delay slot's slow way stores it)
+		if (!k->late) storeWordI(e, OFF(cpu.next), jump);
 		return;
 	}
 	if (op == 0x00) {
@@ -1312,6 +1373,10 @@ static void emitBranch(struct Compile* k, uint32_t pc, uint32_t instr, int pendi
 	} else {
 		aCmp(e, a, ZR);
 		cc = op == 0x06 ? C_LE : op == 0x07 ? C_GT : (rt & 1) ? C_PL : C_MI;
+	}
+	if (k->flag) {
+		aCset(e, X12, cc);
+		return;
 	}
 	movI(e, X0, after);
 	movI(e, X1, target);

@@ -26,7 +26,7 @@ struct Compile {
 	bool fast;  // the Fast or Balanced mode: no ReadAbsorb or instruction cache timing
 	bool balanced;  // the Balanced mode: the multiplier's waits as well
 	bool immediate;  // the Fast mode: this load writes its register at once (the next instruction doesn't read it)
-	bool late;  // (unused here: the AArch64 backend decides such a block's branch at its end)
+	bool late, flag;  // (unused here: the AArch64 backend decides such a block's branch at its end)
 	uint32_t known, value[32];  // (unused here: jit.c's stKnown, for the AArch64 backend)
 	// The GTE known usable here (cop2Usable), and whether this version may know it (not the careful
 	// one, which is entered at any instruction)
