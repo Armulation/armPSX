@@ -80,7 +80,6 @@ static inline int16_t sign_10_to_s16(uint16_t v) { return (int16_t) (v << 6) >> 
 static inline int32_t sign_x_to_s32(int bits, uint32_t v) { return (int32_t) (v << (32 - bits)) >> (32 - bits); }
 
 static int32_t ClockCounter;
-static int32_t ClockCap = 128;  // the Fast mode's: the MDEC decodes as fast as its words come
 static unsigned MDRPhase;
 static struct Fifo InFIFO;
 static struct Fifo OutFIFO;
@@ -511,11 +510,11 @@ void MDEC_Run(int32_t clocks)
 
  ClockCounter += clocks;
 
- if(ClockCounter > ClockCap)
+ if(ClockCounter > 128)
  {
   //if(MDRPhase != 0)
   // printf("SNORT: %d\n", ClockCounter);
-  ClockCounter = ClockCap;
+  ClockCounter = 128;
  }
 
  switch(MDRPhase + MDRPhaseBias)
@@ -799,12 +798,6 @@ void mdecClock(struct Psx* p, void (*step)(struct Psx*)) {
  int64_t elapsed = p->cycles - mdecLast;
  mdecLast = p->cycles;
  if (elapsed > 1 << 20) elapsed = 1 << 20;
- ClockCap = p->mode == MODE_FAST ? 1 << 20 : 128;
- if (p->mode == MODE_FAST) {
-  if (elapsed > 0) MDEC_Run((int32_t) elapsed);
-  if (step) step(p);
-  return;
- }
  // Waiting for a command with none in, the MDEC only fills its clock counter: one call does that as well as many
  if (!step && !InCommand && !InFIFO.count) {
   if (elapsed > 0) MDEC_Run((int32_t) elapsed);
