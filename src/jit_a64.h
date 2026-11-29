@@ -932,6 +932,77 @@ static void emitLoad(struct Compile* k, uint32_t instr, int pending) {
 	coldHere(k, COLD_LOAD | (scratch ? COLD_RAM : 0), otherSite, instr, pending, start);
 }
 
+// The Fast mode's LWL, LWR, SWL and SWR in RAM or the scratchpad: the aligned word with the register merged in (as
+// cpu.c's; a load's merge takes the load in flight to its register, which instruction 0 can't know).
+static void emitUnaligned(struct Compile* k, uint32_t instr, int pending) {
+	struct Emitter* e = &k->e;
+	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
+	address(k, instr, 1, pending);
+	// (x11 = the word, in RAM or the scratchpad)
+	uint8_t* other;
+	ramOffset(k, &other);
+	if (op >= 0x28) codePageCheck(k);
+	aLogicImm(e, A_AND_IMM, X9, X9, ~3u);
+	aDp(e, A_ADD | W64, X11, X23, X9, S_LSL, 0);
+	if (op < 0x28) aDpImm(e, A_ADD_IMM | W64, X21, X21, 5);
+	uint8_t* join = aB(e, NULL);
+	patchHere(e, other);
+	scratchOffset(k);
+	aLogicImm(e, A_AND_IMM, X9, X9, ~3u);
+	aDp(e, A_ADD | W64, X11, X25, X9, S_LSL, 0);
+	patchHere(e, join);
+	aLdr(e, X5, X11, 0);
+	aUbfx(e, X2, X10, 0, 2);
+	aLslImm(e, X2, X2, 3);
+	movI(e, X4, 24);
+	aDp(e, A_SUB, X4, X4, X2, S_LSL, 0);
+	if (op >= 0x28) {
+		int t = gprIn(k, X6, rt, pending);
+		stUses(k, rs);
+		stUses(k, rt);
+		stCommit(k, pending);
+		if (op == 0x2A) {
+			// (bytes 0 to k take the register's top k + 1)
+			movI(e, X3, 0xFFFFFF00);
+			aDp(e, A_LSLV, X3, X3, X2, S_LSL, 0);
+			aDp(e, A_LSRV, X4, t, X4, S_LSL, 0);
+		} else {
+			// (bytes k to 3 take its low 4 - k)
+			movI(e, X3, 0x00FFFFFF);
+			aDp(e, A_LSRV, X3, X3, X4, S_LSL, 0);
+			aDp(e, A_LSLV, X4, t, X2, S_LSL, 0);
+		}
+		aDp(e, A_AND, X5, X5, X3, S_LSL, 0);
+		aDp(e, A_ORR, X5, X5, X4, S_LSL, 0);
+		aStr(e, X5, X11, 0);
+		return;
+	}
+	int v;
+	stUses(k, rs);
+	if (pending == rt) {
+		aLdr(e, X6, X19, OFF(cpu.ldValue));
+		v = X6;
+	} else {
+		v = gprIn(k, X6, rt, pending);
+	}
+	stCommit(k, cancelSame(k, pending, rt));
+	if (op == 0x22) {
+		movI(e, X3, 0x00FFFFFF);
+		aDp(e, A_LSRV, X3, X3, X2, S_LSL, 0);
+		aDp(e, A_AND, X3, v, X3, S_LSL, 0);
+		aDp(e, A_LSLV, X5, X5, X4, S_LSL, 0);
+	} else {
+		movI(e, X3, 0xFFFFFFFF);
+		aDp(e, A_LSRV, X3, X3, X2, S_LSL, 0);
+		aDp(e, A_BIC, X3, v, X3, S_LSL, 0);
+		aDp(e, A_LSRV, X5, X5, X2, S_LSL, 0);
+	}
+	aDp(e, A_ORR, X5, X5, X3, S_LSL, 0);
+	stBeginRead(k);
+	aStr(e, X5, X19, OFF(cpu.ldValue));
+	storeWordI(e, OFF(cpu.ldReg), rt);
+}
+
 static void emitStore(struct Compile* k, uint32_t instr, int pending) {
 	struct Emitter* e = &k->e;
 	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
