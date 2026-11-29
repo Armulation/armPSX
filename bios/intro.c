@@ -13,7 +13,7 @@
 #define SPU16(a) REG16(0xbf801c00 + (a))
 
 enum { FRAMES = 480, FADE_IN = 6, SHOWN = 180, REVEAL = 195, FADE_OUT = 390, HIDDEN = 438 };
-// ARMPSX grey (LEVEL of the texture's greys, of 128), "Open BIOS" white, a band every BAND_FRAMES,
+// ARMPSX white, "Open BIOS" grey (LEVEL of the texture's greys, of 128), a band every BAND_FRAMES,
 // each brightening over BAND_FADE.
 enum { LEVEL = 80, BAND = 6, BAND_FRAMES = 2, BAND_FADE = 8, GAP = 10 };
 // ARM comes down and PSX up as they fade in, DRIFT pixels each, meeting as the chord arrives.
@@ -235,7 +235,7 @@ static void draw(int f) {
 	int left = (320 - LOGO_INK) / 2;
 	for (int pass = 0; pass < 2; pass++) {
 		// (a texel's 31 of 31 times 0x84 comes to 1)
-		uint32_t colour = pass ? (level * LEVEL >> 7) * 0x010101 : dim(dim(BOTH, (blue + bloom) * 0x84 >> 8), level);
+		uint32_t colour = pass ? level * 0x010101 : dim(dim(BOTH, (blue + bloom) * 0x84 >> 8), level);
 		blend(pass ? 1 : 2);
 		sprite(0x66, colour, left, TOP - drift, 0, 0, LOGO_SPLIT, LOGO_H);
 		sprite(0x66, colour, left + LOGO_SPLIT, TOP + drift, LOGO_SPLIT, 0, LOGO_W - LOGO_SPLIT, LOGO_H);
@@ -245,7 +245,7 @@ static void draw(int f) {
 		if (t <= 0) break;
 		uint32_t band = t >= BAND_FADE ? 128 : ease(t, BAND_FADE);
 		int w = SUB_W - b * BAND < BAND ? SUB_W - b * BAND : BAND;
-		sprite(0x64, (band * level >> 7) * 0x010101, (320 - SUB_W) / 2 + b * BAND, SUB_TOP, b * BAND, SUB_Y, w, SUB_H);
+		sprite(0x64, ((band * level >> 7) * LEVEL >> 7) * 0x010101, (320 - SUB_W) / 2 + b * BAND, SUB_TOP, b * BAND, SUB_Y, w, SUB_H);
 	}
 }
 
