@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 // lrshot core game frames: runs a libretro core headless. LR_SHOTS=prefix LR_AT=f,f saves pictures,
 // LR_RAM=prefix saves system RAM at the same frames, LR_OPT="key=value;key=value" sets options,
-// SYSDIR is the system (BIOS) folder.
+// SYSDIR is the system (BIOS) folder. A core asking for OpenGL ES gets a context without a window
+// (EGL's surfaceless platform, libEGL loaded at run time); the time counts until its GPU is done.
 #include <dlfcn.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -11,6 +12,108 @@
 #include <string.h>
 #include <time.h>
 #include "libretro.h"
+
+// ---- OpenGL ES for cores that render with it (RETRO_ENVIRONMENT_SET_HW_RENDER)
+
+typedef void* EGLDisplay;
+typedef void* EGLConfig;
+typedef void* EGLContext;
+enum {
+	EGL_PLATFORM_SURFACELESS_MESA = 0x31DD, EGL_SURFACE_TYPE = 0x3033, EGL_PBUFFER_BIT = 1, EGL_RENDERABLE_TYPE = 0x3040, EGL_OPENGL_ES3_BIT = 0x40, EGL_NONE = 0x3038,
+	EGL_OPENGL_ES_API = 0x30A0, EGL_CONTEXT_MAJOR_VERSION = 0x3098, EGL_CONTEXT_MINOR_VERSION = 0x30FB,
+	GL_FRAMEBUFFER = 0x8D40, GL_TEXTURE_2D = 0x0DE1, GL_RGBA = 0x1908, GL_RGBA8 = 0x8058, GL_UNSIGNED_BYTE = 0x1401,
+	GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_RENDERBUFFER = 0x8D41, GL_DEPTH24_STENCIL8 = 0x88F0, GL_DEPTH_STENCIL_ATTACHMENT = 0x821A,
+	GL_PACK_ALIGNMENT = 0x0D05, GL_READ_FRAMEBUFFER = 0x8CA8,
+};
+static struct {
+	void* (*eglGetProcAddress)(const char*);
+	EGLDisplay (*eglGetPlatformDisplayEXT)(unsigned, void*, const int*);
+	EGLDisplay (*eglGetDisplay)(void*);
+	unsigned (*eglInitialize)(EGLDisplay, int*, int*);
+	unsigned (*eglBindAPI)(unsigned);
+	unsigned (*eglChooseConfig)(EGLDisplay, const int*, EGLConfig*, int, int*);
+	EGLContext (*eglCreateContext)(EGLDisplay, EGLConfig, EGLContext, const int*);
+	unsigned (*eglMakeCurrent)(EGLDisplay, void*, void*, EGLContext);
+	void (*glGenFramebuffers)(int, unsigned*);
+	void (*glBindFramebuffer)(unsigned, unsigned);
+	void (*glGenTextures)(int, unsigned*);
+	void (*glBindTexture)(unsigned, unsigned);
+	void (*glTexImage2D)(unsigned, int, int, int, int, int, unsigned, unsigned, const void*);
+	void (*glFramebufferTexture2D)(unsigned, unsigned, unsigned, unsigned, int);
+	void (*glGenRenderbuffers)(int, unsigned*);
+	void (*glBindRenderbuffer)(unsigned, unsigned);
+	void (*glRenderbufferStorage)(unsigned, unsigned, int, int);
+	void (*glFramebufferRenderbuffer)(unsigned, unsigned, unsigned, unsigned);
+	void (*glPixelStorei)(unsigned, int);
+	void (*glReadPixels)(int, int, int, int, unsigned, unsigned, void*);
+	void (*glFinish)(void);
+} gl;
+static struct retro_hw_render_callback hw;
+static bool hwOn;
+static unsigned hwFramebuffer;
+
+static uintptr_t hwCurrentFramebuffer(void) {
+	return hwFramebuffer;
+}
+
+static void *libEgl, *libGles;
+
+// A function from libEGL or libGLESv2 itself, else as eglGetProcAddress has it (NVIDIA's gives only extensions).
+static void* glFunction(const char* name) {
+	void* f = libGles ? dlsym(libGles, name) : NULL;
+	if (!f) f = dlsym(libEgl, name);
+	return f ? f : gl.eglGetProcAddress(name);
+}
+
+static retro_proc_address_t hwProc(const char* name) {
+	return (retro_proc_address_t) glFunction(name);
+}
+
+// A GLES 3 context (what a core asking for GLES 2, 3 or a 3.x version gets), current on this thread.
+static bool hwContext(void) {
+	libEgl = dlopen("libEGL.so.1", RTLD_NOW);
+	libGles = dlopen("libGLESv2.so.2", RTLD_NOW);
+	if (!libEgl || !(*(void**) &gl.eglGetProcAddress = dlsym(libEgl, "eglGetProcAddress"))) return false;
+#define EGL(name) (*(void**) &gl.name = glFunction(#name), gl.name != NULL)
+	if (!(EGL(eglGetDisplay) && EGL(eglInitialize) && EGL(eglBindAPI) && EGL(eglChooseConfig) && EGL(eglCreateContext) &&
+	      EGL(eglMakeCurrent))) return false;
+	// (Mesa's surfaceless platform, else the default display, as NVIDIA's EGL has it)
+	EGLDisplay d = EGL(eglGetPlatformDisplayEXT) ? gl.eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, NULL, NULL) : NULL;
+	if (!d || !gl.eglInitialize(d, NULL, NULL)) {
+		d = gl.eglGetDisplay(NULL);
+		if (!d || !gl.eglInitialize(d, NULL, NULL)) return false;
+	}
+	const int config[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE };
+	int major = hw.context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION ? (int) hw.version_major : 3;
+	int minor = hw.context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION ? (int) hw.version_minor : 0;
+	const int context[] = { EGL_CONTEXT_MAJOR_VERSION, major, EGL_CONTEXT_MINOR_VERSION, minor, EGL_NONE };
+	EGLConfig c;
+	int n = 0;
+	if (!gl.eglBindAPI(EGL_OPENGL_ES_API) || !gl.eglChooseConfig(d, config, &c, 1, &n) || !n) return false;
+	EGLContext ctx = gl.eglCreateContext(d, c, NULL, context);
+	if (!ctx || !gl.eglMakeCurrent(d, NULL, NULL, ctx)) return false;
+	return EGL(glGenFramebuffers) && EGL(glBindFramebuffer) && EGL(glGenTextures) && EGL(glBindTexture) && EGL(glTexImage2D) &&
+	       EGL(glFramebufferTexture2D) && EGL(glGenRenderbuffers) && EGL(glBindRenderbuffer) && EGL(glRenderbufferStorage) &&
+	       EGL(glFramebufferRenderbuffer) && EGL(glPixelStorei) && EGL(glReadPixels) && EGL(glFinish);
+}
+
+// The framebuffer the core draws into, as big as its largest picture.
+static void hwFramebufferMake(unsigned w, unsigned h) {
+	unsigned t;
+	gl.glGenTextures(1, &t);
+	gl.glBindTexture(GL_TEXTURE_2D, t);
+	gl.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (int) w, (int) h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	gl.glGenFramebuffers(1, &hwFramebuffer);
+	gl.glBindFramebuffer(GL_FRAMEBUFFER, hwFramebuffer);
+	gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
+	if (hw.depth || hw.stencil) {
+		unsigned r;
+		gl.glGenRenderbuffers(1, &r);
+		gl.glBindRenderbuffer(GL_RENDERBUFFER, r);
+		gl.glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (int) w, (int) h);
+		gl.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, r);
+	}
+}
 
 static unsigned frame;
 static const char* sysdir;
@@ -60,6 +163,17 @@ static bool env(unsigned cmd, void* data) {
 	case RETRO_ENVIRONMENT_GET_CAN_DUPE:
 		*(bool*) data = true;
 		return true;
+	case RETRO_ENVIRONMENT_SET_HW_RENDER: {
+		struct retro_hw_render_callback* h = data;
+		if (getenv("LR_NOGL") || (h->context_type != RETRO_HW_CONTEXT_OPENGLES2 && h->context_type != RETRO_HW_CONTEXT_OPENGLES3 &&
+		                          h->context_type != RETRO_HW_CONTEXT_OPENGLES_VERSION)) return false;
+		h->get_current_framebuffer = hwCurrentFramebuffer;
+		h->get_proc_address = hwProc;
+		hw = *h;
+		// (made now, so that a version the GPU hasn't is refused and the core asks for another)
+		hwOn = hwContext();
+		return hwOn;
+	}
 	}
 	return false;
 }
@@ -71,6 +185,13 @@ static uint8_t* copy;
 
 static void video(const void* d, unsigned w, unsigned h, size_t pitch) {
 	if (!d) return;
+	if (d == RETRO_HW_FRAME_BUFFER_VALID) {
+		// (read back only when a picture is to be saved: see hwRead)
+		lastW = w;
+		lastH = h;
+		lastFrame = NULL;
+		return;
+	}
 	// LR_NOCOPY=1: the picture isn't copied, as a frontend would (to time the core alone)
 	static int noCopy = -1;
 	if (noCopy < 0) noCopy = getenv("LR_NOCOPY") != NULL;
@@ -83,7 +204,26 @@ static void video(const void* d, unsigned w, unsigned h, size_t pitch) {
 	lastPitch = pitch;
 }
 
+// The core's last picture from its framebuffer, as XRGB8888 rows top first.
+static void hwRead(void) {
+	if (!copy) copy = malloc(4096 * 2048 * 4);
+	uint8_t* rgba = malloc((size_t) lastW * lastH * 4);
+	gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, hwFramebuffer);
+	gl.glPixelStorei(GL_PACK_ALIGNMENT, 1);
+	gl.glReadPixels(0, 0, (int) lastW, (int) lastH, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+	for (unsigned y = 0; y < lastH; y++) {
+		const uint8_t* from = rgba + (size_t) (hw.bottom_left_origin ? lastH - 1 - y : y) * lastW * 4;
+		uint32_t* to = (uint32_t*) (copy + (size_t) y * lastW * 4);
+		for (unsigned x = 0; x < lastW; x++) to[x] = (uint32_t) from[x * 4] << 16 | (uint32_t) from[x * 4 + 1] << 8 | from[x * 4 + 2];
+	}
+	free(rgba);
+	lastFrame = copy;
+	lastPitch = lastW * 4;
+	format = RETRO_PIXEL_FORMAT_XRGB8888;
+}
+
 static void savePpm(const char* path) {
+	if (hwOn) hwRead();
 	FILE* f = fopen(path, "wb");
 	if (!f || !lastFrame) return;
 	fprintf(f, "P6\n%u %u\n255\n", lastW, lastH);
@@ -161,6 +301,7 @@ int main(int argc, char** argv) {
 	F(retro_set_environment); F(retro_set_video_refresh); F(retro_set_audio_sample); F(retro_set_audio_sample_batch);
 	F(retro_set_input_poll); F(retro_set_input_state); F(retro_init); F(retro_load_game); F(retro_run);
 	F(retro_get_memory_data); F(retro_get_memory_size); F(retro_serialize_size); F(retro_serialize); F(retro_unserialize);
+	F(retro_get_system_av_info);
 	p_retro_set_environment(env);
 	p_retro_init();
 	p_retro_set_video_refresh(video);
@@ -175,6 +316,13 @@ int main(int argc, char** argv) {
 	if (!p_retro_load_game(&game)) {
 		fprintf(stderr, "load failed\n");
 		return 1;
+	}
+	if (hwOn) {
+		struct retro_system_av_info av;
+		p_retro_get_system_av_info(&av);
+		hwFramebufferMake(av.geometry.max_width, av.geometry.max_height);
+		fprintf(stderr, "OpenGL ES, framebuffer %ux%u\n", av.geometry.max_width, av.geometry.max_height);
+		hw.context_reset();
 	}
 	int frames = atoi(argv[3]);
 	const char* shots = getenv("LR_SHOTS");
@@ -216,6 +364,7 @@ int main(int argc, char** argv) {
 			}
 		}
 	}
+	if (hwOn) gl.glFinish();
 	clock_gettime(CLOCK_MONOTONIC, &end);
 	double secs = (double) (end.tv_sec - start.tv_sec) + (end.tv_nsec - start.tv_nsec) / 1e9;
 	int timed = frames - (from > 1 ? from - 1 : 0);
