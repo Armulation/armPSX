@@ -18,14 +18,13 @@ enum { FRAMES = 480, FADE_IN = 6, SHOWN = 180, REVEAL = 195, FADE_OUT = 390, HID
 enum { LEVEL = 80, BAND = 6, BAND_FRAMES = 2, BAND_FADE = 8, GAP = 10 };
 // ARM comes down and PSX up as they fade in, DRIFT pixels each, meeting as the chord arrives.
 // Behind them, two flat 3-4-5 triangles (data.h's shapes), one the other turned half way round, tilted
-// against the letters with their short sides on the diagonals: a teal one and an indigo one, which add
-// up to Armulators blue (#3a78e8, dimmed) where they overlap. They start both turned SHAPE_SWING degrees
-// the same way, larger by GROW of 128 and MOVE out toward opposite corners, lit before the letters, and
-// turn in together, one still the other turned half way round, their overlap a parallelogram that grows
-// to as high as the letters as the chord arrives. It's brighter then by BLOOM of 128, settling over
-// BLOOM_FRAMES.
+// against the letters with their short sides on the diagonals: steel blues, a lighter one and a darker,
+// added together where they overlap. They start both turned SHAPE_SWING degrees the same way, larger by
+// GROW of 128 and MOVE out toward opposite corners, lit before the letters, and turn in together, one
+// still the other turned half way round, their overlap a parallelogram that grows to as high as the
+// letters as the chord arrives. It's brighter then by BLOOM of 128, settling over BLOOM_FRAMES.
 enum { DRIFT = 36, GROW = 32, MOVE_X = 18, MOVE_Y = 22, BLOOM = 44, BLOOM_FRAMES = 24 };
-enum { UPPER = 0x60400a, LOWER = 0x561e24, BOTH = UPPER + LOWER };  // (0xBBGGRR)
+enum { UPPER = 0x624636, LOWER = 0x50382c, BOTH = UPPER + LOWER };  // (0xBBGGRR: #364662, #2c3850)
 // (the triangles reach 73 above and below the middle of the letters)
 enum { TOP = 74, SUB_TOP = TOP + LOGO_H / 2 + 73 + 15 };
 enum { WAVES_AT = 0x1000, REVERB_BASE = 0xe128, CLUT_Y = 256 };
