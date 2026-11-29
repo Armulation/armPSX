@@ -5,29 +5,59 @@ import math, os
 from PIL import Image, ImageDraw, ImageFont
 
 here = os.path.dirname(os.path.abspath(__file__))
-text, gap = 'ARMPSX', 5
+text, gap, cap, least = 'ARMPSX', 6, 7, 4
+nudge = (-1, -1, -1, -1, 0)  # each pair's pixels more or less than that, by eye
 
-# Spaced by ink: each letter sits so that the narrowest gap between it and the one before, row by row
-# and against the rows either side, is gap pixels (as armGBA's splash spaces its title).
+# Spaced by eye: the white between each letter and the one before, row by row over the letters' height
+# (rows as wide as cap or wider counted as cap, so an open side like A's doesn't count for all of its
+# width), comes to the same on average for every pair: what R-M and M-P have gap pixels apart at their
+# closest. No two letters come closer than least pixels.
 def glyph(font, ch):
     m = Image.new('L', (200, 200), 0)
     ImageDraw.Draw(m).text((50, 50), ch, font=font, fill=255)
     box = m.getbbox()
     return m.crop((box[0], 0, box[2], 200))
 
+def edges(g):
+    rows = {y: [x for x in range(g.width) if g.getpixel((x, y)) >= 17] for y in range(g.height)}
+    return {y: xs[0] for y, xs in rows.items() if xs}, {y: xs[-1] for y, xs in rows.items() if xs}
+
+def white(prev, nxt, pos, band):
+    (px, pright), nleft = prev, nxt
+    total = 0
+    for y in band:
+        if y in pright and y in nleft:
+            total += min(cap, pos + nleft[y] - (px + pright[y]) - 1)
+        else:
+            total += cap
+    return total / len(band)
+
+def closest(prev, nleft, pos):
+    px, pright = prev
+    return min(pos + nleft[y] - (px + max(pright.get(z, -10 ** 6) for z in (y - 1, y, y + 1))) - 1 for y in nleft)
+
 def layout(font):
+    glyphs = [glyph(font, ch) for ch in text]
+    sides = [edges(g) for g in glyphs]
+    band = sorted(set(y for left, _ in sides for y in left))
+    # (the white R-M and M-P have at the closest gap: the one every pair gets)
+    def atGap(i):
+        prev = (0, sides[i - 1][1])
+        pos = 0
+        while closest(prev, sides[i][0], pos) < gap:
+            pos += 1
+        return white(prev, sides[i][0], pos, band)
+    target = (atGap(2) + atGap(3)) / 2
     placed, prev = [], None
-    for ch in text:
-        g = glyph(font, ch)
-        rows = {y: [x for x in range(g.width) if g.getpixel((x, y)) >= 17] for y in range(g.height)}
-        left = {y: xs[0] for y, xs in rows.items() if xs}
-        right = {y: xs[-1] for y, xs in rows.items() if xs}
+    for i, g in enumerate(glyphs):
         pos = 0
         if prev:
-            px, pright = prev
-            pos = max(px + max(pright.get(z, -10 ** 6) for z in (y - 1, y, y + 1)) - left[y] + 1 + gap for y in left)
+            pos = prev[0] - 200
+            while white(prev, sides[i][0], pos, band) < target or closest(prev, sides[i][0], pos) < least:
+                pos += 1
+            pos += nudge[i - 1]
         placed.append((g, pos))
-        prev = (pos, right)
+        prev = (pos, sides[i][1])
     return placed, max(pos + g.width for g, pos in placed)
 
 size = 70
