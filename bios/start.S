@@ -243,8 +243,6 @@ exceptionSlot2:
 	li    $s3, %lo(globals)
 	lw    $sp, %lo(exceptionStackTop)($sp)
 	lw    $s3, 0($s3)
-	lui   $gp, 0
-	addiu $gp, 0
 	move  $fp, $sp
 	/* Each priority's handlers: the verifier, then the handler with what it returned. */
 	addi  $s4, $s3, 0x20
