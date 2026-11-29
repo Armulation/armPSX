@@ -565,6 +565,30 @@ static bool blitPrograms(struct Glr* r, char* error, size_t errorSize) {
 	return true;
 }
 
+// Each program used once on a 1x1 framebuffer, so that a driver building its shaders at their first
+// draw does it now rather than in the middle of a game.
+static void warmUp(struct Glr* r, bool blits) {
+	struct Gl* gl = &r->gl;
+	GLuint t = texture(gl, GL_RGBA8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE), fb = framebuffer(gl, t);
+	static const struct Vertex none[3];  // (a triangle with no area)
+	gl->Viewport(0, 0, 1, 1);
+	gl->ActiveTexture(GL_TEXTURE0 + 1);
+	gl->BindTexture(GL_TEXTURE_2D, r->words);
+	gl->ActiveTexture(GL_TEXTURE0);
+	gl->BindTexture(GL_TEXTURE_2D, r->sample);
+	gl->BindVertexArray(r->vao);
+	gl->BindBuffer(GL_ARRAY_BUFFER, r->buffer);
+	gl->BufferData(GL_ARRAY_BUFFER, sizeof none, none, GL_STREAM_DRAW);
+	gl->UseProgram(r->draw);
+	gl->DrawArrays(GL_TRIANGLES, 0, 3);
+	for (int k = 0; blits && k < 7; k++) {
+		gl->UseProgram(r->blit[k]);
+		gl->DrawArrays(GL_TRIANGLES, 0, 3);
+	}
+	gl->DeleteFramebuffers(1, &fb);
+	gl->DeleteTextures(1, &t);
+}
+
 struct Glr* glrCreate(struct Gles* gles, int scale, char* error, size_t errorSize) {
 	struct Glr* r = calloc(1, sizeof *r);
 	if (!r) return NULL;
@@ -599,7 +623,6 @@ struct Glr* glrCreate(struct Gles* gles, int scale, char* error, size_t errorSiz
 	gl->BindFramebuffer(GL_FRAMEBUFFER, r->sampleFb);
 	gl->Clear(GL_COLOR_BUFFER_BIT);
 
-
 	gl->GenVertexArrays(1, &r->vao);
 	gl->BindVertexArray(r->vao);
 	gl->GenBuffers(1, &r->buffer);
@@ -613,6 +636,7 @@ struct Glr* glrCreate(struct Gles* gles, int scale, char* error, size_t errorSiz
 	gl->VertexAttribPointer(8, 4, GL_FLOAT, GL_FALSE, stride, (void*) offsetof(struct Vertex, bounds));
 	gl->VertexAttribPointer(9, 3, GL_FLOAT, GL_FALSE, stride, (void*) offsetof(struct Vertex, rgb));
 	for (int i = 0; i < 10; i++) gl->EnableVertexAttribArray(i);
+	warmUp(r, true);
 	return r;
 }
 
@@ -1346,7 +1370,7 @@ void glrOptions(struct Glr* r, int options) {
 	r->options = options;
 	if ((was ^ options) & (GLR_DEPTH | GLR_MSAA_MASK)) surfaces(r, 1 << (options >> GLR_MSAA_SHIFT & 3), options & GLR_DEPTH);
 	char error[256];
-	drawProgram(r, error, sizeof error);
+	if (drawProgram(r, error, sizeof error)) warmUp(r, false);
 }
 
 void glrStats(struct Glr* r, uint64_t stats[GLR_STATS]) {
