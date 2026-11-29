@@ -10,6 +10,7 @@
 
 extern char bootPath[128];
 extern struct ExeHeader bootHeader;
+void intro(void);
 
 #define SPU16(a) REG16(0xbf801c00 + (a))
 
@@ -95,6 +96,18 @@ static void bootKey(const char* cnf, char* path, char* args) {
 	}
 }
 
+// The intro (intro.c), run from where the shell would be loaded so that an emulator's fast boot skips it.
+static void runIntro(void) {
+	volatile uint32_t* shell = (uint32_t*) 0x80030000;
+	uint32_t at = (uint32_t) intro;
+	shell[0] = 0x3c080000 | at >> 16;
+	shell[1] = 0x35080000 | (at & 0xffff);
+	shell[2] = 0x01000008;
+	shell[3] = 0;
+	flushCache();
+	((void (*)(void)) 0x80030000)();
+}
+
 // No disc to boot: wait where the shell would run, interrupts on (an emulator may load an executable).
 static void noDisc(void) {
 	volatile uint32_t* shell = (uint32_t*) 0x80030000;
@@ -116,6 +129,8 @@ void bootMain(void) {
 	GPU_STATUS = 0x00000000;
 	DPCR = 0x07654321;
 	DICR = 0;
+	runIntro();
+	GPU_STATUS = 0x00000000;
 	spuMute();
 	if (!cdInit()) noDisc();
 	// (boot's buffers in user RAM, cleared before the game starts)

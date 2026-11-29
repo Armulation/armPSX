@@ -17,7 +17,8 @@ picture a frame late, drawing it while the next frame runs.
 - The open BIOS (`bios/`, built into the core) is armPSX's own, written from public hardware
   documentation and from what games do with a console's BIOS, taking notes from PCSX-Redux's
   OpenBIOS (MIT; its notice is kept in the files that follow it). Its kanji font is the Shinonome
-  font (public domain) as OpenBIOS ships it, in `bios/font`.
+  font (public domain) as OpenBIOS ships it, in `bios/font`. Its intro's logo is set in Chakra Petch
+  (SIL Open Font License 1.1), from the armulators submodule; Fast Boot skips the intro.
 - The CPU, bus, DMA, scheduler and disc reader (.cue/.bin, .chd with its recorded subchannel,
   CloneCD .ccd (after Mednafen's), unencrypted PSP .pbp (after Beetle PSX's, with PSXPackager's
   track addresses), .ecm (after unecm), Alcohol 120% .mds/.mdf (after libmirage's), .m3u, with

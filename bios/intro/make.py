@@ -1,0 +1,153 @@
+# make.py: writes data.h, the intro's texture (ARMPSX and "Open BIOS", 4-bit, 16 greys) and its
+# waveforms (SPU ADPCM loops).
+# Needs Pillow and the armulators submodule's Chakra Petch Bold.
+import math, os
+from PIL import Image, ImageDraw, ImageFont
+
+here = os.path.dirname(os.path.abspath(__file__))
+text, gap = 'ARMPSX', 5
+
+# Spaced by ink: each letter sits so that the narrowest gap between it and the one before, row by row
+# and against the rows either side, is gap pixels (as armGBA's splash spaces its title).
+def glyph(font, ch):
+    m = Image.new('L', (200, 200), 0)
+    ImageDraw.Draw(m).text((50, 50), ch, font=font, fill=255)
+    box = m.getbbox()
+    return m.crop((box[0], 0, box[2], 200))
+
+def layout(font):
+    placed, prev = [], None
+    for ch in text:
+        g = glyph(font, ch)
+        rows = {y: [x for x in range(g.width) if g.getpixel((x, y)) >= 17] for y in range(g.height)}
+        left = {y: xs[0] for y, xs in rows.items() if xs}
+        right = {y: xs[-1] for y, xs in rows.items() if xs}
+        pos = 0
+        if prev:
+            px, pright = prev
+            pos = max(px + max(pright.get(z, -10 ** 6) for z in (y - 1, y, y + 1)) - left[y] + 1 + gap for y in left)
+        placed.append((g, pos))
+        prev = (pos, right)
+    return placed, max(pos + g.width for g, pos in placed)
+
+size = 70
+while True:
+    font = ImageFont.truetype(os.path.join(here, '../../armulators/app/fonts/ChakraPetch-Bold.ttf'), size)
+    placed, width = layout(font)
+    if width <= 252:
+        break
+    size -= 1
+canvas = Image.new('L', (width, 200), 0)
+for g, pos in placed:
+    canvas.paste(Image.composite(g, canvas.crop((pos, 0, pos + g.width, 200)), g), (pos, 0))
+logo = canvas.crop(canvas.getbbox())
+w, h = logo.size
+w4 = (w + 7) & ~7
+texels = [[(logo.getpixel((x, y)) * 15 + 127) // 255 if x < w else 0 for x in range(w4)] for y in range(h)]
+
+# "Open BIOS", drawn on the pixel grid (as armGBA's splash has it), below the logo.
+SUBTITLE = """
+..#######..............................................########.....###....#######......#######..
+.#########.............................................#########....###...#########....#########.
+###########............................................##########...###..###########..###########
+###.....###............................................###....###...###..###.....###..###.....###
+###.....###..###.####......######....###.####..........###....###...###..###.....###..###.....###
+###.....###..#########....########...#########.........###....###...###..###.....###..###........
+###.....###..##########..##########..##########........#########....###..###.....###..#########..
+###.....###..###....###..###....###..###....###........##########...###..###.....###...#########.
+###.....###..###....###..##########..###....###........###########..###..###.....###....#########
+###.....###..###....###..##########..###....###........###.....###..###..###.....###..........###
+###.....###..###....###..##########..###....###........###.....###..###..###.....###..###.....###
+###.....###..###....###..###.........###....###........###.....###..###..###.....###..###.....###
+###########..##########..##########..###....###........###########..###..###########..###########
+.#########...#########....#########..###....###........##########...###...#########....#########.
+..#######....###.####......########..###....###........#########....###....#######......#######..
+.............###.................................................................................
+.............###.................................................................................
+.............###.................................................................................
+.............###.................................................................................
+.............###.................................................................................
+"""
+# At 1.5 times: 3 times, every pixel a 3x3 block, then halved by averaging each 2x2.
+grid = SUBTITLE.strip('\n').split('\n')
+big = Image.new('L', (len(grid[0]) * 3, len(grid) * 3), 0)
+for y, row in enumerate(grid):
+    for x, c in enumerate(row):
+        if c == '#':
+            big.paste(255, (x * 3, y * 3, x * 3 + 3, y * 3 + 3))
+small = big.reduce(2)
+sub_y, sub_w, sub_h = (h + 7) & ~7, small.size[0], small.size[1]
+texels += [[0] * w4 for _ in range(sub_y - h)]
+texels += [[(small.getpixel((x, y)) * 15 + 127) // 255 if x < sub_w else 0 for x in range(w4)] for y in range(sub_h)]
+
+# One cycle of each wave, 224 samples (8 ADPCM blocks): 196.875 Hz at pitch 1000h.
+N = 224
+def wave(harmonics):
+    s = [sum(a * math.sin(2 * math.pi * k * i / N) for k, a in harmonics) for i in range(N)]
+    peak = max(abs(v) for v in s)
+    return [round(v / peak * 30000) for v in s]
+waves = [wave([(1, 1)]), wave([(1, 1), (2, 0.35), (3, 0.15), (4, 0.05)]),
+         wave([(1, 1), (2, 0.5), (3, 0.33), (4, 0.25), (5, 0.2), (6, 0.12)]),
+         wave([(k, 1 / k) for k in range(1, 13)])]
+
+FILTERS = [(0, 0), (60, 0), (115, -52), (98, -55), (122, -60)]
+def adpcm(samples):
+    out, h1, h2 = [], samples[-1], samples[-2]  # (a loop: the cycle's end comes before its start)
+    blocks = len(samples) // 28
+    for b in range(blocks):
+        block = samples[b * 28:(b + 1) * 28]
+        best = None
+        for f, (k1, k2) in enumerate(FILTERS):
+            for shift in range(13):
+                p1, p2, err, nib = h1, h2, 0, []
+                for s in block:
+                    pred = (p1 * k1 + p2 * k2 + 32) >> 6
+                    n = max(-8, min(7, round((s - pred) / (1 << (12 - shift)) if shift <= 12 else 0)))
+                    v = max(-32768, min(32767, ((n << 12) >> shift) + pred))
+                    err += (v - s) ** 2
+                    nib.append(n & 15)
+                    p2, p1 = p1, v
+                if best is None or err < best[0]:
+                    best = (err, f, shift, nib, p1, p2)
+        _, f, shift, nib, h1, h2 = best
+        flags = 4 if b == 0 else 3 if b == blocks - 1 else 0
+        out += [f << 4 | shift, flags] + [nib[i] | nib[i + 1] << 4 for i in range(0, 28, 2)]
+    return out
+
+lines = ['// Generated by intro/make.py. Don\'t edit.', '',
+         '#define LOGO_W %d' % w4, '#define LOGO_H %d' % h, '#define LOGO_INK %d' % w,
+         '#define SUB_Y %d' % sub_y, '#define SUB_W %d' % sub_w, '#define SUB_H %d' % sub_h,
+         '#define TEXTURE_H %d' % len(texels), '',
+         'static const uint16_t logoTexture[LOGO_W * TEXTURE_H / 4] = {']
+words = []
+for row in texels:
+    for x in range(0, w4, 4):
+        words.append(row[x] | row[x + 1] << 4 | row[x + 2] << 8 | row[x + 3] << 12)
+for i in range(0, len(words), 12):
+    lines.append('\t' + ', '.join('0x%04x' % v for v in words[i:i + 12]) + ',')
+lines += ['};', '', 'static const uint8_t introWaves[%d][128] = {' % len(waves)]
+for wv in waves:
+    data = adpcm(wv)
+    lines.append('\t{')
+    for i in range(0, 128, 16):
+        lines.append('\t\t' + ', '.join('0x%02x' % v for v in data[i:i + 16]) + ',')
+    lines.append('\t},')
+lines.append('};')
+
+# Pitches and levels go as base-2 logarithms in 1/256ths (pitch 1000h = 3072): 2^(x/256) for x 0-255, x 4096.
+lines += ['', 'static const uint16_t exp2Table[256] = {']
+e = [round(4096 * 2 ** (i / 256)) for i in range(256)]
+for i in range(0, 256, 16):
+    lines.append('\t' + ', '.join('%d' % v for v in e[i:i + 16]) + ',')
+lines.append('};')
+# Notes (Hz) as such pitches: the cycle of 224 samples is 196.875 Hz at pitch 1000h.
+def note(hz): return round(256 * math.log2(hz * 4096 / 196.875))
+notes = {'C1': 32.703, 'C2': 65.406, 'C2_UP': 65.80, 'G2': 97.999, 'C3': 130.81, 'E3': 164.81, 'G3': 196.0,
+         'C4': 261.63, 'C4_UP': 262.94, 'E4': 329.63, 'G4': 392.0, 'C5': 523.25, 'F4S': 369.99, 'B4': 493.88}
+lines.append('')
+lines += ['#define NOTE_%s %d' % (k, note(v)) for k, v in notes.items()]
+# The cluster the chord comes out of: 12 pitches spread over 140-260 Hz, in an order that isn't the chord's.
+cluster = [140 * (260 / 140) ** (((i * 7) % 12) / 11) for i in range(12)]
+lines.append('#define CLUSTER { %s }' % ', '.join(str(note(hz)) for hz in cluster))
+open(os.path.join(here, 'data.h'), 'w').write('\n'.join(lines) + '\n')
+print('logo %dx%d, size %d' % (w, h, size))
