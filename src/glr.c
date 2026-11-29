@@ -138,7 +138,9 @@ struct Run {
 	int32_t clip[4];
 };
 
-enum { VERTICES = 65536, RUNS = 4096, TILE_W = 64, TILE_H = 16 };
+// (a batch goes to GL at VERTICES, small so that the driver's work overlaps the game's when drawing has a
+// thread of its own)
+enum { VERTICES = 768, RUNS = 4096, TILE_W = 64, TILE_H = 16 };
 
 // VRAM's 5-bit channels are kept as value * 8 in 8 bits, as the picture shows them: blending such
 // values (halves, sums, differences, quarters) gives the GPU's results. Colors go out a quarter step
@@ -149,6 +151,9 @@ struct Glr {
 	struct Gl gl;
 	int scale;
 	GLuint target, targetFb, sample, sampleFb, words, picture, pictureFb;
+	// (words is the one of these written last: a driver may wait for the GPU before writing one it still reads)
+	GLuint wordsRing[4];
+	int wordsAt;
 	GLuint depth;  // the PGXP depth buffer, at scale, beside the target (0: none yet)
 	int32_t depthClip[4];  // the drawing area its depth is for: another starts with none
 	// MSAA: polygons are drawn into a multisampled VRAM (msaaFb), resolved into the target after each
@@ -743,7 +748,8 @@ struct Glr* glrCreate(struct Gles* gles, int scale, char* error, size_t errorSiz
 		glrDestroy(r);
 		return NULL;
 	}
-	r->words = texture(gl, GL_RGBA8, 1024, 512, GL_RGBA, GL_UNSIGNED_BYTE);
+	for (int i = 0; i < 4; i++) r->wordsRing[i] = texture(gl, GL_RGBA8, 1024, 512, GL_RGBA, GL_UNSIGNED_BYTE);
+	r->words = r->wordsRing[0];
 	gl->ClearColor(0, 0, 0, 0);
 	gl->BindFramebuffer(GL_FRAMEBUFFER, r->targetFb);
 	gl->Clear(GL_COLOR_BUFFER_BIT);
@@ -785,9 +791,10 @@ void glrDestroy(struct Glr* r) {
 	if (!r) return;
 	struct Gl* gl = &r->gl;
 	if (gl->DeleteProgram) {
-		GLuint textures[] = { r->target, r->sample, r->words, r->picture, r->full };
+		GLuint textures[] = { r->target, r->sample, r->picture, r->full };
 		GLuint framebuffers[] = { r->targetFb, r->sampleFb, r->pictureFb, r->fullFb, r->intoFb };
-		gl->DeleteTextures(5, textures);
+		gl->DeleteTextures(4, textures);
+		gl->DeleteTextures(4, r->wordsRing);
 		gl->DeleteFramebuffers(r->intoFb ? 5 : 4, framebuffers);
 		if (r->depth) gl->DeleteRenderbuffers(1, &r->depth);
 		if (r->msaaColor) gl->DeleteRenderbuffers(1, &r->msaaColor);
@@ -1384,6 +1391,7 @@ void glrUpload(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_
 	r->stats[GLR_UPLOADS]++;
 	flush(r);
 	struct Gl* gl = &r->gl;
+	r->words = r->wordsRing[r->wordsAt = (r->wordsAt + 1) % 4];
 	int32_t p[4][4];
 	int n = pieces(x, y, w, h, p);
 	// At 1x the words go into VRAM's image itself, otherwise through a pass scaling them up
