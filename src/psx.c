@@ -33,7 +33,8 @@ static struct Psx* psxAlloc(void) {
 		close(fd);
 	}
 #endif
-	struct Psx* p = aligned_alloc(4096, psxBytes());
+	void* m = NULL;
+	struct Psx* p = posix_memalign(&m, 4096, psxBytes()) ? NULL : m;
 	if (p) {
 		memset(p, 0, psxBytes());
 		p->memFd = -1;
