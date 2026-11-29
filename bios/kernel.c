@@ -607,7 +607,7 @@ const void* const romTableA0[0xc0] __attribute__((section(".romdata"))) = {
 	/* b0 */ U, U, U, U, getSystemInfo, U, U, U, U, U, U, U, U, U, U, U,
 };
 
-void* tableB0[0x60] = {
+void* tableB0[0x60] __attribute__((section(".tableB0"))) = {
 	/* 00 */ kmalloc, kfree, setRCnt, getRCnt, startRCnt, stopRCnt, resetRCnt, deliverEvent, openEvent, closeEvent, waitEvent, testEvent,
 	         enableEvent, disableEvent, openThread, closeThread,
 	/* 10 */ changeThread, U, initPadEntry, startPad, stopPad, initPadHigh, readPadHigh, returnFromException, setDefaultExit, setCustomExit, U,
@@ -621,7 +621,7 @@ void* tableB0[0x60] = {
 	         changeClearPad, cardStatus, cardWait, U, U,
 };
 
-void* tableC0[0x20] = {
+void* tableC0[0x20] __attribute__((section(".tableC0"))) = {
 	/* 00 */ enqueueTimers, enqueueSyscallHandler, sysEnqIntRP, sysDeqIntRP, freeEvent, freeThread, exceptionHandler,
 	         installExceptionVector, kernelInitHeap, U, setTimerAutoAck, U, enqueueIrqHandler, setIrqAutoAck, U, U,
 	/* 10 */ U, U, setupFiles, reopenStdio, U, U, cdevscan, U, U, ioAbort, cardSetFindMode, installStdio, adjustA0Table, cardGetFindMode,

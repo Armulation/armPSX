@@ -1,5 +1,6 @@
 /* armPSX's open BIOS: a 512 KB ROM whose kernel runs from RAM at 0x500 (below 0xdf80, which some
-   games patch), with the retail kernel's tables at their addresses. */
+   games patch), with the retail kernel's tables and exception handler at their addresses and the
+   gaps between them left zero (games write there through null pointers). */
 OUTPUT_ARCH(mips)
 ENTRY(_reset)
 
@@ -20,6 +21,12 @@ SECTIONS {
 	.ram : AT(ADDR(.romtext) + SIZEOF(.romtext)) {
 		__ram_start = .;
 		KEEP(*(.vectors))
+		. = 0x674 - 0x500;
+		KEEP(*(.tableC0))
+		. = 0x874 - 0x500;
+		KEEP(*(.tableB0))
+		. = 0xc80 - 0x500;
+		KEEP(*(.handler))
 		*(.text .text.*)
 		*(.rodata .rodata.*)
 		*(.data .data.* .sdata .sdata.*)

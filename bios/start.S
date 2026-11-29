@@ -151,6 +151,7 @@ getCauseEPC:
 	jr    $ra
 	nop
 
+	.section .handler, "ax", @progbits
 	.global exceptionHandler, exceptionSlot1, exceptionSlot2
 exceptionHandler:
 	nop
