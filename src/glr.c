@@ -823,53 +823,37 @@ static void markDirty(struct Glr* r, int32_t x0, int32_t y0, int32_t x1, int32_t
 	for (int32_t ty = y0 / TILE_H; ty < (y1 + TILE_H - 1) / TILE_H; ty++) r->dirty[ty] |= bits;
 }
 
-// Whether a rectangle (which may wrap around VRAM's edges) touches a dirty tile.
-static bool isDirty(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h) {
+static void flush(struct Glr* r);
+static void depthCleared(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h);
+
+// The sample copy brought up to date over the dirty tiles a rectangle (which may wrap around VRAM's
+// edges) touches, and the dirty tiles between them.
+static void needSample(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h) {
 	int32_t tx0 = (x & 1023) / TILE_W, tx1 = ((x & 1023) + w - 1) / TILE_W, ty0 = (y & 511) / TILE_H, ty1 = ((y & 511) + h - 1) / TILE_H;
+	int32_t x0 = 16, x1 = -1, y0 = 32, y1 = -1;
 	for (int32_t ty = ty0; ty <= ty1; ty++) {
 		uint32_t row = r->dirty[ty & (512 / TILE_H - 1)];
 		if (!row) continue;
 		for (int32_t tx = tx0; tx <= tx1; tx++) {
-			if (row >> (tx & 15) & 1) return true;
-		}
-	}
-	return false;
-}
-
-static void flush(struct Glr* r);
-static void depthCleared(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h);
-
-// The sample copy brought up to date with what was drawn.
-static void syncSample(struct Glr* r) {
-	struct Gl* gl = &r->gl;
-	int32_t x0 = 16, x1 = -1, y0 = 32, y1 = -1;
-	for (int ty = 0; ty < 512 / TILE_H; ty++) {
-		if (!r->dirty[ty]) continue;
-		if (ty < y0) y0 = ty;
-		y1 = ty;
-		for (int tx = 0; tx < 16; tx++) {
-			if (r->dirty[ty] >> tx & 1) {
-				if (tx < x0) x0 = tx;
-				if (tx > x1) x1 = tx;
-			}
+			if (!(row >> (tx & 15) & 1)) continue;
+			if ((tx & 15) < x0) x0 = tx & 15;
+			if ((tx & 15) > x1) x1 = tx & 15;
+			if ((ty & (512 / TILE_H - 1)) < y0) y0 = ty & (512 / TILE_H - 1);
+			if ((ty & (512 / TILE_H - 1)) > y1) y1 = ty & (512 / TILE_H - 1);
 		}
 	}
 	if (y1 < 0) return;
+	flush(r);
 	r->stats[GLR_SYNCS]++;
-	memset(r->dirty, 0, sizeof r->dirty);
+	uint32_t bits = (2u << x1) - (1u << x0);
+	for (int32_t ty = y0; ty <= y1; ty++) r->dirty[ty] &= ~bits;
+	struct Gl* gl = &r->gl;
 	int s = r->scale;
 	int bx0 = x0 * TILE_W * s, by0 = y0 * TILE_H * s, bx1 = (x1 + 1) * TILE_W * s, by1 = (y1 + 1) * TILE_H * s;
 	gl->Disable(GL_SCISSOR_TEST);
 	gl->BindFramebuffer(GL_READ_FRAMEBUFFER, r->targetFb);
 	gl->BindFramebuffer(GL_DRAW_FRAMEBUFFER, r->sampleFb);
 	gl->BlitFramebuffer(bx0, by0, bx1, by1, bx0, by0, bx1, by1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-}
-
-static void needSample(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h) {
-	if (isDirty(r, x, y, w, h)) {
-		flush(r);
-		syncSample(r);
-	}
 }
 
 static void setBlend(struct Gl* gl, int blend) {
@@ -1380,6 +1364,7 @@ static void depthCleared(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t
 void glrCopy(struct Glr* r, int32_t sx, int32_t sy, int32_t dx, int32_t dy, int32_t w, int32_t h, bool maskSet, bool maskEval) {
 	if (glrLogFile) fprintf(glrLogFile, "copy %d,%d -> %d,%d %dx%d\n", sx, sy, dx, dy, w, h);
 	r->stats[GLR_COPIES]++;
+	if (sx == dx && sy == dy && !maskSet) return;
 	needSample(r, sx, sy, w, h);
 	flush(r);
 	useBlit(r, r->targetFb);
