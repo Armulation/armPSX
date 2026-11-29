@@ -331,6 +331,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "5x", NULL }, { "6x", NULL }, { "7x", NULL }, { "8x", NULL },
 		  { "10x", NULL }, { "12x", NULL }, { "16x", NULL }, { NULL, NULL } },
 		"1x" },
+	{ "armpsx_shader_accuracy", "Shader Accuracy", NULL,
+		"OpenGL and Vulkan. Fast: colours and textures as the GPU interpolates them, much lighter for weak GPUs; "
+		"a few edge pixels differ from the console.",
+		NULL, "video", { { "Accurate", NULL }, { "Fast", NULL }, { NULL, NULL } }, "Accurate" },
 	{ "armpsx_late_picture", "Upscaled Picture a Frame Late", NULL,
 		"Software renderer, upscaled: shows each picture a frame late, so it's drawn while the next frame runs. "
 		"Nearly twice the time to draw it, for a frame more input lag. Interlaced pictures and run-ahead show "
@@ -447,6 +451,7 @@ static bool showOptions(void) {
 		{ "armpsx_late_picture", !gpu && !optionSet("armpsx_resolution", "1x") },
 		{ "armpsx_colors", !gpu },
 		{ "armpsx_crop", !gpu },
+		{ "armpsx_shader_accuracy", gpu },
 		{ "armpsx_filter", gpu },
 		{ "armpsx_dither", gpu },
 		{ "armpsx_true_color", gpu },
@@ -640,7 +645,8 @@ static void glOptions(void) {
 	int options = (filter && !strcmp(filter, "Bilinear") ? GLR_BILINEAR : 0) | (filter && !strcmp(filter, "JINC2") ? GLR_JINC2 : 0) | (filter && !strcmp(filter, "xBR") ? GLR_XBR : 0) | (!dither || !strcmp(dither, "Scaled") ? GLR_SCALED_DITHER : 0) |
 	              (dither && !strcmp(dither, "Off") ? GLR_NO_DITHER : 0) | (isOn("armpsx_true_color") ? GLR_TRUE_COLOR | GLR_NO_DITHER : 0) |
 	              (isOn("armpsx_chroma") ? GLR_CHROMA : 0) | (isOn("armpsx_downsample") ? GLR_DOWNSAMPLE : 0) |
-	              (isOn("armpsx_pgxp_depth") ? GLR_DEPTH : 0) | (isOn("armpsx_texture_replace") ? GLR_HIGH_TEXTURES : 0);
+	              (isOn("armpsx_pgxp_depth") ? GLR_DEPTH : 0) | (isOn("armpsx_texture_replace") ? GLR_HIGH_TEXTURES : 0) |
+	              (optionSet("armpsx_shader_accuracy", "Fast") ? GLR_FAST : 0);
 	const char* msaa = option("armpsx_msaa");
 	int samples = msaa ? atoi(msaa) : 0;
 	options |= (samples == 2 ? 1 : samples == 4 ? 2 : samples == 8 ? 3 : 0) << GLR_MSAA_SHIFT;

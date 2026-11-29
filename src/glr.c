@@ -117,6 +117,14 @@ struct Vertex {
 	float uvw[3], bounds[4], rgb[3];
 };
 
+// The Fast shader's vertex: the same without the planes it doesn't read (half the size, for a tiling
+// GPU that writes each vertex's outputs out and reads them back for every tile).
+struct FastVertex {
+	int16_t x, y;
+	uint16_t page, clut, winU, winV, flags, pad;
+	float uvw[3], bounds[4], rgb[3];
+};
+
 enum { F_TEXTURED = 1, F_RAW = 2, F_DITHER = 4, F_MASK = 8, F_OPAQUE_TEXELS = 16, F_SEMI_TEXELS = 32, F_SCALED = 64, F_SKIP = 128, F_SKIP_ODD = 256, F_QUARTER = 512,
        F_PRECISE = 1024, F_PERSPECTIVE = 2048, F_DEPTH = 4096 };
 // Blending: none, the four semi-transparent modes, keeping masked pixels (the mask test without
@@ -126,7 +134,7 @@ enum { BLEND_NONE = -1, BLEND_KEEP_MASKED = 4, BLEND_MASKED = 5 };
 // depth: what a run does with the PGXP depth buffer (DEPTH_*)
 enum { DEPTH_FAR, DEPTH_TEST_WRITE, DEPTH_TEST };
 struct Run {
-	int first, count, blend, depth;
+	int first, count, blend, depth, kind;  // (kind: the drawing program, untextured or a texture's depth)
 	int32_t clip[4];
 };
 
@@ -157,8 +165,10 @@ struct Glr {
 	int fullW, fullH;
 	// The shaders built for the scale and the options as constants (a tiling GPU spills and runs fewer
 	// threads with every path in one): the drawing's, and the blit's for each of its 7 kinds
-	GLuint draw, blit[7], vao, buffer;
-	GLint drawZoom, blitMask[7], blitRect[7], blitFlip[7];
+	// (the drawing's in 4 kinds: untextured, and textured from 4-, 8- and 15-bit pages)
+	GLuint draw[4], blit[7], vao, buffer, fastVao, fastBuffer;
+	struct FastVertex* packed;
+	GLint blitMask[7], blitRect[7], blitFlip[7];
 	// The picture made where the frontend asks for it (glrPictureInto): the last one's place and kind,
 	// until it is; and the framebuffer it's drawn into there
 	bool later, pending;
@@ -181,19 +191,23 @@ static const char* drawVertex =
 	"layout(location = 0) in ivec2 aPos;\n"
 	"layout(location = 1) in uvec4 aInfo;\n"
 	"layout(location = 2) in uint aFlags;\n"
+	"#if !FAST\n"
 	"layout(location = 3) in uvec4 aPlane0;\n"
 	"layout(location = 4) in uvec4 aPlane1;\n"
 	"layout(location = 5) in uvec4 aPlane2;\n"
 	"layout(location = 6) in uvec4 aPlane3;\n"
+	"#endif\n"
 	"layout(location = 7) in vec3 aUVW;\n"
 	"layout(location = 8) in vec4 aBounds;\n"
 	"layout(location = 9) in vec3 aRGB;\n"
 	"uniform float uZoom;\n"
 	"flat out uvec4 vInfo;\n"
+	"#if !FAST\n"
 	"flat out uvec4 vPlane0;\n"
 	"flat out uvec4 vPlane1;\n"
 	"flat out uvec4 vPlane2;\n"
 	"flat out uvec4 vPlane3;\n"
+	"#endif\n"
 	"flat out uint vFlags;\n"
 	"out vec2 vUV;\n"
 	"out vec3 vRGB;\n"
@@ -211,10 +225,12 @@ static const char* drawVertex =
 	"	vBounds = aBounds;\n"
 	"	vInfo = aInfo;\n"
 	"	vFlags = aFlags;\n"
+	"#if !FAST\n"
 	"	vPlane0 = aPlane0;\n"
 	"	vPlane1 = aPlane1;\n"
 	"	vPlane2 = aPlane2;\n"
 	"	vPlane3 = aPlane3;\n"
+	"#endif\n"
 	"}\n";
 
 static const char* drawFragment =
@@ -223,10 +239,12 @@ static const char* drawFragment =
 	"precision highp int;\n"
 	"uniform highp sampler2D uVram;\n"
 	"flat in uvec4 vInfo;\n"
+	"#if !FAST\n"
 	"flat in uvec4 vPlane0;\n"
 	"flat in uvec4 vPlane1;\n"
 	"flat in uvec4 vPlane2;\n"
 	"flat in uvec4 vPlane3;\n"
+	"#endif\n"
 	"flat in uint vFlags;\n"
 	"in vec2 vUV;\n"
 	"in vec3 vRGB;\n"
@@ -247,6 +265,7 @@ static const char* drawFragment =
 	"	return q.r | q.g << 5 | q.b << 10 | (q.a >> 4) << 15;\n"
 	"}\n"
 	// A plane's value at VRAM pixel p (and, scaled up, the fraction sub / uScale past it)
+	"#if !FAST\n"
 	"uint plane(uint base, uint dx, uint dy, ivec2 p, ivec2 sub) {\n"
 	"	return base + dx * uint(p.x) + dy * uint(p.y) + uint(int(dx) / uScale * sub.x + int(dy) / uScale * sub.y);\n"
 	"}\n"
@@ -257,6 +276,7 @@ static const char* drawFragment =
 	"float atf(uint base, uint dx, uint dy, ivec2 p, ivec2 sub) {\n"
 	"	return float(plane(base, dx, dy, p, sub) >> 8) / 65536.0;\n"
 	"}\n"
+	"#endif\n"
 	// The texel at uv: the window, then the page (through the CLUT for 4- and 8-bit)
 	"int texel(ivec2 uv) {\n"
 	"	int wu = int(vInfo.z), wv = int(vInfo.w);\n"
@@ -264,7 +284,7 @@ static const char* drawFragment =
 	"	uv.x = (uv.x & ~((wu & 31) << 3)) | (((wu >> 5) & wu & 31) << 3);\n"
 	"	uv.y = (uv.y & ~((wv & 31) << 3)) | (((wv >> 5) & wv & 31) << 3);\n"
 	"	int page = int(vInfo.x), clut = int(vInfo.y);\n"
-	"	int px = (page & 15) * 64, py = ((page >> 4) & 1) * 256, mode = (page >> 5) & 3;\n"
+	"	int px = (page & 15) * 64, py = ((page >> 4) & 1) * 256, mode = KIND - 1;\n"
 	"	int cx = (clut & 63) * 16, cy = (clut >> 6) & 511;\n"
 	"	if (mode == 0) {\n"
 	"		int w = word(px + (uv.x >> 2), py + uv.y);\n"
@@ -345,14 +365,25 @@ static const char* drawFragment =
 	// Options: 1 bilinear filtering, 2 the dither pattern at the scaled-up pixels, 4 no dithering, 8 true color
 	"	ivec2 dp = (uOptions & 2) != 0 ? f : p;\n"
 	"	int d = (flags & 4) != 0 && (uOptions & 4) == 0 ? dither[(dp.y & 3) * 4 + (dp.x & 3)] : 0;\n"
+	// (FAST: everything as interpolated, as PGXP's precise primitives are)
+	"#if FAST\n"
+	"	flags |= 1024;\n"
+	"	ivec3 c = ivec3(clamp(vRGB, 0.0, 255.0));\n"
+	"#else\n"
 	"	ivec3 c = (flags & 1024) != 0 ? ivec3(clamp(vRGB, 0.0, 255.0)) :\n"
 	"	          ivec3(at(vPlane0.z, vPlane1.w, vPlane3.x, p, sub), at(vPlane0.w, vPlane2.x, vPlane3.y, p, sub), at(vPlane1.x, vPlane2.y, vPlane3.z, p, sub));\n"
+	"#endif\n"
 	"	int mask = (flags >> 3) & 1;\n"
 	"	bool trueColor = (uOptions & 8) != 0;\n"
 	"	vec3 o8;\n"  // the result as the target keeps it: 5-bit values times 8
-	"	if ((flags & 1) != 0) {\n"
+	"#if KIND != 0\n"
+	"	{\n"
+	"#if FAST\n"
+	"		vec2 uvf = clamp(vUV, vBounds.xy, vBounds.zw);\n"
+	"#else\n"
 	"		vec2 uvf = (flags & 1024) != 0 ? clamp(vUV, vBounds.xy, vBounds.zw) :\n"
 	"		           vec2(atf(vPlane0.x, vPlane1.y, vPlane2.z, p, sub), atf(vPlane0.y, vPlane1.z, vPlane2.w, p, sub));\n"
+	"#endif\n"
 	"		sub16 = ivec2(fract(uvf) * float(uScale));\n"
 	"		int t = texel(ivec2(floor(uvf)));\n"
 	"		sub16 = ivec2(uScale / 2);\n"
@@ -366,9 +397,10 @@ static const char* drawFragment =
 	"		else if (trueColor) o8 = clamp(tc * vec3(c) / 16.0, 0.0, 255.0);\n"
 	"		else o8 = vec3(clamp((((ivec3(round(tc)) * c) >> 4) + d) >> 3, 0, 31)) * 8.0;\n"
 	"		mask |= t >> 15;\n"
-	"	} else {\n"
-	"		o8 = trueColor ? vec3(c) : vec3(clamp((c + d) >> 3, 0, 31)) * 8.0;\n"
 	"	}\n"
+	"#else\n"
+	"	o8 = trueColor ? vec3(c) : vec3(clamp((c + d) >> 3, 0, 31)) * 8.0;\n"
+	"#endif\n"
 	"	vec3 value = (flags & 512) != 0 ? o8 / 4.0 + 0.25 : o8 + ((flags & 64) != 0 ? 2.0 : 0.25);\n"
 	"	oColor = vec4(value / 255.0, float(mask));\n"
 	"}\n";
@@ -515,24 +547,37 @@ static void saveProgram(struct Gl* gl, GLuint p, const char* path) {
 	free(binary);
 }
 
-// The fragment shader with defines after its first line (#version).
-static GLuint program(struct Gl* gl, const char* vertex, const char* fragment, const char* defines, char* error, size_t errorSize) {
-	const char* rest = strchr(fragment, '\n') + 1;
-	size_t first = (size_t) (rest - fragment);
+// A shader's source with defines after its first line (#version).
+static char* withDefines(const char* text, const char* defines) {
+	const char* rest = strchr(text, '\n') + 1;
+	size_t first = (size_t) (rest - text);
 	char* source = malloc(first + strlen(defines) + strlen(rest) + 1);
-	if (!source) return 0;
-	memcpy(source, fragment, first);
+	if (!source) return NULL;
+	memcpy(source, text, first);
 	strcpy(source + first, defines);
 	strcat(source, rest);
+	return source;
+}
+
+static GLuint program(struct Gl* gl, const char* vertexText, const char* fragmentText, const char* defines, char* error, size_t errorSize) {
+	char* vertex = withDefines(vertexText, defines);
+	char* source = withDefines(fragmentText, defines);
+	if (!vertex || !source) {
+		free(vertex);
+		free(source);
+		return 0;
+	}
 	char path[4200];
 	bool keep = cachePath(gl, vertex, source, path, sizeof path);
 	GLuint cached = keep ? cachedProgram(gl, path) : 0;
 	if (cached) {
+		free(vertex);
 		free(source);
 		return cached;
 	}
 	GLuint vs = shader(gl, GL_VERTEX_SHADER, vertex, error, errorSize);
 	GLuint fs = vs ? shader(gl, GL_FRAGMENT_SHADER, source, error, errorSize) : 0;
+	free(vertex);
 	free(source);
 	if (!fs) {
 		if (vs) gl->DeleteShader(vs);
@@ -603,18 +648,27 @@ static GLuint framebuffer(struct Gl* gl, GLuint t) {
 	return f;
 }
 
-// The drawing's shader for the scale and options now; the old one kept if it can't be built.
+// The drawing's shaders for the scale and options now; the old ones kept if they can't all be built.
 static bool drawProgram(struct Glr* r, char* error, size_t errorSize) {
 	struct Gl* gl = &r->gl;
-	char defines[64];
-	snprintf(defines, sizeof defines, "#define uScale %d\n#define uOptions %d\n", r->scale, r->options);
-	GLuint p = program(gl, drawVertex, drawFragment, defines, error, errorSize);
-	if (!p) return false;
-	if (r->draw) gl->DeleteProgram(r->draw);
-	r->draw = p;
-	r->drawZoom = gl->GetUniformLocation(p, "uZoom");
-	gl->UseProgram(p);
-	gl->Uniform1i(gl->GetUniformLocation(p, "uVram"), 0);
+	GLuint made[4];
+	for (int k = 0; k < 4; k++) {
+		char defines[128];
+		snprintf(defines, sizeof defines, "#define uScale %d\n#define uOptions %d\n#define FAST %d\n#define KIND %d\n", r->scale, r->options,
+		         (r->options & GLR_FAST) != 0, k);
+		made[k] = program(gl, drawVertex, drawFragment, defines, error, errorSize);
+		if (!made[k]) {
+			while (k-- > 0) gl->DeleteProgram(made[k]);
+			return false;
+		}
+	}
+	for (int k = 0; k < 4; k++) {
+		if (r->draw[k]) gl->DeleteProgram(r->draw[k]);
+		GLuint p = r->draw[k] = made[k];
+		gl->UseProgram(p);
+		gl->Uniform1i(gl->GetUniformLocation(p, "uVram"), 0);
+		gl->Uniform1f(gl->GetUniformLocation(p, "uZoom"), (float) r->scale);
+	}
 	return true;
 }
 
@@ -649,8 +703,10 @@ static void warmUp(struct Glr* r, bool blits) {
 	gl->BindVertexArray(r->vao);
 	gl->BindBuffer(GL_ARRAY_BUFFER, r->buffer);
 	gl->BufferData(GL_ARRAY_BUFFER, sizeof none, none, GL_STREAM_DRAW);
-	gl->UseProgram(r->draw);
-	gl->DrawArrays(GL_TRIANGLES, 0, 3);
+	for (int k = 0; k < 4; k++) {
+		gl->UseProgram(r->draw[k]);
+		gl->DrawArrays(GL_TRIANGLES, 0, 3);
+	}
 	for (int k = 0; blits && k < 7; k++) {
 		gl->UseProgram(r->blit[k]);
 		gl->DrawArrays(GL_TRIANGLES, 0, 3);
@@ -665,8 +721,9 @@ struct Glr* glrCreate(struct Gles* gles, int scale, char* error, size_t errorSiz
 	r->gles = gles;
 	r->scale = scale < 1 ? 1 : scale > 16 ? 16 : scale;
 	r->vertices = malloc(VERTICES * sizeof *r->vertices);
+	r->packed = malloc(VERTICES * sizeof *r->packed);
 	r->staging = malloc(1024 * 512 * 4);
-	if (!r->vertices || !r->staging || !load(r)) {
+	if (!r->vertices || !r->packed || !r->staging || !load(r)) {
 		snprintf(error, errorSize, "incomplete GLES 3.0");
 		glrDestroy(r);
 		return NULL;
@@ -706,6 +763,20 @@ struct Glr* glrCreate(struct Gles* gles, int scale, char* error, size_t errorSiz
 	gl->VertexAttribPointer(8, 4, GL_FLOAT, GL_FALSE, stride, (void*) offsetof(struct Vertex, bounds));
 	gl->VertexAttribPointer(9, 3, GL_FLOAT, GL_FALSE, stride, (void*) offsetof(struct Vertex, rgb));
 	for (int i = 0; i < 10; i++) gl->EnableVertexAttribArray(i);
+	gl->GenVertexArrays(1, &r->fastVao);
+	gl->BindVertexArray(r->fastVao);
+	gl->GenBuffers(1, &r->fastBuffer);
+	gl->BindBuffer(GL_ARRAY_BUFFER, r->fastBuffer);
+	stride = sizeof(struct FastVertex);
+	gl->VertexAttribIPointer(0, 2, GL_SHORT, stride, (void*) offsetof(struct FastVertex, x));
+	gl->VertexAttribIPointer(1, 4, GL_UNSIGNED_SHORT, stride, (void*) offsetof(struct FastVertex, page));
+	gl->VertexAttribIPointer(2, 1, GL_UNSIGNED_SHORT, stride, (void*) offsetof(struct FastVertex, flags));
+	gl->VertexAttribPointer(7, 3, GL_FLOAT, GL_FALSE, stride, (void*) offsetof(struct FastVertex, uvw));
+	gl->VertexAttribPointer(8, 4, GL_FLOAT, GL_FALSE, stride, (void*) offsetof(struct FastVertex, bounds));
+	gl->VertexAttribPointer(9, 3, GL_FLOAT, GL_FALSE, stride, (void*) offsetof(struct FastVertex, rgb));
+	for (int i = 0; i < 10; i++) {
+		if (i < 3 || i > 6) gl->EnableVertexAttribArray(i);
+	}
 	warmUp(r, true);
 	return r;
 }
@@ -723,7 +794,11 @@ void glrDestroy(struct Glr* r) {
 		if (r->msaaFb) gl->DeleteFramebuffers(1, &r->msaaFb);
 		if (r->buffer) gl->DeleteBuffers(1, &r->buffer);
 		if (r->vao) gl->DeleteVertexArrays(1, &r->vao);
-		if (r->draw) gl->DeleteProgram(r->draw);
+		if (r->fastBuffer) gl->DeleteBuffers(1, &r->fastBuffer);
+		if (r->fastVao) gl->DeleteVertexArrays(1, &r->fastVao);
+		for (int k = 0; k < 4; k++) {
+			if (r->draw[k]) gl->DeleteProgram(r->draw[k]);
+		}
 		for (int k = 0; k < 7; k++) {
 			if (r->blit[k]) gl->DeleteProgram(r->blit[k]);
 		}
@@ -731,6 +806,7 @@ void glrDestroy(struct Glr* r) {
 	for (int i = 0; i < r->replacedCount; i++) gl->DeleteTextures(1, &r->replaced[i].texture);
 	texrepDestroy(r->texrep);
 	free(r->vertices);
+	free(r->packed);
 	free(r->staging);
 	free(r);
 }
@@ -885,21 +961,32 @@ static void flush(struct Glr* r) {
 	if (r->msaaFb) msaaSync(r);
 	gl->BindFramebuffer(GL_FRAMEBUFFER, drawFb(r));
 	gl->Viewport(0, 0, 1024 * s, 512 * s);
-	gl->UseProgram(r->draw);
-	gl->Uniform1f(r->drawZoom, (float) s);
 	gl->ActiveTexture(GL_TEXTURE0);
 	gl->BindTexture(GL_TEXTURE_2D, r->sample);
-	gl->BindVertexArray(r->vao);
-	gl->BindBuffer(GL_ARRAY_BUFFER, r->buffer);
-	gl->BufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (r->vertexCount * sizeof(struct Vertex)), r->vertices, GL_STREAM_DRAW);
+	if (r->options & GLR_FAST) {
+		for (int i = 0; i < r->vertexCount; i++) {
+			const struct Vertex* v = &r->vertices[i];
+			struct FastVertex* f = &r->packed[i];
+			f->x = v->x, f->y = v->y, f->page = v->page, f->clut = v->clut, f->winU = v->winU, f->winV = v->winV, f->flags = v->flags;
+			memcpy(f->uvw, v->uvw, sizeof f->uvw + sizeof f->bounds + sizeof f->rgb);
+		}
+		gl->BindVertexArray(r->fastVao);
+		gl->BindBuffer(GL_ARRAY_BUFFER, r->fastBuffer);
+		gl->BufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (r->vertexCount * sizeof(struct FastVertex)), r->packed, GL_STREAM_DRAW);
+	} else {
+		gl->BindVertexArray(r->vao);
+		gl->BindBuffer(GL_ARRAY_BUFFER, r->buffer);
+		gl->BufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (r->vertexCount * sizeof(struct Vertex)), r->vertices, GL_STREAM_DRAW);
+	}
 	r->stats[GLR_FLUSHES]++;
 	r->stats[GLR_VERTICES] += (uint64_t) r->vertexCount;
 	r->stats[GLR_DRAWS] += (uint64_t) r->runCount;
 	gl->Enable(GL_SCISSOR_TEST);
-	int blend = -2, depth = -1;
+	int blend = -2, depth = -1, kind = -1;
 	if (r->depth) gl->Enable(GL_DEPTH_TEST);
 	for (int i = 0; i < r->runCount; i++) {
 		const struct Run* run = &r->runs[i];
+		if (run->kind != kind) gl->UseProgram(r->draw[kind = run->kind]);
 		if (run->blend != blend) setBlend(gl, blend = run->blend);
 		if (r->depth && run->depth != depth) {
 			// PGXP's 3D drawn in front of what's nearer is hidden; anything else goes over all and is far
@@ -934,15 +1021,16 @@ static void flush(struct Glr* r) {
 }
 
 // Room for n vertices drawn with blend inside the clip rectangle (x0, y0, x1, y1 exclusive).
-static struct Vertex* add(struct Glr* r, int n, int blend, int depth, const int32_t clip[4]) {
+static struct Vertex* add(struct Glr* r, int n, int blend, int depth, int kind, const int32_t clip[4]) {
 	if (r->vertexCount + n > VERTICES || r->runCount == RUNS) flush(r);
 	struct Run* last = r->runCount ? &r->runs[r->runCount - 1] : NULL;
-	if (!last || last->blend != blend || last->depth != depth || memcmp(last->clip, clip, sizeof last->clip)) {
+	if (!last || last->blend != blend || last->depth != depth || last->kind != kind || memcmp(last->clip, clip, sizeof last->clip)) {
 		last = &r->runs[r->runCount++];
 		last->first = r->vertexCount;
 		last->count = 0;
 		last->blend = blend;
 		last->depth = depth;
+		last->kind = kind;
 		memcpy(last->clip, clip, sizeof last->clip);
 	}
 	last->count += n;
@@ -1006,6 +1094,7 @@ static void emit(struct Glr* r, const struct GlrState* s, const struct Vertex* v
 	// PGXP's 3D: opaque texels write their depth, blended ones only test it
 	bool deep = (v[0].flags & F_DEPTH) != 0;
 	int depthOpaque = deep ? DEPTH_TEST_WRITE : DEPTH_FAR, depthBlend = deep ? DEPTH_TEST : DEPTH_FAR;
+	int kind = textured ? 1 + (s->texMode < 2 ? s->texMode : 2) : 0;
 	struct Vertex skipped[6];
 	if (s->skip >= 0) {
 		memcpy(skipped, v, (size_t) n * sizeof *v);
@@ -1013,17 +1102,17 @@ static void emit(struct Glr* r, const struct GlrState* s, const struct Vertex* v
 		v = skipped;
 	}
 	if (s->blend < 0) {
-		memcpy(add(r, n, opaque, depthOpaque, clip), v, (size_t) n * sizeof *v);
+		memcpy(add(r, n, opaque, depthOpaque, kind, clip), v, (size_t) n * sizeof *v);
 	} else {
 		// Mode 0 with the mask test isn't done: it blends without
 		int blend = s->maskEval && s->blend ? BLEND_MASKED + s->blend : s->blend;
 		uint16_t semi = (uint16_t) ((textured ? F_SEMI_TEXELS : 0) | (s->blend == 0 ? F_SCALED : 0) | (s->blend == 3 ? F_QUARTER : 0));
 		if (textured) {
-			struct Vertex* o = add(r, n, opaque, depthOpaque, clip);
+			struct Vertex* o = add(r, n, opaque, depthOpaque, kind, clip);
 			memcpy(o, v, (size_t) n * sizeof *v);
 			for (int i = 0; i < n; i++) o[i].flags |= F_OPAQUE_TEXELS;
 		}
-		struct Vertex* t = add(r, n, blend, depthBlend, clip);
+		struct Vertex* t = add(r, n, blend, depthBlend, kind, clip);
 		memcpy(t, v, (size_t) n * sizeof *v);
 		for (int i = 0; i < n; i++) t[i].flags |= semi;
 	}
@@ -1041,6 +1130,15 @@ static void setPlanes(struct Vertex* v, const struct GlrPlane planes[5]) {
 		v->plane[10 + i] = planes[i].dy;
 	}
 	v->plane[15] = 0;
+}
+
+// The Fast shader's values a little past the exact ones, so that a value falling on a whole number
+// (as a scaled-up texel's edge does) comes out on the same side as the console's after interpolation.
+#define FAST_BIAS (1.0f / 512)
+
+// A plane's value at VRAM pixel x, y (its fraction too), for the Fast shader's interpolated values.
+static float planeAt(const struct GlrPlane* plane, int32_t x, int32_t y) {
+	return (float) (plane->base + plane->dx * (uint32_t) x + plane->dy * (uint32_t) y) / 16777216.0f + FAST_BIAS;
 }
 
 void glrTriangle(struct Glr* r, const struct GlrState* s, const int32_t xy[3][2], const struct GlrPlane planes[5], const int32_t uvRect[4],
@@ -1071,6 +1169,12 @@ void glrTriangle(struct Glr* r, const struct GlrState* s, const int32_t xy[3][2]
 		}
 		memcpy(v[i].bounds, bounds, sizeof bounds);
 		if (!precise) v[i].flags = flags;
+		if (!precise && (r->options & GLR_FAST)) {
+			v[i].flags |= F_PRECISE;
+			v[i].uvw[0] = planeAt(&planes[0], px, py);
+			v[i].uvw[1] = planeAt(&planes[1], px, py);
+			for (int k = 0; k < 3; k++) v[i].rgb[k] = planeAt(&planes[2 + k], px, py);
+		}
 		texInfo(s, &v[i]);
 		setPlanes(&v[i], planes);
 		if (px < x0) x0 = px;
@@ -1118,6 +1222,13 @@ void glrSprite(struct Glr* r, const struct GlrState* s, int32_t x, int32_t y, in
 		c[i] = q;
 		c[i].x = (int16_t) ((i & 1 ? x + w : x) * 16);
 		c[i].y = (int16_t) ((i & 2 ? y + h : y) * 16);
+		if (r->options & GLR_FAST) {
+			// (u and v counted with their signs, so that a flipped sprite's coordinates below 0 interpolate)
+			c[i].flags |= F_PRECISE;
+			c[i].uvw[0] = (float) ((int32_t) u0 + (flipX ? -1 : 1) * (i & 1 ? w : 0)) + 0.5f + FAST_BIAS;
+			c[i].uvw[1] = (float) ((int32_t) v + (flipY ? -1 : 1) * (i & 2 ? h : 0)) + 0.5f + FAST_BIAS;
+			for (int k = 0; k < 3; k++) c[i].rgb[k] = (float) (color >> 8 * k & 0xFF) + 0.5f + FAST_BIAS;
+		}
 	}
 	struct Vertex t[6] = { c[0], c[1], c[2], c[1], c[3], c[2] };
 	emit(r, s, t, 6, textured, x, y, x + w, y + h);
@@ -1158,6 +1269,12 @@ void glrLine(struct Glr* r, const struct GlrState* s, const struct GlrVertex in[
 		c[i] = q;
 		c[i].x = (int16_t) (e->x * 16 + along * ex + (wide ? 0 : side));
 		c[i].y = (int16_t) (e->y * 16 + along * ey + (wide ? side : 0));
+		if (r->options & GLR_FAST) {
+			c[i].flags |= F_PRECISE;
+			c[i].rgb[0] = (float) e->r + 0.5f + FAST_BIAS;
+			c[i].rgb[1] = (float) e->g + 0.5f + FAST_BIAS;
+			c[i].rgb[2] = (float) e->b + 0.5f + FAST_BIAS;
+		}
 	}
 	struct Vertex t[6] = { c[0], c[1], c[2], c[1], c[3], c[2] };
 	int32_t x0 = p[0].x < p[1].x ? p[0].x : p[1].x, y0 = p[0].y < p[1].y ? p[0].y : p[1].y;
