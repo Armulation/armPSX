@@ -74,15 +74,17 @@ set_target_properties(armpsx PROPERTIES C_VISIBILITY_PRESET hidden)
 # GCC's -O2 cost model won't vectorize the scanline output's 16- to 32-bit widening
 set_source_files_properties(src/gpu.c src/cdrom.c PROPERTIES COMPILE_OPTIONS $<$<C_COMPILER_ID:GNU>:-fvect-cost-model=dynamic>)
 
-# Vulkan: the GL renderer's GL done with Vulkan (src/vkgl.c, from armN64), its shaders compiled by
-# glslang, built in from ARMPSX_GLSLANG_DIR.
+# Vulkan: the GL renderer's GL done with Vulkan (Armulators' vkgl, copied into shared/vkgl and
+# compared by tools/check-shared.sh), its shaders compiled by glslang, built in from ARMPSX_GLSLANG_DIR.
 option(ARMPSX_VULKAN "Build the Vulkan renderer" ON)
 set(ARMPSX_GLSLANG_DIR "${CMAKE_SOURCE_DIR}/deps/glslang" CACHE PATH "glslang's source")
 if(ARMPSX_VULKAN AND EXISTS ${ARMPSX_GLSLANG_DIR}/glslang/MachineIndependent/ShaderLang.cpp)
 	enable_language(CXX)
-	include(cmake/glslang.cmake)
-	target_sources(armpsx PRIVATE src/vkgl.c)
-	target_include_directories(armpsx PUBLIC deps/vulkan/include)
+	set(GLSLANG_DIR ${ARMPSX_GLSLANG_DIR})
+	include(shared/vkgl/glslang.cmake)
+	target_sources(armpsx PRIVATE shared/vkgl/vkgl.c)
+	set_source_files_properties(shared/vkgl/vkgl.c PROPERTIES COMPILE_DEFINITIONS VKGL_NAME="armPSX")
+	target_include_directories(armpsx PUBLIC shared/vkgl deps/vulkan/include)
 	target_compile_definitions(armpsx PUBLIC ARMPSX_VULKAN)
 	target_link_libraries(armpsx PUBLIC glslang)
 	set(ARMPSX_LINKER_LANGUAGE CXX)

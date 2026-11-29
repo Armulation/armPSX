@@ -28,7 +28,8 @@ picture a frame late, drawing it while the next frame runs.
 - PGXP (precise geometry for the GL renderer) is Beetle PSX's `pgxp/` (by iCatButler and the Beetle
   PSX team, GPL-2.0-or-later) in `src/pgxp`, with its GTE, CPU and GPU hooks ported from Beetle PSX.
 - CHD support uses libchdr (BSD-3-Clause) in `deps/libchdr`, and PBP blocks its miniz (MIT).
-- The GLES context code (`src/gles.c`) and the GL done with Vulkan (`src/vkgl.c`) come from armN64.
+- The GLES context code (`src/gles.c`) comes from armN64, and the GL done with Vulkan (`shared/vkgl`) from
+  Armulators.
 - The Vulkan renderer's shaders are compiled with glslang (Khronos; licenses in `deps/glslang`), and
   the Vulkan headers in `deps/vulkan` are Apache-2.0 OR MIT.
 

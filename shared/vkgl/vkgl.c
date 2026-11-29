@@ -1,14 +1,12 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
- *
- * From armN64's vkgl.c. */
+ * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 #include "vkgl.h"
 
 // Names and shader lines are cut at their buffers, longer than any the renderer makes.
 #pragma GCC diagnostic ignored "-Wformat-truncation"
 
-#include "gles.h"
 
 #include <dlfcn.h>
 #include <fenv.h>
@@ -18,6 +16,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+// Where the core keeps compiled programs and pipelines ("" for nowhere): its gles.c's.
+const char* glesCacheDirectory(void);
 
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
@@ -927,7 +928,7 @@ static bool ownDevice(char* error, size_t errorSize) {
 	if (vkEnumerateInstanceVersion) {
 		vkEnumerateInstanceVersion(&version);
 	}
-	VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "armPSX", 1, "armPSX", 1,
+	VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, VKGL_NAME, 1, VKGL_NAME, 1,
 		                      version >= VK_API_VERSION_1_1 ? VK_API_VERSION_1_1 : VK_API_VERSION_1_0 };
 	PFN_vkEnumerateInstanceExtensionProperties instanceExtensions = (PFN_vkEnumerateInstanceExtensionProperties) get(NULL, "vkEnumerateInstanceExtensionProperties");
 	const char* properties2 = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
@@ -1882,7 +1883,7 @@ static bool linkProgram(struct Prog* p) {
 			keepSpirv(path, vCode, vWords, fCode, fWords);
 		}
 	}
-	if (getenv("PSX_VKGL_SHADERS") && (!vCode || !fCode)) {
+	if (getenv("VKGL_SHADERS") && (!vCode || !fCode)) {
 		fprintf(stderr, "vkgl: program failed:\n%s\n---\n%s\n---\n%s\n", vText ? vText : "", fText ? fText : "", p->log ? p->log : "");
 	}
 	free(vText);
@@ -3065,8 +3066,8 @@ static void glColorMask_(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
 }
 
 static const unsigned char* glGetString_(GLenum name) {
-	const char* s = name == GL_RENDERER ? V.renderer : name == GL_VERSION ? "OpenGL ES 3.1 (armPSX on Vulkan)"
-	              : name == GL_VENDOR ? "armPSX"
+	const char* s = name == GL_RENDERER ? V.renderer : name == GL_VERSION ? "OpenGL ES 3.1 (" VKGL_NAME " on Vulkan)"
+	              : name == GL_VENDOR ? VKGL_NAME
 	              : name == GL_SHADING_LANGUAGE_VERSION ? "OpenGL ES GLSL ES 3.10"
 	              : name == GL_EXTENSIONS               ? "GL_NV_texture_barrier"
 	                                                    : "";
