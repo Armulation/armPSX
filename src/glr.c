@@ -31,6 +31,7 @@ enum {
 	GL_RENDERBUFFER = 0x8D41, GL_DEPTH24_STENCIL8 = 0x88F0, GL_DEPTH_STENCIL_ATTACHMENT = 0x821A, GL_DEPTH_TEST = 0x0B71,
 	GL_DEPTH_BUFFER_BIT = 0x0100, GL_LEQUAL = 0x0203, GL_ALWAYS = 0x0207, GL_TRUE = 1,
 	GL_PACK_ALIGNMENT = 0x0D05, GL_UNPACK_ALIGNMENT = 0x0CF5, GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117,
+	GL_RENDERER = 0x1F01, GL_VERSION = 0x1F02, GL_PROGRAM_BINARY_LENGTH = 0x8741, GL_PROGRAM_BINARY_RETRIEVABLE_HINT = 0x8257,
 };
 
 struct Gl {
@@ -66,6 +67,10 @@ struct Gl {
 	void (*AttachShader)(GLuint, GLuint);
 	void (*LinkProgram)(GLuint);
 	void (*GetProgramiv)(GLuint, GLenum, GLint*);
+	void (*GetProgramBinary)(GLuint, GLsizei, GLsizei*, GLenum*, void*);
+	void (*ProgramBinary)(GLuint, GLenum, const void*, GLsizei);
+	void (*ProgramParameteri)(GLuint, GLenum, GLint);
+	const unsigned char* (*GetString)(GLenum);
 	void (*GetProgramInfoLog)(GLuint, GLsizei, GLsizei*, char*);
 	void (*UseProgram)(GLuint);
 	void (*DeleteProgram)(GLuint);
@@ -456,6 +461,60 @@ static GLuint shader(struct Gl* gl, GLenum type, const char* source, char* error
 	return s;
 }
 
+// Compiled programs kept on disk (glesCacheDir) by their sources and the driver, as armN64 keeps them:
+// some drivers (Android's) take long to compile and keep nothing themselves.
+static bool cachePath(struct Gl* gl, const char* vertex, const char* fragment, char* path, size_t size) {
+	if (!glesCacheDirectory()[0] || !gl->ProgramBinary) return false;
+	const char* parts[4] = { (const char*) gl->GetString(GL_RENDERER), (const char*) gl->GetString(GL_VERSION), vertex, fragment };
+	uint64_t h = 14695981039346656037ull;
+	for (int i = 0; i < 4; i++) {
+		for (const char* c = parts[i] ? parts[i] : ""; *c; c++) h = (h ^ (uint8_t) *c) * 1099511628211ull;
+	}
+	snprintf(path, size, "%s/%016llx.bin", glesCacheDirectory(), (unsigned long long) h);
+	return true;
+}
+
+static GLuint cachedProgram(struct Gl* gl, const char* path) {
+	FILE* f = fopen(path, "rb");
+	if (!f) return 0;
+	GLenum format = 0;
+	void* binary = NULL;
+	long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) - (long) sizeof format : -1;
+	GLuint p = 0;
+	if (size > 0 && fseek(f, 0, SEEK_SET) == 0 && fread(&format, sizeof format, 1, f) == 1 && (binary = malloc((size_t) size)) &&
+	    fread(binary, 1, (size_t) size, f) == (size_t) size) {
+		p = gl->CreateProgram();
+		gl->ProgramBinary(p, format, binary, (GLsizei) size);
+		GLint ok = 0;
+		gl->GetProgramiv(p, GL_LINK_STATUS, &ok);
+		if (!ok) {
+			gl->DeleteProgram(p);
+			p = 0;
+		}
+	}
+	free(binary);
+	fclose(f);
+	return p;
+}
+
+static void saveProgram(struct Gl* gl, GLuint p, const char* path) {
+	GLint size = 0;
+	gl->GetProgramiv(p, GL_PROGRAM_BINARY_LENGTH, &size);
+	void* binary = size > 0 ? malloc((size_t) size) : NULL;
+	GLenum format = 0;
+	GLsizei length = 0;
+	if (binary) gl->GetProgramBinary(p, size, &length, &format, binary);
+	char temporary[4200];
+	snprintf(temporary, sizeof temporary, "%s.tmp", path);
+	FILE* f = length > 0 ? fopen(temporary, "wb") : NULL;
+	if (f) {
+		bool ok = fwrite(&format, sizeof format, 1, f) == 1 && fwrite(binary, 1, (size_t) length, f) == (size_t) length;
+		if (fclose(f) == 0 && ok) rename(temporary, path);
+		else remove(temporary);
+	}
+	free(binary);
+}
+
 // The fragment shader with defines after its first line (#version).
 static GLuint program(struct Gl* gl, const char* vertex, const char* fragment, const char* defines, char* error, size_t errorSize) {
 	const char* rest = strchr(fragment, '\n') + 1;
@@ -465,6 +524,13 @@ static GLuint program(struct Gl* gl, const char* vertex, const char* fragment, c
 	memcpy(source, fragment, first);
 	strcpy(source + first, defines);
 	strcat(source, rest);
+	char path[4200];
+	bool keep = cachePath(gl, vertex, source, path, sizeof path);
+	GLuint cached = keep ? cachedProgram(gl, path) : 0;
+	if (cached) {
+		free(source);
+		return cached;
+	}
 	GLuint vs = shader(gl, GL_VERTEX_SHADER, vertex, error, errorSize);
 	GLuint fs = vs ? shader(gl, GL_FRAGMENT_SHADER, source, error, errorSize) : 0;
 	free(source);
@@ -475,6 +541,7 @@ static GLuint program(struct Gl* gl, const char* vertex, const char* fragment, c
 	GLuint p = gl->CreateProgram();
 	gl->AttachShader(p, vs);
 	gl->AttachShader(p, fs);
+	if (keep) gl->ProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
 	gl->LinkProgram(p);
 	gl->DeleteShader(vs);
 	gl->DeleteShader(fs);
@@ -487,6 +554,7 @@ static GLuint program(struct Gl* gl, const char* vertex, const char* fragment, c
 		gl->DeleteProgram(p);
 		return 0;
 	}
+	if (keep) saveProgram(gl, p, path);
 	return p;
 }
 
@@ -500,6 +568,8 @@ static bool load(struct Glr* r) {
 	      LOAD(FramebufferRenderbuffer) && LOAD(DepthFunc) && LOAD(DepthMask) && LOAD(ClearDepthf))) r->gl.ClearDepthf = NULL;
 	// Only for MSAA
 	(void) LOAD(RenderbufferStorageMultisample);
+	// Only for keeping compiled programs (glesCacheDir)
+	if (!(LOAD(GetProgramBinary) && LOAD(ProgramBinary) && LOAD(ProgramParameteri) && LOAD(GetString))) r->gl.ProgramBinary = NULL;
 	return LOAD(GenTextures) && LOAD(DeleteTextures) && LOAD(BindTexture) && LOAD(ActiveTexture) && LOAD(TexImage2D) &&
 	       LOAD(TexSubImage2D) && LOAD(TexParameteri) && LOAD(GenFramebuffers) && LOAD(DeleteFramebuffers) &&
 	       LOAD(BindFramebuffer) && LOAD(FramebufferTexture2D) && LOAD(CheckFramebufferStatus) && LOAD(BlitFramebuffer) &&

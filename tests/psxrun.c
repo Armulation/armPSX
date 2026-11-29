@@ -421,8 +421,10 @@ int main(int argc, char** argv) {
 		p->pcStop = strtoul(getenv("PSXRUN_PCSTOP"), NULL, 16);
 	}
 	// PSX_RENDERER=gl (or vulkan, its GL done with Vulkan): the GL renderer draws a picture as well (PSX_SCALE times), saved next to the
-	// software one (prefix-gl-frame.ppm); PSXRUN_GLVRAM=file saves its VRAM at the end.
+	// software one (prefix-gl-frame.ppm); PSXRUN_GLVRAM=file saves its VRAM at the end. PSXRUN_SHADER_CACHE=dir keeps
+	// compiled programs there.
 	struct Gles* gles = NULL;
+	if (getenv("PSXRUN_SHADER_CACHE")) glesCacheDir(getenv("PSXRUN_SHADER_CACHE"));
 	const char* renderer = getenv("PSX_RENDERER");
 	if (renderer && (!strcmp(renderer, "gl") || !strcmp(renderer, "vulkan"))) {
 		char error[256] = "";

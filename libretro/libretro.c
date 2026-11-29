@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
 #include "libretro.h"
@@ -1078,6 +1079,18 @@ static void giveMemoryMap(void) {
 	environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
 }
 
+// Compiled GPU programs (GL program binaries, Vulkan pipelines) kept in system/armPSX/cache.
+static void shaderCache(void) {
+	const char* system = NULL;
+	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system) || !system) return;
+	char dir[4096];
+	snprintf(dir, sizeof dir, "%s/armPSX", system);
+	mkdir(dir, 0755);
+	snprintf(dir, sizeof dir, "%s/armPSX/cache", system);
+	mkdir(dir, 0755);
+	glesCacheDir(dir);
+}
+
 bool retro_load_game(const struct retro_game_info* game) {
 	if (!game || !game->path) return false;
 	// The picture in 16 bits unless 24 are asked for: half the bytes for the frontend to take
@@ -1088,6 +1101,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		format = RETRO_PIXEL_FORMAT_XRGB8888;
 		if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) return false;
 	}
+	shaderCache();
 	psx = psxCreate();
 	psx->picture565 = format == RETRO_PIXEL_FORMAT_RGB565;
 	rotationSet = ~0u;
