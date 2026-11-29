@@ -74,22 +74,24 @@ set_target_properties(armpsx PROPERTIES C_VISIBILITY_PRESET hidden)
 # GCC's -O2 cost model won't vectorize the scanline output's 16- to 32-bit widening
 set_source_files_properties(src/gpu.c src/cdrom.c PROPERTIES COMPILE_OPTIONS $<$<C_COMPILER_ID:GNU>:-fvect-cost-model=dynamic>)
 
-# Vulkan: the GL renderer's GL done with Vulkan (Armulators' vkgl, copied into shared/vkgl and
-# compared by tools/check-shared.sh), its shaders compiled by glslang, built in from ARMPSX_GLSLANG_DIR.
+# Vulkan: the GL renderer's GL calls are done with Vulkan by Armulators' vkgl, which is copied into
+# shared/vkgl and compared by tools/check-shared.sh. Vulkan's headers and glslang, which compiles its
+# shaders, come from Armulators (armulators/cmake/vulkan.cmake). Get the submodule with git submodule
+# update --init, or pass -DARMPSX_VULKAN=OFF for a core without the renderer.
 option(ARMPSX_VULKAN "Build the Vulkan renderer" ON)
-set(ARMPSX_GLSLANG_DIR "${CMAKE_SOURCE_DIR}/deps/glslang" CACHE PATH "glslang's source")
-if(ARMPSX_APP AND ARMPSX_VULKAN AND NOT EXISTS ${ARMPSX_GLSLANG_DIR}/glslang/MachineIndependent/ShaderLang.cpp)
-	message(FATAL_ERROR "Vulkan app builds need the glslang dependency; initialize the repository submodules")
-endif()
-if(ARMPSX_VULKAN AND EXISTS ${ARMPSX_GLSLANG_DIR}/glslang/MachineIndependent/ShaderLang.cpp)
+if(ARMPSX_VULKAN)
+	if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/armulators/cmake/vulkan.cmake)
+		message(FATAL_ERROR "The Vulkan renderer takes Vulkan's headers and glslang from the armulators "
+			"submodule: git submodule update --init, or -DARMPSX_VULKAN=OFF")
+	endif()
 	enable_language(CXX)
-	set(GLSLANG_DIR ${ARMPSX_GLSLANG_DIR})
-	include(shared/vkgl/glslang.cmake)
+	include(armulators/cmake/vulkan.cmake)
+	armulators_glslang()
 	target_sources(armpsx PRIVATE shared/vkgl/vkgl.c)
 	set_source_files_properties(shared/vkgl/vkgl.c PROPERTIES COMPILE_DEFINITIONS VKGL_NAME="armPSX")
-	target_include_directories(armpsx PUBLIC shared/vkgl deps/vulkan/include)
+	target_include_directories(armpsx PUBLIC shared/vkgl)
 	target_compile_definitions(armpsx PUBLIC ARMPSX_VULKAN)
-	target_link_libraries(armpsx PUBLIC glslang)
+	target_link_libraries(armpsx PUBLIC armulators-vulkan armulators-glslang)
 	set(ARMPSX_LINKER_LANGUAGE CXX)
 else()
 	set(ARMPSX_LINKER_LANGUAGE C)
@@ -143,7 +145,7 @@ if(ARMPSX_APP)
 	add_subdirectory(armulators)
 	set(APP_VULKAN_ARGS)
 	if(ARMPSX_LINKER_LANGUAGE STREQUAL "CXX")
-		set(APP_VULKAN_ARGS VULKAN_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/deps/vulkan/include)
+		set(APP_VULKAN_ARGS VULKAN_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/armulators/deps/vulkan/include)
 	endif()
 	armulators_app(armpsx-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
 		SOURCES libretro/libretro.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/libretro

@@ -30,13 +30,18 @@ picture a frame late, drawing it while the next frame runs.
 - CHD support uses libchdr (BSD-3-Clause) in `deps/libchdr`, and PBP blocks its miniz (MIT).
 - The GLES context code (`src/gles.c`) comes from armN64, and the GL done with Vulkan (`shared/vkgl`) from
   Armulators.
-- The Vulkan renderer's shaders are compiled with glslang (Khronos; licenses in `deps/glslang`), and
-  the Vulkan headers in `deps/vulkan` are Apache-2.0 OR MIT.
+- The Vulkan renderer's shaders are compiled with glslang (Khronos; licenses in
+  `armulators/deps/glslang`), and the Vulkan headers in `armulators/deps/vulkan` are Apache-2.0 OR
+  MIT. Both come from the `armulators` submodule.
 
 ## Building
 
+    git submodule update --init
     cmake -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build
+
+The Vulkan renderer takes Vulkan's headers and glslang from the `armulators` submodule; without it,
+`-DARMPSX_VULKAN=OFF` builds the cores with the GL and software renderers only.
 
 This builds `psxrun`, a command-line runner, and two libretro cores. The core
 uses a BIOS from the system folder when there is one: `scph5501.bin` (USA), `scph5502.bin` (Europe)
