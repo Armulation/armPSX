@@ -261,6 +261,19 @@ ALWAYS void addDy(struct Interp* i, const struct Deltas* d, uint32_t n, bool gou
 
 typedef uint16_t V16 __attribute__((vector_size(16)));
 typedef int16_t S16 __attribute__((vector_size(16)));
+typedef uint32_t V32 __attribute__((vector_size(32)));
+
+// The dither offsets of 8 pixels in a row from a pixel at x & 3, for each y & 3.
+static S16 ditherRows[4][4];
+
+static void ditherRowsMake(void) {
+	static bool made;
+	if (made) return;
+	made = true;
+	for (int y = 0; y < 4; y++)
+		for (int x = 0; x < 4; x++)
+			for (int k = 0; k < 8; k++) ditherRows[y][x][k] = ditherTable[y][(x + k) & 3];
+}
 
 ALWAYS V16 vsel(V16 m, V16 a, V16 b) {
 	return (a & m) | (b & ~m);
@@ -332,17 +345,44 @@ ALWAYS void drawSpan(struct Gpu* g, bool hires, bool draw, int y, int32_t xStart
 	if (VECTOR_SPANS && draw && w >= 8 && !(textured && !hires && texOverlap(g, texMode, y, x, w))) {
 		uint16_t* dest = hires ? &HIRES(g, x, y) : &g->vram[(y & 511) * 1024 + x];
 		bool dith = g->dither && (textured ? texMult : gouraud);
-		S16 off = {};
-		for (int k = 0; dith && k < 8; k++) off[k] = ditherTable[y & 3][(x + k) & 3];
+		S16 off = dith ? ditherRows[y & 3][x & 3] : (S16) {};
 		V16 c0 = (V16) {} + (uint16_t) (ig.r >> (COORD_FBS + COORD_POST_PADDING));
 		V16 c1 = (V16) {} + (uint16_t) (ig.g >> (COORD_FBS + COORD_POST_PADDING));
 		V16 c2 = (V16) {} + (uint16_t) (ig.b >> (COORD_FBS + COORD_POST_PADDING));
 		// (upscaled, neighbouring pixels mostly share a texel: it's fetched again only when it changes)
 		uint32_t lastU = ~0u, lastV = ~0u;
 		uint16_t last = 0;
+		// The Fast and Balanced modes' texels straight from VRAM (texel()), and the colours, worked out
+		// for 8 pixels at once; only the reads are one by one
+		const V32 steps = { 0, 1, 2, 3, 4, 5, 6, 7 };
+		bool wide = !hires && g->roughTime;
 		do {
 			V16 fore = {}, active = ~(V16) {};
-			for (int k = 0; k < 8; k++) {
+			// (the texels gathered in an array, then taken into a vector at once)
+			uint16_t texels[8];
+			if (wide) {
+				if (textured) {
+					V32 u = (ig.u + steps * d->dudx) >> (COORD_FBS + COORD_POST_PADDING);
+					V32 v = (ig.v + steps * d->dvdx) >> (COORD_FBS + COORD_POST_PADDING);
+					V32 uExt = (u & g->window.xAnd) + g->window.xAdd;
+					V32 at = (((v & g->window.yAnd) + g->window.yAdd) * 1024 + ((uExt >> (2 - texMode)) & 1023)) & (512 * 1024 - 1);
+					V32 words;
+					for (int k = 0; k < 8; k++) words[k] = g->vram[at[k]];
+					if (texMode == 2) {
+						for (int k = 0; k < 8; k++) texels[k] = (uint16_t) words[k];
+					} else {
+						V32 index = texMode == 0 ? (words >> ((uExt & 3) * 4)) & 0xF : (words >> ((uExt & 1) * 8)) & 0xFF;
+						for (int k = 0; k < 8; k++) texels[k] = g->clut[index[k]];
+					}
+				}
+				if (gouraud) {
+					c0 = __builtin_convertvector((ig.r + steps * d->drdx) >> (COORD_FBS + COORD_POST_PADDING), V16);
+					c1 = __builtin_convertvector((ig.g + steps * d->dgdx) >> (COORD_FBS + COORD_POST_PADDING), V16);
+					c2 = __builtin_convertvector((ig.b + steps * d->dbdx) >> (COORD_FBS + COORD_POST_PADDING), V16);
+				}
+				addDx(&ig, d, 8, gouraud, textured);
+			}
+			for (int k = 0; !wide && k < 8; k++) {
 				if (textured && hires) {
 					uint32_t tu = ig.u >> (COORD_FBS + COORD_POST_PADDING), tv = ig.v >> (COORD_FBS + COORD_POST_PADDING);
 					if (tu != lastU || tv != lastV) {
@@ -350,9 +390,9 @@ ALWAYS void drawSpan(struct Gpu* g, bool hires, bool draw, int y, int32_t xStart
 						lastU = tu;
 						lastV = tv;
 					}
-					fore[k] = last;
+					texels[k] = last;
 				} else if (textured) {
-					fore[k] = texel(g, true, texMode, ig.u >> (COORD_FBS + COORD_POST_PADDING), ig.v >> (COORD_FBS + COORD_POST_PADDING));
+					texels[k] = texel(g, true, texMode, ig.u >> (COORD_FBS + COORD_POST_PADDING), ig.v >> (COORD_FBS + COORD_POST_PADDING));
 				}
 				if (gouraud) {
 					c0[k] = (uint16_t) (ig.r >> (COORD_FBS + COORD_POST_PADDING));
@@ -362,6 +402,7 @@ ALWAYS void drawSpan(struct Gpu* g, bool hires, bool draw, int y, int32_t xStart
 				addDx(&ig, d, 1, gouraud, textured);
 			}
 			if (textured) {
+				memcpy(&fore, texels, sizeof fore);
 				active = (V16) (fore != 0);
 				if (texMult) fore = modulate(fore, c0, c1, c2, off);
 			} else if (dith) {
@@ -2540,6 +2581,7 @@ static void startDrawThread(struct Psx* p) {
 
 void gpuReset(struct Psx* p) {
 	struct Gpu* g = &p->gpu;
+	ditherRowsMake();
 	for (int y = 0; y < 4; y++) {
 		for (int x = 0; x < 4; x++) {
 			for (int v = 0; v < 512; v++) {
