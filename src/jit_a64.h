@@ -1153,20 +1153,27 @@ static void emitBranch(struct Compile* k, uint32_t pc, uint32_t instr, int pendi
 }
 
 // V0-V2 (the GTE's data registers 0-5) without a call: xy as a word, z as a sign-extended half
-static void gteVector(struct Emitter* e, int reg) {
-	aMovImm64(e, X1, (uint64_t) (uintptr_t) (GTE_Vectors() + (reg >> 1) * 4 + (reg & 1) * 2));
-}
-
-static void gteWriteVector(struct Emitter* e, int value, int reg) {
-	gteVector(e, reg);
-	if (reg & 1) aStrh(e, value, X1, 0);
+// A move to or from data register reg with a load or store through x1, if it's one (GTE_DataPlace).
+static bool gteWriteData(struct Emitter* e, int value, int reg) {
+	int how;
+	void* place = GTE_DataPlace(reg, true, &how);
+	if (!place) return false;
+	aMovImm64(e, X1, (uint64_t) (uintptr_t) place);
+	if (how == GTE_MOVE_S16 || how == GTE_MOVE_U16) aStrh(e, value, X1, 0);
 	else aStr(e, value, X1, 0);
+	if (how == GTE_MOVE_32_TWICE) aStr(e, value, X1, 4);
+	return true;
 }
 
-static void gteReadVector(struct Emitter* e, int dst, int reg) {
-	gteVector(e, reg);
-	if (reg & 1) aLdst(e, L_LDRSH, dst, X1, ZR, L_UXTW);
+static bool gteReadData(struct Emitter* e, int dst, int reg) {
+	int how;
+	void* place = GTE_DataPlace(reg, false, &how);
+	if (!place) return false;
+	aMovImm64(e, X1, (uint64_t) (uintptr_t) place);
+	if (how == GTE_MOVE_S16) aLdst(e, L_LDRSH, dst, X1, ZR, L_UXTW);
+	else if (how == GTE_MOVE_U16) aLdst(e, L_LDRH, dst, X1, ZR, L_UXTW);
 	else aLdr(e, dst, X1, 0);
+	return true;
 }
 
 static void waitGte(struct Emitter* e) {
@@ -1196,8 +1203,7 @@ static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 		stUses(k, rs);
 		stCommit(k, pending);
 		waitGte(e);
-		if (rt < 6) {
-			gteReadVector(e, X0, rt);
+		if (gteReadData(e, X0, rt)) {
 			aStr(e, X0, X11, 0);
 			return;
 		}
@@ -1214,10 +1220,8 @@ static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 	lwc2Pass(k, instr, pending, 0);
 	coldHere(k, COLD_LWC2, otherSite, instr, pending, start);
 	waitGte(e);
-	if (rt < 6) {
-		gteWriteVector(e, X5, rt);
+	if (gteWriteData(e, X5, rt))
 		return;
-	}
 	cacheFlush(k);
 	movI(e, X0, rt);
 	aMov(e, X1, X5);
@@ -1251,9 +1255,7 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 		aCselX(e, X0, X0, ZR, C_GT);
 		aStrb(e, X0, X19, OFF(cpu.ldAbsorb));
 		aDp(e, A_ADD | W64, X21, X21, X0, S_LSL, 0);
-		if (rs == 0 && rd < 6) {
-			gteReadVector(e, X0, rd);
-		} else {
+		if (rs != 0 || !gteReadData(e, X0, rd)) {
 			cacheFlush(k);
 			movI(e, X0, rd);
 			callC(e, (const void*) (rs == 0 ? GTE_ReadDR : GTE_ReadCR));
@@ -1268,10 +1270,8 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 	aLdrX(e, X0, X19, OFF(cpu.gteDone));
 	aCmpX(e, X21, X0);
 	aCselX(e, X21, X0, X21, C_LT);
-	if (rs == 4 && rd < 6) {
-		gteWriteVector(e, X5, rd);
+	if (rs == 4 && gteWriteData(e, X5, rd))
 		return;
-	}
 	cacheFlush(k);
 	movI(e, X0, rd);
 	aMov(e, X1, X5);

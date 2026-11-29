@@ -357,7 +357,8 @@ void GTE_WriteCR(unsigned int which, uint32_t value);
 uint32_t GTE_ReadCR(unsigned int which);
 void GTE_WriteDR(unsigned int which, uint32_t value);
 uint32_t GTE_ReadDR(unsigned int which);
-int16_t* GTE_Vectors(void);
+enum { GTE_MOVE_32, GTE_MOVE_S16, GTE_MOVE_U16, GTE_MOVE_32_TWICE };
+void* GTE_DataPlace(unsigned int which, bool write, int* how);
 void gteState(struct SaveState* s);
 // The widescreen hack: the GTE's screen X scaled by aspect_q16 / 65536 (0: off).
 void GTE_SetWidescreen(int32_t aspect_q16);

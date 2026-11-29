@@ -510,10 +510,34 @@ void GTE_WriteDR(unsigned int which, uint32_t value)
  }
 }
 
-// V0-V2 (data registers 0-5), for the recompiler's moves to and from them
-int16_t* GTE_Vectors(void)
+// Where the recompiler can move data register `which` to or from with one load or store, and how
+// (*how): the word as it is, or a halfword read sign- or zero-extended and written cut short; data
+// register 14 is written to two places a word apart. NULL: GTE_ReadDR or GTE_WriteDR does more.
+void* GTE_DataPlace(unsigned int which, bool write, int* how)
 {
- return &Vectors[0][0];
+ which &= 0x1F;
+ *how = GTE_MOVE_32;
+ if(which < 6)
+ {
+  if(which & 1) *how = GTE_MOVE_S16;
+  return &Vectors[which >> 1][(which & 1) * 2];
+ }
+ switch(which)
+ {
+  case 6: return &RGB;
+  case 7: *how = GTE_MOVE_U16; return &OTZ;
+  case 8: case 9: case 10: case 11: *how = GTE_MOVE_S16; return &IR[which - 8];
+  case 12: case 13: return &XY_FIFO[which - 12];
+  case 14: if(write) *how = GTE_MOVE_32_TWICE; return &XY_FIFO[2];
+  case 15: return write ? NULL : &XY_FIFO[3];
+  case 16: case 17: case 18: case 19: *how = GTE_MOVE_U16; return &Z_FIFO[which - 16];
+  case 20: case 21: case 22: return &RGB_FIFO[which - 20];
+  case 23: return &Reg23;
+  case 24: case 25: case 26: case 27: return &MAC[which - 24];
+  case 30: return write ? NULL : &LZCS;
+  case 31: return write ? NULL : &LZCR;
+ }
+ return NULL;
 }
 
 uint32_t GTE_ReadDR(unsigned int which)
