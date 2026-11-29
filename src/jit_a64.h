@@ -769,16 +769,12 @@ static void codePageCheck(struct Compile* k) {
 }
 
 // Not RAM: w9 = the scratchpad offset of the address in w10, or the slow path. The scratchpad is
-// (a & 0x7FFFFC00) == 0x1F800000 below 0xA0000000 (w2 and w3 are scratch).
+// (a & 0x7FFFFC00) == 0x1F800000 (all of it below 0xA0000000; w2 is scratch).
 static void scratchOffset(struct Compile* k) {
 	struct Emitter* e = &k->e;
 	aLogicImm(e, A_AND_IMM, X2, X10, 0x7FFFFC00);
-	movI(e, X3, 0x1F800000);
-	aCmp(e, X2, X3);
-	slowAt(k, aBcond(e, C_NE, NULL));
-	movI(e, X3, 0xA0000000);
-	aCmp(e, X10, X3);
-	slowAt(k, aBcond(e, C_HS, NULL));
+	aLogicImm(e, A_EOR_IMM, X2, X2, 0x1F800000);
+	slowAt(k, aCbnz(e, X2, NULL));
 	aLogicImm(e, A_AND_IMM, X9, X10, 0x3FF);
 }
 
