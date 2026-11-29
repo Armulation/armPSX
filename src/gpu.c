@@ -908,6 +908,11 @@ ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t
 		if (flipX) { uInc = -1; u |= 1; }
 		if (flipY) vInc = -1;
 	}
+	// An unflipped rectangle starting at an odd U reads each texel that starts a cache block (16, 8 or 4
+	// texels, by depth) from the texel before it. psx-spx says a rectangle's U and width should be even,
+	// and psxtest_gpu shows the effect.
+	bool oddU = textured && !flipX && (u0 & 1);
+	uint8_t block = texMode == 0 ? 15 : texMode == 1 ? 7 : 3;
 	if (xs < g->clipX0) {
 		if (textured) u += (g->clipX0 - xs) * uInc;
 		xs = g->clipX0;
@@ -927,7 +932,7 @@ ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t
 				g->drawTime -= t;
 			}
 			int32_t x = xs;
-			if (VECTOR_SPANS && draw && xb - x >= 8 && !(textured && texOverlap(g, texMode, y, x, xb - x))) {
+			if (VECTOR_SPANS && draw && xb - x >= 8 && !oddU && !(textured && texOverlap(g, texMode, y, x, xb - x))) {
 				uint16_t* dest = &g->vram[(y & 511) * 1024 + x];
 				V16 c0 = (V16) {} + (uint16_t) r, c1 = (V16) {} + (uint16_t) gr, c2 = (V16) {} + (uint16_t) b;
 				for (; x + 8 <= xb; x += 8, dest += 8) {
@@ -948,7 +953,7 @@ ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t
 			}
 			for (; x < xb && (draw || (textured && !g->roughTime)); x++) {
 				if (textured) {
-					uint16_t t = texel(g, draw, texMode, ur, v);
+					uint16_t t = texel(g, draw, texMode, oddU && !(ur & block) ? (uint8_t) (ur - 1) : ur, v);
 					if (draw && t) {
 						if (texMult) t = modTexel(g, t, r, gr, b, 3, 2);
 						plot(g, blend, maskEval, true, x, y, t);
@@ -970,6 +975,9 @@ static void hiresSprite(struct Gpu* g, int32_t x0, int32_t y0, int32_t w, int32_
 	uint16_t fill = 0x8000 | (r >> 3) | (gr >> 3) << 5 | (b >> 3) << 10;
 	int uInc = flipX ? -1 : 1, vInc = flipY ? -1 : 1;
 	uint8_t u = flipX ? u0 | 1 : u0;
+	// The same odd U handling as drawSprite
+	bool oddU = textured && !flipX && (u0 & 1);
+	uint8_t block = texMode == 0 ? 15 : texMode == 1 ? 7 : 3;
 	int32_t xs = x0 > g->clipX0 ? x0 : g->clipX0, xb = x0 + w < g->clipX1 + 1 ? x0 + w : g->clipX1 + 1;
 	int32_t ys = y0 > g->clipY0 ? y0 : g->clipY0, yb = y0 + h < g->clipY1 + 1 ? y0 + h : g->clipY1 + 1;
 	// Each native row's pixels once, then into its rows of the high-resolution VRAM
@@ -980,7 +988,8 @@ static void hiresSprite(struct Gpu* g, int32_t x0, int32_t y0, int32_t w, int32_
 		for (int32_t nx = xs; nx < xb; nx++) {
 			uint16_t t = fill;
 			if (textured) {
-				t = texel(g, true, texMode, (uint8_t) (u + (nx - x0) * uInc), tv);
+				uint8_t tu = (uint8_t) (u + (nx - x0) * uInc);
+				t = texel(g, true, texMode, oddU && !(tu & block) ? (uint8_t) (tu - 1) : tu, tv);
 				if (t && texMult) t = modTexel(g, t, r, gr, b, 3, 2);
 			}
 			row[nx - xs] = t;
@@ -2252,9 +2261,11 @@ static void execute(struct Psx* p, const uint32_t* cb, const uint32_t* addr, int
 	if (cc >= 0xA0 && cc < 0xC0 && p->logGpu) {
 		fprintf(stderr, "gpu vram write %08x %08x %08x frame %u at %lld\n", cb[0], cb[1], cb[2], p->frames, (long long) (p->cycles - p->frameStart));
 	}
+	// The interrupt is a line. It's only raised if it isn't up already, and it stays up until GP1(02h) or
+	// a reset lowers it.
 	if (cc == 0x1F) {
+		if (!g->irq) psxIrq(p, IRQ_GPU);
 		g->irq = true;
-		psxIrq(p, IRQ_GPU);
 		return;
 	}
 	executeDraw(g, cb, cc);
@@ -2455,9 +2466,12 @@ static bool fifoReady(struct Gpu* g) {
 	if (g->inCommand & (CMD_PLINE | CMD_QUAD)) return false;
 	if (g->fifoCount == 0) return true;
 	if (g->inCommand & (CMD_FBREAD | CMD_FBWRITE)) return false;
+	uint32_t cc = fifoPeek(g) >> 24;
+	// An idle GPU accepts the words of a rectangle, a copy or a transfer as they come (psxtest_gpu)
+	if (g->drawTime >= 0 && cc >= 0x60 && cc < 0xE0) return true;
 	int len, fifoLen;
 	bool ss;
-	commandInfo(fifoPeek(g) >> 24, &len, &fifoLen, &ss);
+	commandInfo(cc, &len, &fifoLen, &ss);
 	return g->fifoCount < fifoLen;
 }
 
@@ -2852,12 +2866,18 @@ uint32_t gpuRead(struct Psx* p, uint32_t address) {
 	v |= g->dmaControl << 29;
 	v |= (g->curLineY & 1) << 31;
 	v |= (uint32_t) !g->field << 13;
-	if (g->dmaControl & 2) v |= 1 << 25;
 	v |= (uint32_t) g->irq << 24;
 	v |= (uint32_t) g->displayOff << 23;
 	if (g->inCommand == CMD_NONE && g->drawTime >= 0 && g->fifoCount == 0) v |= 1 << 26;
 	if (g->inCommand == CMD_FBREAD) v |= 1 << 27;
 	v |= (uint32_t) fifoReady(g) << 28;
+	// The DMA request bit depends on the direction: off, FIFO not full, ready for a block (bit 28), or
+	// VRAM ready to read (bit 27)
+	switch (g->dmaControl) {
+	case 1: v |= (uint32_t) (g->fifoCount < 16) << 25; break;
+	case 2: v |= (v >> 3) & (1 << 25); break;
+	case 3: v |= (v >> 2) & (1 << 25); break;
+	}
 	v |= g->texPageX >> 6;
 	v |= g->texPageY >> 4;
 	v |= g->abr << 5;
