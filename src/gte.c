@@ -1754,6 +1754,78 @@ int32_t GTE_Instruction(uint32_t instr)
 
 
 
+// Each command with GTE_Instruction's work around it, for the recompiler, which knows the command
+// when it compiles (no switch to go through each time).
+#define GTE_COMMAND(name) static int32_t Command_##name(uint32_t instr)	\
+{								\
+ FLAGS = 0;							\
+ int32_t ret = name(instr);						\
+ if(FLAGS & 0x7f87e000)						\
+  FLAGS |= 1 << 31;						\
+ CR[31] = FLAGS;							\
+ return(ret - 1);							\
+}
+GTE_COMMAND(RTPS)
+GTE_COMMAND(NCLIP)
+GTE_COMMAND(OP)
+GTE_COMMAND(DPCS)
+GTE_COMMAND(INTPL)
+GTE_COMMAND(MVMVA)
+GTE_COMMAND(NCDS)
+GTE_COMMAND(CDP)
+GTE_COMMAND(NCDT)
+GTE_COMMAND(NCCS)
+GTE_COMMAND(CC)
+GTE_COMMAND(NCS)
+GTE_COMMAND(NCT)
+GTE_COMMAND(SQR)
+GTE_COMMAND(DCPL)
+GTE_COMMAND(DPCT)
+GTE_COMMAND(AVSZ3)
+GTE_COMMAND(AVSZ4)
+GTE_COMMAND(RTPT)
+GTE_COMMAND(GPF)
+GTE_COMMAND(GPL)
+GTE_COMMAND(NCCT)
+
+static int32_t Command_None(uint32_t instr)
+{
+ (void)instr;
+ FLAGS = 0;
+ CR[31] = FLAGS;
+ return(0);
+}
+
+GteCommand* GTE_CommandFunction(uint32_t instr)
+{
+ switch(instr & 0x3F)
+ {
+  case 0x00: case 0x01: return Command_RTPS;
+  case 0x06: return Command_NCLIP;
+  case 0x0C: return Command_OP;
+  case 0x10: return Command_DPCS;
+  case 0x11: return Command_INTPL;
+  case 0x12: return Command_MVMVA;
+  case 0x13: return Command_NCDS;
+  case 0x14: return Command_CDP;
+  case 0x16: return Command_NCDT;
+  case 0x1B: return Command_NCCS;
+  case 0x1C: return Command_CC;
+  case 0x1E: return Command_NCS;
+  case 0x20: return Command_NCT;
+  case 0x28: return Command_SQR;
+  case 0x1A: case 0x29: return Command_DCPL;
+  case 0x2A: return Command_DPCT;
+  case 0x2D: return Command_AVSZ3;
+  case 0x2E: return Command_AVSZ4;
+  case 0x30: return Command_RTPT;
+  case 0x3D: return Command_GPF;
+  case 0x3E: return Command_GPL;
+  case 0x3F: return Command_NCCT;
+  default: return Command_None;
+ }
+}
+
 void gteState(struct SaveState* s)
 {
  STATE(s, CR);

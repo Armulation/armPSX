@@ -353,6 +353,8 @@ void jitDump(struct Psx* p, const char* path);
 void GTE_Init(void);
 void GTE_Power(void);
 int32_t GTE_Instruction(uint32_t instr);
+typedef int32_t GteCommand(uint32_t instr);
+GteCommand* GTE_CommandFunction(uint32_t instr);
 void GTE_WriteCR(unsigned int which, uint32_t value);
 uint32_t GTE_ReadCR(unsigned int which);
 void GTE_WriteDR(unsigned int which, uint32_t value);

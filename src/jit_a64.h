@@ -1293,7 +1293,7 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 		aCselX(e, X21, X0, X21, C_LT);
 		cacheFlush(k);
 		movI(e, X0, instr);
-		callC(e, (const void*) GTE_Instruction);
+		callC(e, (const void*) GTE_CommandFunction(instr));
 		cacheReload(k);
 		aSxtw(e, X0, X0);
 		aDp(e, A_ADD | W64, X0, X0, X21, S_LSL, 0);
