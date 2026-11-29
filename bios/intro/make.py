@@ -183,16 +183,18 @@ lines += ['#define NOTE_%s %d' % (k, note(v)) for k, v in notes.items()]
 cluster = [140 * (260 / 140) ** (((i * 7) % 12) / 11) for i in range(12)]
 lines.append('#define CLUSTER { %s }' % ', '.join(str(note(hz)) for hz in cluster))
 
-# The two triangles behind the letters, as they end up: 3-4-5 ones, `unit` a step, one the other turned
-# half way round the middle, together a 4 by 3 rectangle with its sides level, cut along the diagonal
-# from its upper right to its lower left. A has its right angle at the upper left. In 1/16ths of a pixel
-# from the middle.
-unit, swing = 70, 90
-w2, h2 = 2 * unit, 3 * unit // 2
-assert 3 * unit % 2 == 0
-shapeA = [(-w2, -h2), (w2, -h2), (-w2, h2)]
+# The two triangles behind the letters, as they end up: 3-4-5 ones, one the other turned half way round
+# the middle of the letters, tilted so that their short sides run along the diagonals (3 and 4 times
+# `unit` each way) and their long side rises 1 in 7, every corner on a pixel. A's corner between its
+# 3 and 5 sides is at `corner`, inside B, and B's inside A, so they overlap in a parallelogram (the
+# band) about as high as the letters. In 1/16ths of a pixel from the middle.
+unit, corner, swing = 28, (79, 11), 22
+shapeA = [corner, (corner[0] - 3 * unit, corner[1] - 3 * unit), (corner[0] - 7 * unit, corner[1] + unit)]
 shapeB = [(-x, -y) for x, y in shapeA]
-for name, points in (('shapeA', shapeA), ('shapeB', shapeB)):
+along = (corner[0] - corner[1]) // 4  # (the band's long side is 7, -1 times this)
+assert (corner[0] - corner[1]) % 4 == 0
+band = [shapeB[0], (shapeB[0][0] + 7 * along, shapeB[0][1] - along), (corner[0] - 7 * along, corner[1] + along), corner]
+for name, points in (('shapeA', shapeA), ('shapeB', shapeB), ('shapeBand', band)):
     lines += ['', 'static const int16_t %s[%d][2] = { %s };' % (name, len(points), ', '.join(
         '{ %d, %d }' % (x * 16, y * 16) for x, y in points))]
 # A turn of SHAPE_SWING degrees in 128 steps: each step's cosine and sine, x 16384.
