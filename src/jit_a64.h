@@ -103,6 +103,9 @@ struct Compile {
 	// The GTE known usable here (cop2Usable), and whether this version may know it (not the careful
 	// one, which is entered at any instruction)
 	bool cop2, cop2Once;
+	// The guest registers as the block is about to run with them, and those written since (blockHint)
+	const uint32_t* hint;
+	uint32_t written;
 	bool codePages;  // stores check RAM's code pages (the Fast and Balanced modes' blocks, and the BIOS ROM's)
 	uint8_t* stubSites[BLOCK_MAX + 1];
 	uint8_t* slows[BLOCK_MAX * 2];
@@ -781,6 +784,26 @@ static void scratchOffset(struct Compile* k) {
 	aLogicImm(e, A_AND_IMM, X9, X10, 0x3FF);
 }
 
+// Whether a load or store probably goes to the scratchpad: its base register as the block is about to
+// run with it, unless written in the block before (the stack pointer's moves keep to its region).
+// Either way both ways are there; the likely one is inline, the other after the block's end.
+static bool blockHint(struct Compile* k, uint32_t instr) {
+	int rs = instr >> 21 & 31;
+	if (!k->hint || (rs != 29 && (k->written >> rs & 1))) return false;
+	uint32_t a = k->hint[rs] + (uint32_t) (int32_t) (int16_t) instr;
+	return (a & 0x7FFFFC00) == 0x1F800000;
+}
+
+// The scratchpad's way inline: x9 = the offset of the address in x10 there, or (*otherSite) on to
+// RAM's way (w2 is scratch).
+static void scratchFirst(struct Compile* k, uint8_t** otherSite) {
+	struct Emitter* e = &k->e;
+	aLogicImm(e, A_AND_IMM, X2, X10, 0x7FFFFC00);
+	aLogicImm(e, A_EOR_IMM, X2, X2, 0x1F800000);
+	*otherSite = aCbnz(e, X2, NULL);
+	aLogicImm(e, A_AND_IMM, X9, X10, 0x3FF);
+}
+
 static void address(struct Compile* k, uint32_t instr, int width, int pending) {
 	struct Emitter* e = &k->e;
 	int rs = instr >> 21 & 31;
@@ -901,10 +924,12 @@ static void emitLoad(struct Compile* k, uint32_t instr, int pending) {
 	}
 	address(k, instr, width, pending);
 	uint8_t* otherSite;
-	ramOffset(k, &otherSite);
+	bool scratch = blockHint(k, instr);
+	if (scratch) scratchFirst(k, &otherSite);
+	else ramOffset(k, &otherSite);
 	struct State start = k->st;
-	loadPass(k, instr, pending, 0);
-	coldHere(k, COLD_LOAD, otherSite, instr, pending, start);
+	loadPass(k, instr, pending, scratch);
+	coldHere(k, COLD_LOAD | (scratch ? COLD_RAM : 0), otherSite, instr, pending, start);
 }
 
 static void emitStore(struct Compile* k, uint32_t instr, int pending) {
@@ -918,6 +943,11 @@ static void emitStore(struct Compile* k, uint32_t instr, int pending) {
 		aDp(e, A_ADD | W64, X11, X23, X9, S_LSL, 0);
 	} else if (known == 2) {
 		aDp(e, A_ADD | W64, X11, X25, X9, S_LSL, 0);
+	} else if (blockHint(k, instr)) {
+		uint8_t* otherSite;
+		scratchFirst(k, &otherSite);
+		aDp(e, A_ADD | W64, X11, X25, X9, S_LSL, 0);
+		coldHere(k, COLD_STORE | COLD_RAM, otherSite, instr, pending, k->st);
 	} else {
 		uint8_t* otherSite;
 		ramOffset(k, &otherSite);
@@ -940,10 +970,20 @@ static void bCold(struct Compile* k, struct Cold* c) {
 	patchHere(e, c->site);
 	k->st = c->start;
 	k->immediate = c->immediate;
-	scratchOffset(k);
-	if (c->kind == COLD_STORE) aDp(e, A_ADD | W64, X11, X25, X9, S_LSL, 0);
-	if (c->kind == COLD_LOAD) loadPass(k, c->instr, c->pending, 1);
-	if (c->kind == COLD_LWC2) lwc2Pass(k, c->instr, c->pending, 1);
+	int kind = c->kind & ~COLD_RAM;
+	if (c->kind & COLD_RAM) {
+		// (RAM's way, or the slow path)
+		uint8_t* other;
+		ramOffset(k, &other);
+		slowAt(k, other);
+		if (kind == COLD_STORE) codePageCheck(k);
+	} else {
+		scratchOffset(k);
+	}
+	int pass = !(c->kind & COLD_RAM);
+	if (kind == COLD_STORE) aDp(e, A_ADD | W64, X11, pass ? X25 : X23, X9, S_LSL, 0);
+	if (kind == COLD_LOAD) loadPass(k, c->instr, c->pending, pass);
+	if (kind == COLD_LWC2) lwc2Pass(k, c->instr, c->pending, pass);
 	k->immediate = false;
 	aB(e, c->back);
 }
@@ -1206,11 +1246,13 @@ static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 	cop2Usable(k);
 	address(k, instr, 4, pending);
 	uint8_t* otherSite;
-	ramOffset(k, &otherSite);
+	bool scratch = blockHint(k, instr);
+	if (scratch) scratchFirst(k, &otherSite);
+	else ramOffset(k, &otherSite);
 	if (op == 0x3A) {
-		codePageCheck(k);
-		aDp(e, A_ADD | W64, X11, X23, X9, S_LSL, 0);
-		coldHere(k, COLD_STORE, otherSite, instr, pending, k->st);
+		if (!scratch) codePageCheck(k);
+		aDp(e, A_ADD | W64, X11, scratch ? X25 : X23, X9, S_LSL, 0);
+		coldHere(k, COLD_STORE | (scratch ? COLD_RAM : 0), otherSite, instr, pending, k->st);
 		stUses(k, rs);
 		stCommit(k, pending);
 		waitGte(e);
@@ -1228,8 +1270,8 @@ static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 		return;
 	}
 	struct State start = k->st;
-	lwc2Pass(k, instr, pending, 0);
-	coldHere(k, COLD_LWC2, otherSite, instr, pending, start);
+	lwc2Pass(k, instr, pending, scratch);
+	coldHere(k, COLD_LWC2 | (scratch ? COLD_RAM : 0), otherSite, instr, pending, start);
 	waitGte(e);
 	if (gteWriteData(e, X5, rt))
 		return;

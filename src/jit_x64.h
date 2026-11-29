@@ -31,6 +31,9 @@ struct Compile {
 	// The GTE known usable here (cop2Usable), and whether this version may know it (not the careful
 	// one, which is entered at any instruction)
 	bool cop2, cop2Once;
+	// The guest registers as the block is about to run with them, and those written since (blockHint)
+	const uint32_t* hint;
+	uint32_t written;
 	uint8_t* coldP;  // (unused here: the AArch64 backend's cold code)
 	uint8_t* coldEnd;
 	uint8_t* hotEnd;

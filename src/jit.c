@@ -82,6 +82,9 @@ struct Jit {
 	// Where a block last left near the limit: it goes on from there in its careful version, so the
 	// places it stops at don't each get a block of their own
 	struct Block* resumeBlock;
+	// While a block compiles, the guest registers as it's about to run with them (a guess at where
+	// its loads and stores go)
+	const uint32_t* hint;
 	int32_t resumeIndex;
 	uint32_t resumeChanges;
 	// The idle loop last seen going round: its cycle count then, and psxEvents' count
@@ -110,8 +113,9 @@ struct State {
 struct Compile;
 
 // A memory instruction's way to the scratchpad when its address isn't RAM, compiled after the
-// block's end: from site (where the state was start) back to where its RAM path goes on.
-enum { COLD_STORE = 1, COLD_LOAD, COLD_LWC2 };
+// block's end: from site (where the state was start) back to where its RAM path goes on. With
+// COLD_RAM the other way round: the scratchpad's way first, RAM's after the end (blockHint).
+enum { COLD_STORE = 1, COLD_LOAD, COLD_LWC2, COLD_RAM = 8 };
 struct Cold {
 	uint8_t* site;
 	uint8_t* back;
@@ -622,6 +626,17 @@ static void stKnown(struct Compile* k, uint32_t instr) {
 	k->known |= 1u << w;
 }
 
+// The guest register an instruction writes, as a mask (blockHint's registers no longer as they were).
+static uint32_t writes(uint32_t instr) {
+	int op = instr >> 26;
+	if (op == 0x00) return 1u << (instr >> 11 & 31);
+	if (op == 0x03) return 1u << 31;
+	if (op == 0x01 && (instr >> 20 & 1)) return 1u << 31;
+	if ((op >= 0x08 && op <= 0x0F) || (op >= 0x20 && op <= 0x26)) return 1u << (instr >> 16 & 31);
+	if ((op == 0x10 || op == 0x12) && !(instr & 0x02000000) && ((instr >> 21 & 31) == 0 || (instr >> 21 & 31) == 2)) return 1u << (instr >> 16 & 31);
+	return 0;
+}
+
 // One version of a block's code, from start; NULL when it doesn't fit before end. The careful one
 // is compiled first: the others hand over to it near the limit.
 static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* start, uint8_t* end, uint8_t* cold, uint8_t* coldEnd, uint8_t** hotEnd) {
@@ -638,6 +653,8 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		inl[i] = inlinable(b, i);
 	}
 	bCacheBegin(&k, b);
+	k.hint = j->hint;
+	k.written = 0;
 	k.cop2 = false;
 	k.cop2Once = version != CAREFUL;
 	k.known = 1;
@@ -680,6 +697,7 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 			bHelper(&k, (const void*) cpuJitExecute, a, instr, delay);
 			stUnknown(&k.st);
 			k.cop2 = false;
+			k.written = ~0u;
 			if (after) {
 				bool gte;
 				int reads;
@@ -715,6 +733,7 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 				d->commit = k.immediate;
 			}
 		}
+		k.written |= writes(instr);
 		pending = k.immediate ? NO_LOAD : leavesLoad(instr);
 		k.immediate = false;
 		if (b->fast) stKnown(&k, instr);
@@ -816,6 +835,7 @@ static void newChunk(struct Jit* j) {
 
 static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, bool mayFlush) {
 	struct Cpu* c = &p->cpu;
+	j->hint = c->r;
 	if (j->blockCount == BLOCKS_MAX || j->used + 64 * 1024 > ARENA_SIZE) {
 		if (!mayFlush) return NULL;
 		jitFlush(p);
