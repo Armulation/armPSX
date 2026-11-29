@@ -98,9 +98,12 @@ static bool hwContext(void) {
 }
 
 // The framebuffer the core draws into, as big as its largest picture.
+static unsigned hwTexture;
+
 static void hwFramebufferMake(unsigned w, unsigned h) {
 	unsigned t;
 	gl.glGenTextures(1, &t);
+	hwTexture = t;
 	gl.glBindTexture(GL_TEXTURE_2D, t);
 	gl.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (int) w, (int) h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 	gl.glGenFramebuffers(1, &hwFramebuffer);
@@ -208,7 +211,9 @@ static void video(const void* d, unsigned w, unsigned h, size_t pitch) {
 static void hwRead(void) {
 	if (!copy) copy = malloc(4096 * 2048 * 4);
 	uint8_t* rgba = malloc((size_t) lastW * lastH * 4);
+	// (attached again: a core drawing into it from a context of its own is seen only then)
 	gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, hwFramebuffer);
+	gl.glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, hwTexture, 0);
 	gl.glPixelStorei(GL_PACK_ALIGNMENT, 1);
 	gl.glReadPixels(0, 0, (int) lastW, (int) lastH, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 	for (unsigned y = 0; y < lastH; y++) {
