@@ -9,6 +9,9 @@
 #include <stdatomic.h>
 #include <math.h>
 #include <stdio.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -262,6 +265,8 @@ ALWAYS void addDy(struct Interp* i, const struct Deltas* d, uint32_t n, bool gou
 typedef uint16_t V16 __attribute__((vector_size(16)));
 typedef int16_t S16 __attribute__((vector_size(16)));
 typedef uint32_t V32 __attribute__((vector_size(32)));
+typedef uint32_t V4 __attribute__((vector_size(16)));
+typedef uint8_t V8 __attribute__((vector_size(8)));
 
 // The dither offsets of 8 pixels in a row from a pixel at x & 3, for each y & 3.
 static S16 ditherRows[4][4];
@@ -356,8 +361,13 @@ ALWAYS void drawSpan(struct Gpu* g, bool hires, bool draw, int y, int32_t xStart
 		// for 8 pixels at once; only the reads are one by one
 		const V32 steps = { 0, 1, 2, 3, 4, 5, 6, 7 };
 		bool wide = !hires && g->roughTime;
+#if defined(__aarch64__)
+		// (a 4-bit texture's 16 colours, for looking up 8 at once)
+		uint8x16x2_t clut16 = {};
+		if (textured && texMode == 0) clut16 = vld1q_u8_x2((const uint8_t*) g->clut);
+#endif
 		do {
-			V16 fore = {}, active = ~(V16) {};
+			V16 fore = {}, active = ~(V16) {}, tex = {};
 			// (the texels gathered in an array, then taken into a vector at once)
 			uint16_t texels[8];
 			if (wide) {
@@ -366,14 +376,54 @@ ALWAYS void drawSpan(struct Gpu* g, bool hires, bool draw, int y, int32_t xStart
 					V32 v = (ig.v + steps * d->dvdx) >> (COORD_FBS + COORD_POST_PADDING);
 					V32 uExt = (u & g->window.xAnd) + g->window.xAdd;
 					V32 at = (((v & g->window.yAnd) + g->window.yAdd) * 1024 + ((uExt >> (2 - texMode)) & 1023)) & (512 * 1024 - 1);
-					V32 words;
-					for (int k = 0; k < 8; k++) words[k] = g->vram[at[k]];
-					if (texMode == 2) {
-						for (int k = 0; k < 8; k++) texels[k] = (uint16_t) words[k];
-					} else {
-						V32 index = texMode == 0 ? (words >> ((uExt & 3) * 4)) & 0xF : (words >> ((uExt & 1) * 8)) & 0xFF;
-						for (int k = 0; k < 8; k++) texels[k] = g->clut[index[k]];
+					bool done = false;
+#if defined(__aarch64__)
+					// The 8 texels' halfwords within 4 (4-bit) or 8 of a row, as mostly: those read at once,
+					// the 8 picked out of them, then their colours
+					uint32x4_t a0 = (uint32x4_t) __builtin_shufflevector(at, at, 0, 1, 2, 3);
+					uint32x4_t a1 = (uint32x4_t) __builtin_shufflevector(at, at, 4, 5, 6, 7);
+					uint32_t lo = vminvq_u32(vminq_u32(a0, a1)), hi = vmaxvq_u32(vmaxq_u32(a0, a1));
+					if (texMode != 0 && hi - lo <= 7 && (lo & 1023) <= 1016) {
+						uint8x16_t bytes = vld1q_u8((const uint8_t*) &g->vram[lo]);
+						if (texMode == 1) {
+							uint8_t index[8];
+							vst1_u8(index, vqtbl1_u8(bytes, (uint8x8_t) __builtin_convertvector((at - lo) * 2 + (uExt & 1), V8)));
+							for (int k = 0; k < 8; k++) texels[k] = g->clut[index[k]];
+							done = true;
+						} else {
+							uint8x8_t half = (uint8x8_t) __builtin_convertvector((at - lo) * 2, V8);
+							uint8x8x2_t pair = vzip_u8(half, vadd_u8(half, vdup_n_u8(1)));
+							tex = (V16) vqtbl1q_u8(bytes, vcombine_u8(pair.val[0], pair.val[1]));
+							goto fetched;
+						}
 					}
+					if (texMode == 0) {
+						if (hi - lo <= 3 && (lo & 1023) <= 1020) {
+							uint8x8_t bytes = vld1_u8((const uint8_t*) &g->vram[lo]);
+							uint8x8x2_t nibbles = vzip_u8(vand_u8(bytes, vdup_n_u8(15)), vshr_n_u8(bytes, 4));
+							uint8x8_t pick = (uint8x8_t) __builtin_convertvector((at - lo) * 4 + (uExt & 3), V8);
+							uint8x8_t index = vshl_n_u8(vqtbl1_u8(vcombine_u8(nibbles.val[0], nibbles.val[1]), pick), 1);
+							uint8x8x2_t pair = vzip_u8(index, vadd_u8(index, vdup_n_u8(1)));
+							tex = (V16) vqtbl2q_u8(clut16, vcombine_u8(pair.val[0], pair.val[1]));
+							done = true;
+							goto fetched;
+						}
+					}
+#endif
+					if (!done) {
+						V32 words;
+						for (int k = 0; k < 8; k++) words[k] = g->vram[at[k]];
+						if (texMode == 2) {
+							for (int k = 0; k < 8; k++) texels[k] = (uint16_t) words[k];
+						} else {
+							V32 index = texMode == 0 ? (words >> ((uExt & 3) * 4)) & 0xF : (words >> ((uExt & 1) * 8)) & 0xFF;
+							for (int k = 0; k < 8; k++) texels[k] = g->clut[index[k]];
+						}
+					}
+					memcpy(&tex, texels, sizeof tex);
+#if defined(__aarch64__)
+				fetched:;
+#endif
 				}
 				if (gouraud) {
 					c0 = __builtin_convertvector((ig.r + steps * d->drdx) >> (COORD_FBS + COORD_POST_PADDING), V16);
@@ -402,7 +452,8 @@ ALWAYS void drawSpan(struct Gpu* g, bool hires, bool draw, int y, int32_t xStart
 				addDx(&ig, d, 1, gouraud, textured);
 			}
 			if (textured) {
-				memcpy(&fore, texels, sizeof fore);
+				if (wide) fore = tex;
+				else memcpy(&fore, texels, sizeof fore);
 				active = (V16) (fore != 0);
 				if (texMult) fore = modulate(fore, c0, c1, c2, off);
 			} else if (dith) {
