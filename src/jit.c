@@ -25,7 +25,6 @@
 
 enum { PAGES = 4096, ARENA_SIZE = 64 << 20, BLOCK_MAX = 32, BLOCKS_MAX = 1 << 18, TABLE_SIZE = 1 << 21, NO_LOAD = 34, DYNAMIC = -1 };
 enum { GENERIC, CLEAN, CAREFUL };
-enum { FAST_LOAD_CYCLES = 5 };  // the Fast mode's cycles for a load besides its own: the bus's from RAM
 
 struct Block {
 	uint32_t pc;
@@ -436,8 +435,8 @@ static uint8_t* jitLink(struct Psx* p, struct Block** slot, uint32_t pc);
 #endif
 
 // The Fast and Balanced modes' blocks: one version, from memory, no instruction cache or ReadAbsorb
-// timing. Both charge a cycle per instruction and 4 more per BIOS fetch; Balanced the bus's time for
-// each load and the multiplier's waits as they run, Fast FAST_LOAD_CYCLES per load as compiled.
+// timing. Both charge a cycle per instruction, 4 more per BIOS fetch and the bus's time for each load;
+// Balanced the multiplier's waits as well.
 static bool fastMode(struct Psx* p) {
 	return FAST_JIT && p->mode != MODE_EXACT;
 }
@@ -672,9 +671,6 @@ static uint8_t* emitBlock(struct Jit* j, struct Block* b, int version, uint8_t* 
 		b->at[version][i] = (uint16_t) (bHere(&k) - start);
 		if (b->uncached) stUncachedFetch(&k);
 		stAbsorbStep(&k);
-		if (k.fast && !k.balanced && (((instr >> 26) >= 0x20 && (instr >> 26) <= 0x26) || (instr >> 26) == 0x32)) {
-			k.st.cycles += FAST_LOAD_CYCLES;
-		}
 		// (The Fast mode's blocks run to their end; the limit is the dispatcher's.)
 		bool after = version != CAREFUL && i + 1 < b->count && !delay && !b->fast;
 		if (!inl[i]) {

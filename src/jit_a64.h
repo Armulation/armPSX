@@ -837,13 +837,13 @@ static void loadPass(struct Compile* k, uint32_t instr, int pending, int pass) {
 	stUses(k, rs);
 	stCommit(k, cancelSame(k, pending, rt));
 	if (k->immediate) {
-		if (k->balanced && pass == 0) aDpImm(e, A_ADD_IMM | W64, X21, X21, 5);
+		if (pass == 0) aDpImm(e, A_ADD_IMM | W64, X21, X21, 5);
 		if (rt) setGpr(k, X5, rt);
 		return;
 	}
 	int surcharge = stBeginRead(k);
 	if (k->fast) {
-		if (k->balanced && pass == 0) aDpImm(e, A_ADD_IMM | W64, X21, X21, 5);
+		if (pass == 0) aDpImm(e, A_ADD_IMM | W64, X21, X21, 5);
 	} else if (pass == 0) {
 		if (surcharge < 0) bSurchargeIndirect(k);
 		aDpImm(e, A_ADD_IMM | W64, X21, X21, 5 + (surcharge > 0 ? surcharge : 0));
@@ -864,7 +864,7 @@ static void lwc2Pass(struct Compile* k, uint32_t instr, int pending, int pass) {
 	stCommit(k, pending);
 	int surcharge = stBeginRead(k);
 	if (k->fast) {
-		if (k->balanced && pass == 0) aDpImm(e, A_ADD_IMM | W64, X21, X21, 4);
+		if (pass == 0) aDpImm(e, A_ADD_IMM | W64, X21, X21, 4);
 	} else if (pass == 0) {
 		if (surcharge < 0) bSurchargeIndirect(k);
 		aDpImm(e, A_ADD_IMM | W64, X21, X21, 4 + (surcharge > 0 ? surcharge : 0));

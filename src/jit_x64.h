@@ -24,7 +24,7 @@ struct Compile {
 	struct Jit* j;
 	struct State st;
 	bool fast;  // the Fast or Balanced mode: no ReadAbsorb or instruction cache timing
-	bool balanced;  // the Balanced mode: a cycle per instruction plus the bus's time
+	bool balanced;  // the Balanced mode: the multiplier's waits as well
 	bool immediate;  // the Fast mode: this load writes its register at once (the next instruction doesn't read it)
 	bool late;  // (unused here: the AArch64 backend decides such a block's branch at its end)
 	uint32_t known, value[32];  // (unused here: jit.c's stKnown, for the AArch64 backend)
@@ -564,13 +564,13 @@ static void loadPass(struct Compile* k, uint32_t instr, int pending, int pass) {
 	stUses(k, rs);
 	stCommit(k, cancelSame(k, pending, rt));
 	if (k->immediate) {
-		if (k->balanced && pass == 0) xAluI(e, X_ADD, 8, R(R13), 5);
+		if (pass == 0) xAluI(e, X_ADD, 8, R(R13), 5);
 		if (rt) xStore(e, 4, GPR(rt), RSI);
 		return;
 	}
 	int surcharge = stBeginRead(k);
 	if (k->fast) {
-		if (k->balanced && pass == 0) xAluI(e, X_ADD, 8, R(R13), 5);
+		if (pass == 0) xAluI(e, X_ADD, 8, R(R13), 5);
 	} else if (pass == 0) {
 		if (surcharge < 0) bSurchargeIndirect(k);
 		xAluI(e, X_ADD, 8, R(R13), 5 + (surcharge > 0 ? surcharge : 0));
@@ -591,7 +591,7 @@ static void lwc2Pass(struct Compile* k, uint32_t instr, int pending, int pass) {
 	stCommit(k, pending);
 	int surcharge = stBeginRead(k);
 	if (k->fast) {
-		if (k->balanced && pass == 0) xAluI(e, X_ADD, 8, R(R13), 4);
+		if (pass == 0) xAluI(e, X_ADD, 8, R(R13), 4);
 	} else if (pass == 0) {
 		if (surcharge < 0) bSurchargeIndirect(k);
 		xAluI(e, X_ADD, 8, R(R13), 4 + (surcharge > 0 ? surcharge : 0));
