@@ -384,8 +384,8 @@ ALWAYS void drawSpan(struct Gpu* g, bool hires, bool draw, int y, int32_t xStart
 #if defined(__aarch64__)
 					// The 8 texels' halfwords within 4 (4-bit) or 8 of a row, as mostly: those read at once,
 					// the 8 picked out of them, then their colours
-					uint32x4_t a0 = (uint32x4_t) __builtin_shufflevector(at, at, 0, 1, 2, 3);
-					uint32x4_t a1 = (uint32x4_t) __builtin_shufflevector(at, at, 4, 5, 6, 7);
+					const uint32_t* const lanes = (const uint32_t*) &at;
+					uint32x4_t a0 = vld1q_u32(lanes), a1 = vld1q_u32(lanes + 4);
 					uint32_t lo = vminvq_u32(vminq_u32(a0, a1)), hi = vmaxvq_u32(vmaxq_u32(a0, a1));
 					if (texMode != 0 && hi - lo <= 7 && (lo & 1023) <= 1016) {
 						uint8x16_t bytes = vld1q_u8((const uint8_t*) &g->vram[lo]);
