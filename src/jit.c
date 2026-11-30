@@ -30,7 +30,7 @@
 // against the most the block can take before its next instruction through the interpreter, and
 // again after each such instruction; near the limit they hand over to the careful one.
 
-enum { PAGES = 4096, ARENA_SIZE = 64 << 20, BLOCK_MAX = 32, BLOCKS_MAX = 1 << 18, TABLE_SIZE = 1 << 21, NO_LOAD = 34, DYNAMIC = -1 };
+enum { PAGES = 4096, ARENA_SIZE = (sizeof(void*) == 4 ? 32 : 64) << 20, BLOCK_MAX = 32, BLOCKS_MAX = 1 << 18, TABLE_SIZE = 1 << 21, NO_LOAD = 34, DYNAMIC = -1 };
 enum { GENERIC, CLEAN, CAREFUL };
 
 struct Block {
@@ -485,6 +485,8 @@ static void faultsCommit(struct Jit* j);
 #include "jit_x64.h"
 #elif defined(__aarch64__)
 #include "jit_a64.h"
+#elif defined(__arm__)
+#include "jit_a32.h"
 #endif
 
 // The Fast and Balanced modes' blocks: one version, from memory, no instruction cache or ReadAbsorb
@@ -1206,7 +1208,7 @@ static void ramPages(struct Psx* p, struct Jit* j) {
 	for (int i = 0; j->pages && i < PAGES; i++) {
 		int seg = i >> 9;
 		bool ram = (seg == 0 || seg == 4 || seg == 5) && (i & 0x1FF) < 8;
-		j->pages[i] = ram ? ((int64_t) (i & (p->ramMask >> 20)) << 20) - ((int64_t) i << 20) : -((int64_t) 1 << 40);
+		j->pages[i] = ram ? ((int64_t) (i & (p->ramMask >> 20)) << 20) - ((int64_t) i << 20) : 0x80000000 - ((int64_t) i << 20) - ((int64_t) 1 << 40);
 	}
 	j->ramMask = p->ramMask;
 }

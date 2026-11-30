@@ -11,7 +11,7 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64)$")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|arm.*)$")
 	set(JIT_SOURCE src/jit.c)
 else()
 	set(JIT_SOURCE src/jit_none.c)
