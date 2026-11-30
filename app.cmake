@@ -7,7 +7,7 @@ set(APP_ACCENT Gray)
 set(APP_JAVA_PACKAGE org.armpsx.app)
 set(APP_JAVA_CLASS Armpsx)
 # Its version, and how it's built: the CMake option that turns it on, and its target.
-set(APP_VERSION 0.1a)
+set(APP_VERSION 1.0)
 set(APP_BUILD_OPTION ARMPSX_APP)
 set(APP_BUILD_TARGET armpsx-app)
 set(APP_BUILD_ARGS -DARMPSX_VULKAN=OFF)
