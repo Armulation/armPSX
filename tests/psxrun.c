@@ -289,6 +289,29 @@ static void readGlVram(struct Glr* glr, void* vram) {
 	glrReadVram(glr, vram);
 }
 
+struct ReadPicture { uint32_t* pixels; size_t size; };
+static void readGlPicture(struct Glr* glr, void* arg) {
+	struct ReadPicture* picture = arg;
+	int w, h;
+	glrPictureFramebuffer(glr, &w, &h);
+	size_t size = (size_t) w * h * sizeof *picture->pixels;
+	if (size > picture->size) {
+		uint32_t* pixels = realloc(picture->pixels, size);
+		if (!pixels) { fprintf(stderr, "GPU readback allocation failed\n"); exit(1); }
+		picture->pixels = pixels; picture->size = size;
+	}
+	glrReadPicture(glr, picture->pixels);
+}
+
+static double milliseconds(struct timespec a, struct timespec b) {
+	return (b.tv_sec - a.tv_sec) * 1000.0 + (b.tv_nsec - a.tv_nsec) / 1e6;
+}
+
+static void finishGl(struct Glr* glr, void* arg) {
+	void (*finish)(void) = (void*) glesProc(arg, "glFinish");
+	if (finish) finish();
+}
+
 static void glOptions(struct Glr* glr, void* options) {
 	glrOptions(glr, (int) (intptr_t) options);
 }
@@ -506,7 +529,18 @@ int main(int argc, char** argv) {
 	bool picture = getenv("PSXRUN_PICTURE") && strcmp(getenv("PSXRUN_PICTURE"), "0");
 	bool picsum = picture && getenv("PSXRUN_PICSUM");
 	uint64_t pictureSum = 0xCBF29CE484222325ull;
+	// Optional frame timing and synchronous GPU readback for renderer benchmarks. Readback
+	// includes completion of GPU work, rather than measuring only command submission throughput.
+	const char* timingPath = getenv("PSXRUN_TIMINGS");
+	FILE* timings = timingPath ? fopen(timingPath, "w") : NULL;
+	if (timingPath && !timings) { perror(timingPath); return 1; }
+	if (timings) fputs("frame,emulate_ms,render_ms,readback_ms,total_ms\n", timings);
+	bool readback = getenv("PSXRUN_GLREADBACK") && strcmp(getenv("PSXRUN_GLREADBACK"), "0");
+	bool finish = getenv("PSXRUN_GLFINISH") && strcmp(getenv("PSXRUN_GLFINISH"), "0");
+	struct ReadPicture readPicture = { 0 };
 	for (int i = first; i <= frames; i++) {
+		struct timespec t0, t1, t2, t3;
+		if (timings) clock_gettime(CLOCK_MONOTONIC, &t0);
 		if (i == from) {
 			if (getenv("PSXRUN_COUNT")) countStart();
 			start = clock();
@@ -529,6 +563,7 @@ int main(int argc, char** argv) {
 		bool glCheck = p->gpuGl && getenv("PSXRUN_GLCHECK");
 		if (glLog && (i == frames || glCheck)) glrLogFile = fopen(glLog, "w");
 		psxRunFrame(p);
+		if (timings) clock_gettime(CLOCK_MONOTONIC, &t1);
 		if (picture) {
 			int w, h, pitch;
 			const uint8_t* pic = gpuPicture(p, &w, &h, &pitch);
@@ -542,6 +577,14 @@ int main(int argc, char** argv) {
 			}
 		}
 		struct Glr* glr = gpuGlFrame(p);
+		if (finish && glr) gpuGlRun(p, finishGl, gles);
+		if (timings) clock_gettime(CLOCK_MONOTONIC, &t2);
+		if (readback && glr) gpuGlRun(p, readGlPicture, &readPicture);
+		if (timings) {
+			clock_gettime(CLOCK_MONOTONIC, &t3);
+			fprintf(timings, "%d,%.6f,%.6f,%.6f,%.6f\n", i, milliseconds(t0, t1), milliseconds(t1, t2),
+				milliseconds(t2, t3), milliseconds(t0, t3));
+		}
 		if (glrLogFile) {
 			fclose(glrLogFile);
 			glrLogFile = NULL;
@@ -610,6 +653,8 @@ int main(int argc, char** argv) {
 			}
 		}
 	}
+	if (timings) fclose(timings);
+	free(readPicture.pixels);
 	gpuSync(p);
 	double cpu = (double) (clock() - start) / CLOCKS_PER_SEC;
 	struct timespec wallEnd;

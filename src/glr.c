@@ -140,7 +140,7 @@ struct Run {
 
 // (a batch goes to GL at VERTICES, small so that the driver's work overlaps the game's when drawing has a
 // thread of its own)
-enum { VERTICES = 768, RUNS = 4096, TILE_W = 64, TILE_H = 16 };
+enum { VERTICES = 768, RUNS = 4096, TILE_W = 64, TILE_H = 16, BLITS = 8 };
 
 // VRAM's 5-bit channels are kept as value * 8 in 8 bits, as the picture shows them: blending such
 // values (halves, sums, differences, quarters) gives the GPU's results. Colors go out a quarter step
@@ -169,11 +169,11 @@ struct Glr {
 	GLuint full, fullFb;  // downsampling: the picture at scale, before it's averaged down
 	int fullW, fullH;
 	// The shaders built for the scale and the options as constants (a tiling GPU spills and runs fewer
-	// threads with every path in one): the drawing's, and the blit's for each of its 7 kinds
+	// threads with every path in one): the drawing's, and the blit's for each of its kinds
 	// (the drawing's in 4 kinds: untextured, and textured from 4-, 8- and 15-bit pages)
-	GLuint draw[4], blit[7], vao, buffer, fastVao, fastBuffer;
+	GLuint draw[4], blit[BLITS], vao, buffer, fastVao, fastBuffer;
 	struct FastVertex* packed;
-	GLint blitMask[7], blitRect[7], blitFlip[7];
+	GLint blitMask[BLITS], blitRect[BLITS], blitFlip[BLITS];
 	// The picture made where the frontend asks for it (glrPictureInto): the last one's place and kind,
 	// until it is; and the framebuffer it's drawn into there
 	bool later, pending;
@@ -260,7 +260,10 @@ static const char* drawFragment =
 	"in vec3 vRGB;\n"
 	"flat in vec4 vBounds;\n"
 	"out vec4 oColor;\n"
-	"const int dither[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2);\n"
+	// The same 4x4 PSX matrix without a varying-index constant-array lookup.
+	"int ditherAt(ivec2 p) {\n"
+	"	return (((p.x ^ p.y) & 1) << 2) + ((p.y & 1) << 1) + (((p.x ^ p.y) >> 1) & 1) - 4;\n"
+	"}\n"
 	"ivec4 channels(int x, int y) {\n"
 	"	vec4 c = texelFetch(uVram, ivec2((x & 1023) * uScale + uScale / 2, (y & 511) * uScale + uScale / 2), 0);\n"
 	"	return ivec4(round(c * 255.0)) >> ivec4(3, 3, 3, 7);\n"
@@ -372,7 +375,7 @@ static const char* drawFragment =
 	"	if ((flags & 128) != 0 && (p.y & 1) == ((flags >> 8) & 1)) discard;\n"
 	// Options: 1 bilinear filtering, 2 the dither pattern at the scaled-up pixels, 4 no dithering, 8 true color
 	"	ivec2 dp = (uOptions & 2) != 0 ? f : p;\n"
-	"	int d = (flags & 4) != 0 && (uOptions & 4) == 0 ? dither[(dp.y & 3) * 4 + (dp.x & 3)] : 0;\n"
+	"	int d = (flags & 4) != 0 && (uOptions & 4) == 0 ? ditherAt(dp) : 0;\n"
 	// (FAST: everything as interpolated, as PGXP's precise primitives are)
 	"#if FAST\n"
 	"	flags |= 1024;\n"
@@ -454,8 +457,10 @@ static const char* blitFragment =
 	"		ivec2 s = (uSrc * uScale + d - uOrigin) % size;\n"
 	"		vec4 c = texelFetch(uVram, s, 0);\n"
 	"		oColor = vec4(c.rgb, max(c.a, float(uMask)));\n"
-	"	} else if (uKind == 2) {\n"
-	"		oColor = vec4(texelFetch(uVram, (uSrc * uScale + d - uOrigin) % size, 0).rgb, 1.0);\n"
+	"	} else if (uKind == 2 || uKind == 7) {\n"
+	"		ivec2 s = uSrc * uScale + d - uOrigin;\n"
+	"		if (uKind == 2) s %= size;\n"
+	"		oColor = vec4(texelFetch(uVram, s, 0).rgb, 1.0);\n"
 	"	} else if (uKind == 6) {\n"
 	// A replacement (uVram here, filtered) over a rectangle uRect.zw big at scale: its colour, the
 	// semi-transparency bit the game's own word has there (uWords), and nothing where it's clear
@@ -682,7 +687,7 @@ static bool drawProgram(struct Glr* r, char* error, size_t errorSize) {
 
 static bool blitPrograms(struct Glr* r, char* error, size_t errorSize) {
 	struct Gl* gl = &r->gl;
-	for (int k = 0; k < 7; k++) {
+	for (int k = 0; k < BLITS; k++) {
 		char defines[64];
 		snprintf(defines, sizeof defines, "#define uScale %d\n#define uKind %d\n", r->scale, k);
 		GLuint p = r->blit[k] = program(gl, blitVertex, blitFragment, defines, error, errorSize);
@@ -715,7 +720,7 @@ static void warmUp(struct Glr* r, bool blits) {
 		gl->UseProgram(r->draw[k]);
 		gl->DrawArrays(GL_TRIANGLES, 0, 3);
 	}
-	for (int k = 0; blits && k < 7; k++) {
+	for (int k = 0; blits && k < BLITS; k++) {
 		gl->UseProgram(r->blit[k]);
 		gl->DrawArrays(GL_TRIANGLES, 0, 3);
 	}
@@ -809,7 +814,7 @@ void glrDestroy(struct Glr* r) {
 		for (int k = 0; k < 4; k++) {
 			if (r->draw[k]) gl->DeleteProgram(r->draw[k]);
 		}
-		for (int k = 0; k < 7; k++) {
+		for (int k = 0; k < BLITS; k++) {
 			if (r->blit[k]) gl->DeleteProgram(r->blit[k]);
 		}
 	}
@@ -1575,7 +1580,11 @@ static void picturePass(struct Glr* r, GLuint fb, int flip) {
 	useBlit(r, fb);
 	gl->BindTexture(GL_TEXTURE_2D, r->target);
 	gl->Viewport(0, 0, w, h);
-	int kind = r->picture24 ? (r->options & GLR_CHROMA ? 4 : 3) : 2;
+	bool wraps = (r->pictureX & 1023) + (w + r->scale - 1) / r->scale > 1024 ||
+		(r->pictureY & 511) + (h + r->scale - 1) / r->scale > 512;
+	// General signed modulo per output pixel is expensive at 3x on V3D.
+	// The separate program omits it when the picture lies wholly within VRAM.
+	int kind = r->picture24 ? (r->options & GLR_CHROMA ? 4 : 3) : wraps ? 2 : 7;
 	blitKind(r, kind, false, flip);
 	gl->Uniform4iv(r->blitRect[kind], 1, (const GLint[4]) { 0, 0, r->pictureX & 1023, r->pictureY & 511 });
 	gl->DrawArrays(GL_TRIANGLES, 0, 3);

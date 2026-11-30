@@ -19,9 +19,11 @@ static const struct retro_core_option_v2_definition* definitions;
 static const char* renderer = "Vulkan";
 static const char* resolution = "1x";
 static char folder[] = "/tmp/armpsx-vulkan-test-XXXXXX";
-static unsigned hardwareFrames, widthSeen, heightSeen;
+static unsigned hardwareFrames, widthSeen, heightSeen, directFrames;
 static Uint64 readbackTicks;
 static uint32_t top, bottom;
+static int bufferedTest, bufferedDelay = -1;
+static bool currentGreen, previousGreen;
 #define CHECK(test, message) do { if (!(test)) { fprintf(stderr, "FAIL: %s\n", message); exit(1); } } while (0)
 void osd(const char* fmt, ...) {
 	va_list args; va_start(args, fmt); vfprintf(stderr, fmt, args); va_end(args); fputc('\n', stderr);
@@ -57,6 +59,7 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
 	case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
+	case ARMULATORS_ENVIRONMENT_VULKAN_SHARING:
 		return hwVulkanEnvironment(command, data);
 	case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: return hwResize(&((struct retro_system_av_info*) data)->geometry);
 	case RETRO_ENVIRONMENT_SET_GEOMETRY:
@@ -67,12 +70,43 @@ static bool environment(unsigned command, void* data) {
 static void video(const void* data, unsigned width, unsigned height, size_t pitch) {
 	if (data != RETRO_HW_FRAME_BUFFER_VALID) return;
 	Uint64 start = SDL_GetPerformanceCounter();
-	const uint32_t* pixels = hwRead(width, height);
+	const uint32_t* pixels = bufferedTest ? hwReadFrame(width, height, bufferedTest == 1) : hwRead(width, height);
 	readbackTicks += SDL_GetPerformanceCounter() - start;
 	CHECK(pixels, "read the core's hardware image");
 	widthSeen = width; heightSeen = height; hardwareFrames++;
 	top = pixels[(height / 4) * width + width / 2] & 0xFFFFFF;
 	bottom = pixels[(height * 3 / 4) * width + width / 2] & 0xFFFFFF;
+	if (bufferedTest) {
+		bool green = (top & 0x00F800) == 0x00F800;
+		if (bufferedTest == 1 && bufferedDelay < 0) bufferedDelay = green != currentGreen;
+		CHECK(green == (bufferedTest == 1 && bufferedDelay ? previousGreen : currentGreen),
+			"buffered frames retain order; immediate capture returns the current frame");
+		previousGreen = currentGreen;
+	}
+	if (hwCanPresent() && !bufferedTest) {
+		directFrames++;
+		hwEnd();
+		SDL_Texture* texture = SDL_CreateTexture(app.renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, width, height);
+		CHECK(texture, "create GPU-only texture");
+		hwBegin();
+		bool copied = hwPresent(texture, width, height);
+		if (!copied) {
+			CHECK(!getenv("ARMULATORS_REQUIRE_GPU_PRESENT"), "GPU-only presentation is required");
+			CHECK(!hwCanPresent(), "failed image imports disable GPU sharing");
+			CHECK(hwRead(width, height), "CPU presentation survives a rejected image import");
+			SDL_DestroyTexture(texture);
+			hwBegin();
+			return;
+		}
+		hwEnd();
+		CHECK(!SDL_RenderCopy(app.renderer, texture, NULL, NULL), "draw GPU-only frame");
+		uint32_t shown[32 * 32];
+		CHECK(!SDL_RenderReadPixels(app.renderer, NULL, SDL_PIXELFORMAT_ARGB8888, shown, 32 * 4), "read presented frame");
+		CHECK((shown[8 * 32 + 16] & 0xFFFFFF) == top && (shown[24 * 32 + 16] & 0xFFFFFF) == bottom,
+			"GPU-only presentation preserves colors and orientation");
+		SDL_DestroyTexture(texture);
+		hwBegin();
+	}
 }
 static size_t audioOut(const int16_t* data, size_t frames) { return frames; }
 static void poll(void) {}
@@ -89,7 +123,7 @@ static void draw(void) {
 	gpuWrite(psx, 4, 0x06000000 | 608 | 3168 << 12);
 	gpuWrite(psx, 4, 0x07000000 | 16 | 256 << 10);
 	// Two colors identify byte order and which end of the image is the top.
-	uint32_t red[] = { 0x020000FF, 0, 320 | 120 << 16 };
+	uint32_t red[] = { currentGreen ? 0x0200FF00 : 0x020000FF, 0, 320 | 120 << 16 };
 	uint32_t blue[] = { 0x02FF0000, 120 << 16, 320 | 120 << 16 };
 	gpuGp0Words(psx, red, 3); gpuGp0Words(psx, blue, 3);
 }
@@ -117,9 +151,11 @@ int main(void) {
 		CHECK(hwStart(&av.geometry) && psx->gpuGl, "core starts the selected GPU renderer");
 		CHECK(hwVulkanRunning() == !strcmp(renderer, "Vulkan"), "selected backend is active");
 		for (unsigned i = 0; i < 5; i++) {
-			resolution = scales[i]; optionsForget(); hardwareFrames = 0; readbackTicks = 0;
+			resolution = scales[i]; optionsForget(); hardwareFrames = directFrames = 0; readbackTicks = 0;
 			unsigned frames = getenv("ARMPSX_READBACK_BENCH") ? 24 : 4;
 			for (unsigned frame = 0; frame < frames; frame++) { hwBegin(); draw(); retro_run(); hwEnd(); }
+			if (getenv("ARMULATORS_REQUIRE_GPU_PRESENT") && !getenv("ARMULATORS_VULKAN_READBACK"))
+				CHECK(directFrames == hardwareFrames, "every frame uses GPU-only presentation");
 			unsigned scale = (unsigned) atoi(resolution);
 			fprintf(stderr, "%s %s: %ux%u top=%06x bottom=%06x readback=%.3f ms/frame\n", renderer, resolution, widthSeen, heightSeen, top, bottom,
 				1000.0 * readbackTicks / SDL_GetPerformanceFrequency() / hardwareFrames);
@@ -127,10 +163,31 @@ int main(void) {
 			CHECK((top & 0xF80000) == 0xF80000 && !(top & 0x00F8F8), "red top retains color and orientation");
 			CHECK((bottom & 0x0000F8) == 0x0000F8 && !(bottom & 0xF8F800), "blue bottom retains color and orientation");
 		}
+		if (!strcmp(renderer, "Vulkan")) {
+			if (getenv("ARMULATORS_TEST_RENDERER_RECREATE")) {
+				hwRendererGoing();
+				SDL_DestroyRenderer(app.renderer);
+				app.renderer = SDL_CreateRenderer(app.window, -1, SDL_RENDERER_ACCELERATED);
+				CHECK(app.renderer, "recreate the SDL renderer while Vulkan stays alive");
+				hwRendererReady();
+				hwBegin(); draw(); retro_run(); hwEnd();
+				if (getenv("ARMULATORS_REQUIRE_GPU_PRESENT") && !getenv("ARMULATORS_VULKAN_READBACK"))
+					CHECK(hwCanPresent(), "GPU presentation resumes with the new SDL renderer");
+			}
+			bufferedDelay = -1; previousGreen = false;
+			for (bufferedTest = 1; bufferedTest <= 2; bufferedTest++) {
+				for (unsigned i = 0; i < 8; i++) {
+					currentGreen = !(i & 1);
+					hwBegin(); draw(); retro_run(); hwEnd();
+				}
+			}
+			fprintf(stderr, "Vulkan buffered ordering: %s; immediate capture passed\n", bufferedDelay ? "one frame queued" : "cached immediate");
+			bufferedTest = 0; currentGreen = false;
+		}
 		hwBegin(); retro_unload_game(); hwStop();
 		CHECK(!hwRunning(), "hardware resources stop on unload");
 	}
 	retro_deinit(); SDL_DestroyRenderer(app.renderer); SDL_DestroyWindow(app.window); SDL_Quit();
-	puts("PASS: Vulkan/GL core rendering, 1x/2x/4x/1x/3x, RGB565 negotiation, colors/orientation and repeated teardown/switching");
+	puts("PASS: Vulkan/GL rendering and direct presentation, scale changes, buffered frame order, immediate capture and teardown/switching");
 	return 0;
 }

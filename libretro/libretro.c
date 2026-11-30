@@ -19,6 +19,9 @@
 #ifdef ARMPSX_VULKAN
 #include "vkgl.h"
 #include "libretro_vulkan.h"
+#ifdef ARMULATORS_APP_VULKAN
+#include "vulkan-present.h"
+#endif
 #endif
 
 static retro_environment_t environ_cb;
@@ -989,7 +992,11 @@ static void vulkanReset(void) {
 	struct VkglFrontend fe = { vulkan->instance, vulkan->gpu, vulkan->device, vulkan->queue, vulkan->queue_index,
 	                           vulkan->get_instance_proc_addr, vulkan->get_device_proc_addr, vulkan->handle,
 	                           vulkan->lock_queue ? vulkanLock : NULL, vulkan->unlock_queue ? vulkanUnlock : NULL,
-	                           vulkanSyncIndex, vulkanSyncIndexMask, vulkanWaitSyncIndex };
+	                           vulkanSyncIndex, vulkanSyncIndexMask, vulkanWaitSyncIndex, VK_FORMAT_UNDEFINED, NULL };
+#ifdef ARMULATORS_APP_VULKAN
+	fe.preferredPictureFormat = VK_FORMAT_B8G8R8A8_UNORM;
+	environ_cb(ARMULATORS_ENVIRONMENT_VULKAN_SHARING, &fe.sharing);
+#endif
 	char error[256] = "";
 	if (!vkglCreate(&fe, error, sizeof error)) {
 		log_cb(RETRO_LOG_ERROR, "armPSX: Vulkan renderer: %s\n", error);
