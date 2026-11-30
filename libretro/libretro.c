@@ -384,7 +384,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "armpsx_crop_left", "Crop Left (pixels)", NULL, NULL, NULL, "display", CROPS, "0" },
 	{ "armpsx_crop_right", "Crop Right (pixels)", NULL, NULL, NULL, "display", CROPS, "0" },
 
-	{ "armpsx_analog_start", "DualShock Starts in Analog", NULL, "Applies when a game next starts.", NULL, "input", OFF_ON, "Off" },
+	{ "armpsx_analog_start", "DualShock Starts in Analog", NULL, "Applies when a game next starts.", NULL, "input", OFF_ON, "On" },
 	{ "armpsx_analog_combo", "Analog Button Combo (L3+R3)", NULL, "Holding L3 and R3 for about a second presses the DualShock's Analog button.", NULL, "input",
 		OFF_ON, "On" },
 	{ "armpsx_multitap", "Multitap", NULL,
@@ -1196,7 +1196,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	openCard(0, game->path);
 	openCard(1, game->path);
 	struct retro_variable analog = { "armpsx_analog_start", NULL };
-	bool analogStart = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &analog) && analog.value && !strcmp(analog.value, "On");
+	bool analogStart = !environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &analog) || !analog.value || strcmp(analog.value, "Off");
 	const char* tap = option("armpsx_multitap");
 	psx->sio.tap[0].on = tap && (!strcmp(tap, "Port 1") || !strcmp(tap, "Both"));
 	psx->sio.tap[1].on = tap && (!strcmp(tap, "Port 2") || !strcmp(tap, "Both"));
