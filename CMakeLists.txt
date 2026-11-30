@@ -78,6 +78,9 @@ set_source_files_properties(src/gpu.c src/cdrom.c PROPERTIES COMPILE_OPTIONS $<$
 # compared by tools/check-shared.sh), its shaders compiled by glslang, built in from ARMPSX_GLSLANG_DIR.
 option(ARMPSX_VULKAN "Build the Vulkan renderer" ON)
 set(ARMPSX_GLSLANG_DIR "${CMAKE_SOURCE_DIR}/deps/glslang" CACHE PATH "glslang's source")
+if(ARMPSX_APP AND ARMPSX_VULKAN AND NOT EXISTS ${ARMPSX_GLSLANG_DIR}/glslang/MachineIndependent/ShaderLang.cpp)
+	message(FATAL_ERROR "Vulkan app builds need the glslang dependency; initialize the repository submodules")
+endif()
 if(ARMPSX_VULKAN AND EXISTS ${ARMPSX_GLSLANG_DIR}/glslang/MachineIndependent/ShaderLang.cpp)
 	enable_language(CXX)
 	set(GLSLANG_DIR ${ARMPSX_GLSLANG_DIR})
@@ -135,9 +138,22 @@ endif()
 
 if(ARMPSX_APP)
 	add_subdirectory(armulators)
+	set(APP_VULKAN_ARGS)
+	if(ARMPSX_LINKER_LANGUAGE STREQUAL "CXX")
+		set(APP_VULKAN_ARGS VULKAN_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/deps/vulkan/include)
+	endif()
 	armulators_app(armpsx-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
 		SOURCES libretro/libretro.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/libretro
-		LIBS armpsx armulators-libretro)
+		LIBS armpsx armulators-libretro ${APP_VULKAN_ARGS})
 	target_compile_definitions(armpsx-app PRIVATE ARMPSX_ARCHIVES)
 	set_target_properties(armpsx-app PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+	if(ARMPSX_LINKER_LANGUAGE STREQUAL "CXX" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		add_executable(vulkan-frontend-test EXCLUDE_FROM_ALL tests/vulkan-frontend.c libretro/options.c
+			armulators/app/hw.c armulators/app/vulkan.c)
+		target_include_directories(vulkan-frontend-test PRIVATE
+			$<TARGET_PROPERTY:armpsx-app,INCLUDE_DIRECTORIES>)
+		target_compile_definitions(vulkan-frontend-test PRIVATE ARMULATORS_APP_VULKAN)
+		target_link_libraries(vulkan-frontend-test PRIVATE armpsx armulators-libretro armulators-archive ${SDL2_LIBRARY} z)
+		set_target_properties(vulkan-frontend-test PROPERTIES LINKER_LANGUAGE CXX)
+	endif()
 endif()

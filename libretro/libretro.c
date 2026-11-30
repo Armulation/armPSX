@@ -923,6 +923,7 @@ static bool loadShowGl(void) {
 
 // The frontend made the context (again): the GL renderer starts in it, from VRAM as it is.
 static void hwReset(void) {
+	glesUseVulkan(false);
 	glesFrontend(glProc);
 	char error[256] = "";
 	glScale = scaleOption();
@@ -978,6 +979,7 @@ static void vulkanWaitSyncIndex(void* handle) {
 }
 
 static void vulkanReset(void) {
+	shared = false;
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, (void*) &vulkan) || !vulkan ||
 	    vulkan->interface_type != RETRO_HW_RENDER_INTERFACE_VULKAN || vulkan->interface_version != RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION) {
 		log_cb(RETRO_LOG_ERROR, "armPSX: the frontend's Vulkan interface is missing or of another version\n");
@@ -1010,6 +1012,7 @@ static void vulkanDestroy(void) {
 	glesDestroy(gles);
 	gles = NULL;
 	vkglDestroy();
+	glesUseVulkan(false);
 	vulkan = NULL;
 }
 

@@ -10,7 +10,7 @@ set(APP_JAVA_CLASS Armpsx)
 set(APP_VERSION 1.0)
 set(APP_BUILD_OPTION ARMPSX_APP)
 set(APP_BUILD_TARGET armpsx-app)
-set(APP_BUILD_ARGS -DARMPSX_VULKAN=OFF)
+set(APP_BUILD_ARGS -DARMPSX_VULKAN=ON)
 # For the desktop: what it is, and the files it opens.
 set(APP_COMMENT "PlayStation emulator")
 set(APP_MIME application/x-cue application/x-chd application/zip application/x-7z-compressed)
