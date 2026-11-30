@@ -1260,6 +1260,9 @@ void retro_unload_game(void) {
 	for (int n = 0; n < 2; n++) {
 		if (cardPath[n][0] && (cardWait[n] || psx->sio.card[n].dirty)) saveCard(n);
 	}
+	// The frontend can destroy its hardware context after unloading the game, when
+	// psx is already NULL. Stop and join the renderer while its owner still exists.
+	gpuGlStop(psx);
 	discClose(psx->disc);
 	free(psx->exe);
 	jitFree(psx);

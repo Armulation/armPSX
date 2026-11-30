@@ -118,6 +118,13 @@ add_executable(gpu-progressive-test EXCLUDE_FROM_ALL tests/gpu-progressive.c)
 target_link_libraries(gpu-progressive-test PRIVATE armpsx)
 set_target_properties(gpu-progressive-test PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	add_executable(hardware-unload-test EXCLUDE_FROM_ALL tests/hardware-unload.c)
+	target_include_directories(hardware-unload-test PRIVATE libretro)
+	target_link_libraries(hardware-unload-test PRIVATE armpsx_libretro armpsx)
+	set_target_properties(hardware-unload-test PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+endif()
+
 if(ARMPSX_APP)
 	add_subdirectory(armulators)
 	armulators_app(armpsx-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
