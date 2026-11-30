@@ -162,8 +162,14 @@ ALWAYS uint16_t texel(struct Gpu* g, bool draw, int texMode, uint32_t u, uint32_
 	return w;
 }
 
+ALWAYS bool skipDisplayedField(const struct Gpu* g) {
+	// Exact mode must preserve the console's field writes and their timing even
+	// when the frontend is shown a progressive picture (Mega Man Legends 2's menus).
+	return (g->displayMode & 0x24) == 0x24 && !g->drawDisplayed && (!g->progressive || !g->roughTime);
+}
+
 ALWAYS bool lineSkip(struct Gpu* g, unsigned y) {
-	return (g->displayMode & 0x24) == 0x24 && !g->drawDisplayed && !g->progressive && (y & 1) == ((g->displayY + g->fieldReadout) & 1);
+	return skipDisplayedField(g) && (y & 1) == ((g->displayY + g->fieldReadout) & 1);
 }
 
 static void invalidateTexCache(struct Gpu* g) {
@@ -764,7 +770,7 @@ static void setTpage(struct Gpu* g, uint32_t w) {
 }
 
 static int glSkip(const struct Gpu* g) {
-	return (g->displayMode & 0x24) == 0x24 && !g->drawDisplayed && !g->progressive ? (int) ((g->displayY + g->fieldReadout) & 1) : -1;
+	return skipDisplayedField(g) ? (int) ((g->displayY + g->fieldReadout) & 1) : -1;
 }
 
 static struct GlrState glState(const struct Gpu* g, int blend, int texMode, uint32_t clut) {
@@ -2967,10 +2973,11 @@ static void outputLine(struct Psx* p) {
 	g->lineWidth[line] = g->lineWidth[line ^ (interlace && g->progressive)] = dmw - dmpa * 2;
 	bool mode24 = g->displayMode & 0x10;
 	// The GL renderer's picture is the one shown: the software one isn't made, unless asked for. Made
-	// progressive, 480i shows the other field's line too.
+	// progressive, 480i shows the other field's line too. Exact keeps hardware field
+	// writes, so duplicate the current field instead of weaving in stale VRAM rows.
 	for (int other = 0; other <= (interlace && g->progressive); other++) {
 		uint32_t at = other ? (uint32_t) ((line ^ 1) * FB_WIDTH + (DRXBO - dmpa)) : offset;
-		uint32_t y = other ? (g->curLineY - g->fieldReadout + !g->fieldReadout) & 0x1FF : g->curLineY;
+		uint32_t y = other && p->mode != MODE_EXACT ? (g->curLineY - g->fieldReadout + !g->fieldReadout) & 0x1FF : g->curLineY;
 		struct GpuThread* t = p->gpuThread;
 		if (p->pictureOff || (p->gpuGl && !p->softPicture)) {
 			if (t) {
@@ -3345,14 +3352,18 @@ static void hiresRun(struct Gpu* g, const struct GpuJob* j) {
 	uint32_t code = g->inCommandCode, quadClut = g->quadClut;
 	struct GpuVertex quad[3], lineLast = g->lineLast;
 	memcpy(quad, g->quad, sizeof quad);
-	bool roughTime = g->roughTime, drawPixels = g->drawPixels;
+	bool roughTime = g->roughTime, drawPixels = g->drawPixels, progressive = g->progressive;
 	g->hiresPass = g->roughTime = g->drawPixels = true;
+	// This pass uses the fast timing path, but Exact's displayed field must still
+	// be protected in high-resolution VRAM, just as it is in native VRAM.
+	if (!roughTime) g->progressive = false;
 	if (j->type == JOB_COMMAND) executeDraw(g, j->w, j->cc);
 	else if (j->type == JOB_QUAD) commandPolygon(g, j->w, j->cc);
 	else commandLine(g, j->w, j->cc);
 	g->hiresPass = false;
 	g->roughTime = roughTime;
 	g->drawPixels = drawPixels;
+	g->progressive = progressive;
 	g->inCommand = inCommand;
 	g->inCommandCode = code;
 	g->quadClut = quadClut;

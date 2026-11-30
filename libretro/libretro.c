@@ -319,7 +319,8 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"starts.",
 		NULL, "video", { { "16-bit", NULL }, { "24-bit", NULL }, { NULL, NULL } }, "16-bit" },
 	{ "armpsx_progressive", "Progressive 480i", NULL,
-		"Interlaced games drawn and shown whole, without combing. Applies when a game next starts.", NULL, "video", OFF_ON, "Off" },
+		"Interlaced games shown as a full-height picture. Exact mode preserves the console's field rendering. "
+		"Applies when a game next starts.", NULL, "video", OFF_ON, "Off" },
 	{ "armpsx_ntsc", "Force 60 Hz (NTSC)", NULL,
 		"PAL games at NTSC timing. Most run faster, as on an NTSC console. Applies when a game next starts.", NULL, "video", OFF_ON, "Off" },
 	{ "armpsx_chroma", "Movie Chroma Smoothing", NULL,

@@ -103,8 +103,8 @@ struct Gpu {
 	int8_t drawParity;  // a Fast mode drawing thread's lines (0 even, 1 odd), or -1 for all
 	struct Glr* glr;  // the GL renderer this GPU's drawing goes to, instead of its VRAM
 	uint8_t ditherLut[4][4][512];
-	// Options, not the GPU's state: 480i drawn and shown whole each frame (no interlacing), PAL games'
-	// display modes made NTSC ones
+	// Options, not the GPU's state: full-height 480i presentation (Exact preserves
+	// field rendering), PAL games' display modes made NTSC ones
 	bool progressive, forceNtsc;
 	// Upscaled (the software renderer's internal resolution): the drawing thread's VRAM hiresScale
 	// times the size, each drawing run into it first (hiresPass) from the same state, for the picture;
