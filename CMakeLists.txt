@@ -114,6 +114,11 @@ add_executable(bios-options-test EXCLUDE_FROM_ALL tests/bios-options.c)
 target_include_directories(bios-options-test PRIVATE libretro)
 target_link_libraries(bios-options-test PRIVATE armpsx_libretro)
 
+add_executable(controller-options-test EXCLUDE_FROM_ALL tests/controller-options.c)
+target_include_directories(controller-options-test PRIVATE libretro)
+target_link_libraries(controller-options-test PRIVATE armpsx_libretro armpsx)
+set_target_properties(controller-options-test PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+
 add_executable(gpu-progressive-test EXCLUDE_FROM_ALL tests/gpu-progressive.c)
 target_link_libraries(gpu-progressive-test PRIVATE armpsx)
 set_target_properties(gpu-progressive-test PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})

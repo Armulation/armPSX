@@ -51,6 +51,8 @@ static float lastAspect;
 #define PAD_JOGCON RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1)
 #define PAD_DUALANALOG RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 3)
 static unsigned padKind[8] = { PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL };
+static unsigned analogHeld[8];
+static bool analogSeen[8], analogWas[8];
 static struct retro_rumble_interface rumble;
 // Each Densha de Go! controller's handles: power N, P1-P5 (0-5); brake released, B1-B8, emergency (0-9)
 static int powerNotch[8], brakeNotch[8];
@@ -544,13 +546,46 @@ static void setKind(struct Pad* d, unsigned kind) {
 	d->dualAnalog = kind == PAD_DUALANALOG;
 }
 
+static bool analogStart(void) {
+	const char* value = option("armpsx_analog_start");
+	return !value || strcmp(value, "Off");
+}
+
+static void padModeMessage(unsigned port, const struct Pad* d) {
+	char text[96];
+	const char* kind = d->dualShock ? "DualShock" : d->dualAnalog ? "Dual Analog" : "PlayStation Controller";
+	const char* mode = d->dualAnalog || (d->dualShock && d->analogMode) ? "Analog" : "Digital";
+	snprintf(text, sizeof text, "Port %u: %s %s mode", port + 1, kind, mode);
+	showMessage(text, 180);
+	analogSeen[port] = d->dualShock;
+	analogWas[port] = d->analogMode;
+}
+
 // Each player's controller: the digital pad unless another is chosen.
 void retro_set_controller_port_device(unsigned port, unsigned device) {
 	if (port >= 8) return;
+	bool changed = padKind[port] != device;
 	padKind[port] = device;
 	powerNotch[port] = brakeNotch[port] = 0;
 	struct Pad* d = psx ? sioPlayer(psx, (int) port) : NULL;
-	if (d) setKind(d, device);
+	if (d) {
+		if (changed) {
+			// A different controller is a new pad, not the previous one's mode/lock
+			// and partially shifted reply. Finish the old transaction disconnected.
+			bool dtr = d->dtr;
+			memset(d, 0, sizeof *d);
+			d->dtr = dtr;
+			d->phase = dtr ? -1 : 0;
+			d->analogMode = analogStart();
+			memset(d->axes, 128, sizeof d->axes);
+			memset(d->rumbleMap, 0xFF, sizeof d->rumbleMap);
+			d->daRumble = true;
+			analogHeld[port] = 0;
+			analogSeen[port] = false;
+		}
+		setKind(d, device);
+		if (changed && (d->dualShock || d->dualAnalog || device == PAD_DIGITAL)) padModeMessage(port, d);
+	}
 	showOptions();
 }
 
@@ -1141,6 +1176,8 @@ static void shaderCache(void) {
 bool retro_load_game(const struct retro_game_info* game) {
 	if (!game || !game->path) return false;
 	activeBios[0] = 0;
+	memset(analogHeld, 0, sizeof analogHeld);
+	memset(analogSeen, 0, sizeof analogSeen);
 	// The picture in 16 bits unless 24 are asked for: half the bytes for the frontend to take
 	struct retro_variable colors = { "armpsx_colors", NULL };
 	bool full = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &colors) && colors.value && !strcmp(colors.value, "24-bit");
@@ -1210,8 +1247,6 @@ bool retro_load_game(const struct retro_game_info* game) {
 	sioFormatCard(&psx->sio.card[0]);
 	openCard(0, game->path);
 	openCard(1, game->path);
-	struct retro_variable analog = { "armpsx_analog_start", NULL };
-	bool analogStart = !environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &analog) || !analog.value || strcmp(analog.value, "Off");
 	const char* tap = option("armpsx_multitap");
 	psx->sio.tap[0].on = tap && (!strcmp(tap, "Port 1") || !strcmp(tap, "Both"));
 	psx->sio.tap[1].on = tap && (!strcmp(tap, "Port 2") || !strcmp(tap, "Both"));
@@ -1219,7 +1254,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		struct Pad* d = sioPlayer(psx, i);
 		if (!d) continue;
 		setKind(d, padKind[i]);
-		d->analogMode = analogStart;
+		d->analogMode = analogStart();
 		memset(d->axes, 128, sizeof d->axes);
 	}
 	const char* ram = option("armpsx_ram");
@@ -1405,12 +1440,18 @@ static void readSticks(unsigned port, struct Pad* d) {
 
 // A DualShock's, and its Analog button: L3 and R3 held about a second (when that's on).
 static void readDualShock(unsigned port, struct Pad* d) {
-	static int held[8];
 	readSticks(port, d);
 	struct retro_variable combo = { "armpsx_analog_combo", NULL };
 	bool on = !environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &combo) || !combo.value || strcmp(combo.value, "Off");
-	held[port] = on && (d->buttons & 6) == 6 ? held[port] + 1 : 0;
-	d->analogButton = held[port] >= 60;
+	if (on && (d->buttons & 6) == 6) {
+		if (analogHeld[port] < 61) analogHeld[port]++;
+	} else analogHeld[port] = 0;
+	d->analogButton = analogHeld[port] >= 60;
+	if (analogHeld[port] == 60 && d->analogLocked) {
+		char text[96];
+		snprintf(text, sizeof text, "Port %u: DualShock locked in %s mode by game", port + 1, d->analogMode ? "Analog" : "Digital");
+		showMessage(text, 180);
+	}
 	sioPadInput(d);
 }
 
@@ -1567,6 +1608,11 @@ void retro_run(void) {
 	psx->pictureOff = !(enabled & 1);
 	psx->skipAdvice = soundActive && (soundShort || soundFull <= 33);
 	psxRunFrame(psx);
+	for (unsigned port = 0; port < 8; port++) {
+		const struct Pad* d = sioPlayer(psx, (int) port);
+		if (!d) break;
+		if (d->dualShock && (!analogSeen[port] || analogWas[port] != d->analogMode)) padModeMessage(port, d);
+	}
 	static bool libcryptShown;
 	if (psx->libcryptMissing && !libcryptShown) {
 		struct retro_message message = { "LibCrypt disc: put its .sbi file next to the image, or the game fails its copy check", 600 };
