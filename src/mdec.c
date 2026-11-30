@@ -793,7 +793,8 @@ void mdecReset(struct Psx* p) {
  mdecLast = p->cycles;
 }
 
-// Runs the MDEC up to the CPU's cycle; step() moves DMA words after each step.
+// Runs the MDEC up to the CPU's cycle; step() moves DMA words after each step. The Fast and Balanced
+// modes' CPU outruns the console's, so their MDEC decodes twice as fast to stay as far ahead of it.
 void mdecClock(struct Psx* p, void (*step)(struct Psx*)) {
  int64_t elapsed = p->cycles - mdecLast;
  mdecLast = p->cycles;
@@ -805,7 +806,7 @@ void mdecClock(struct Psx* p, void (*step)(struct Psx*)) {
  }
  while (elapsed > 0) {
   int32_t chunk = elapsed > 128 ? 128 : (int32_t) elapsed;
-  MDEC_Run(chunk);
+  MDEC_Run(p->mode == MODE_EXACT ? chunk : chunk * 2);
   elapsed -= chunk;
   if (step) step(p);
  }
