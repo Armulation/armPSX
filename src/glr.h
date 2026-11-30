@@ -2,9 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * The GL renderer: the GPU's drawing done with OpenGL ES 3.0 into a VRAM image scale times VRAM's
- * size, for the picture. VRAM for the emulation (reads, the CPU's view) stays the software
- * renderer's, so the emulation runs the same with either. */
+ * The GPU renderer. It does the PlayStation GPU's drawing on the host GPU with Armulators' gfx (Vulkan or
+ * GL), into a VRAM image scale times VRAM's size, and makes the picture from that. The VRAM the emulation
+ * uses (its reads, the CPU's view) is still the software renderer's, so the emulation runs the same with
+ * either renderer. */
 #pragma once
 
 #include <stdbool.h>
@@ -12,12 +13,15 @@
 #include <stdint.h>
 #include <stdio.h>
 
-struct Gles;
+#include "gfx.h"
+
 struct Glr;
 
-// On gl's context, current while the renderer is used. NULL, with why in error, on failure.
-struct Glr* glrCreate(struct Gles* gl, int scale, char* error, size_t errorSize);
+// Creates the renderer on a gfx device. Use it only from the thread that uses the device. Returns NULL on
+// failure, with the reason in error.
+struct Glr* glrCreate(GfxDevice* device, int scale, char* error, size_t errorSize);
 void glrDestroy(struct Glr*);
+GfxDevice* glrDevice(struct Glr*);
 
 // What the primitives are drawn with: the GPU's settings when each is drawn.
 struct GlrState {
@@ -59,11 +63,12 @@ void glrSprite(struct Glr*, const struct GlrState*, int32_t x, int32_t y, int32_
 void glrLine(struct Glr*, const struct GlrState*, const struct GlrVertex v[2], bool dither);
 void glrFill(struct Glr*, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color, int skip);
 void glrCopy(struct Glr*, int32_t sx, int32_t sy, int32_t dx, int32_t dy, int32_t w, int32_t h, bool maskSet, bool maskEval);
-// A rectangle of VRAM words (vram is 1024 wide) the CPU wrote; it may wrap around VRAM's edges.
-void glrUpload(struct Glr*, const uint16_t* vram, int32_t x, int32_t y, int32_t w, int32_t h);
+// Uploads a rectangle of VRAM words the CPU wrote (vram is 1024 wide). The rectangle may wrap around
+// VRAM's edges. With maskEval (the transfer's mask test), pixels whose mask bit is set are left alone.
+void glrUpload(struct Glr*, const uint16_t* vram, int32_t x, int32_t y, int32_t w, int32_t h, bool maskEval);
 // The same for a CPU transfer that ended: with texture replacement, a replacement for its words is
 // drawn over it, and with dumping, they're dumped.
-void glrUploaded(struct Glr*, const uint16_t* vram, int32_t x, int32_t y, int32_t w, int32_t h);
+void glrUploaded(struct Glr*, const uint16_t* vram, int32_t x, int32_t y, int32_t w, int32_t h, bool maskEval);
 // The texture replacement and dump folders (NULL: none; the renderer keeps it).
 struct Texrep;
 void glrTexrep(struct Glr*, struct Texrep* t);
@@ -73,27 +78,34 @@ void glrTexrep(struct Glr*, struct Texrep* t);
 void glrPicture(struct Glr*, int32_t x, int32_t y, int32_t width, int32_t height, bool mode24, bool off);
 // A crosshair on the picture, centred at x, y (0-1 across and down), in color (0xRRGGBB).
 void glrCrosshair(struct Glr*, float x, float y, uint32_t color);
-// The picture: its GL framebuffer and size, or its pixels (0xRRGGBB, top row first).
-unsigned glrPictureFramebuffer(struct Glr*, int* width, int* height);
+// The picture's size (0 by 0 before the first picture) and its pixels (0xRRGGBB, top row first).
+void glrPictureSize(struct Glr*, int* width, int* height);
 void glrReadPicture(struct Glr*, uint32_t* pixels);
-// The picture copied to framebuffer (a frontend's): bottom row first, or with flip false top row first.
-void glrShow(struct Glr*, unsigned framebuffer, bool flip);
-// For a context sharing objects with the renderer's: the picture's texture, and a sync that context
-// waits for before reading it. glrWaitShared has the renderer wait for that context's sync before
-// drawing on.
-unsigned glrPictureShared(struct Glr*, void** sync);
+// The picture as a texture (RGBA8, top row first), for a frontend to draw with or copy.
+GfxTexture* glrPictureTexture(struct Glr*);
 // With later set, glrPicture leaves the picture to be made where it's shown: glrPictureInto draws it
-// (upside down, as the frontend has it) into a texture of a context sharing the renderer's, and
-// returns the sync that context waits for. Anything else reading the picture makes it first.
+// into a target of the picture's size (RGBA8, top row first), such as a frontend's gfxVkPicture or
+// gfxGlScreen target. Anything else that reads the picture makes it first. When later is off,
+// glrPictureInto just copies the finished picture into the target.
 void glrPictureLater(struct Glr*, bool later);
-void* glrPictureInto(struct Glr*, unsigned texture);
-void glrWaitShared(struct Glr*, void* sync);
-// Counts of what the renderer asked of GL (for tests).
+void glrPictureInto(struct Glr*, GfxTexture* target);
+// Counts of what the renderer asked of the GPU (for tests).
 enum { GLR_FRAMES, GLR_FLUSHES, GLR_DRAWS, GLR_VERTICES, GLR_SYNCS, GLR_FILLS, GLR_COPIES, GLR_UPLOADS, GLR_STATS };
 void glrStats(struct Glr*, uint64_t stats[GLR_STATS]);
+// GPU timing for profiling, on devices with timers (caps.timers). With on, glrTiming times each frame on
+// the GPU, from its first command to the end of its picture, and returns false if the device can't.
+// glrGpuTime returns how many frames the GPU has finished since timing was turned on and their total
+// time in nanoseconds. With wait, it waits for the GPU first.
+bool glrTiming(struct Glr*, bool on);
+void glrGpuTime(struct Glr*, bool wait, uint64_t* nanoseconds, uint64_t* frames);
+// If the device's timers can overlap (caps.timersOverlap), glrGpuTimes also splits the GPU time by kind
+// of work, in nanoseconds since timing was turned on, as of the last glrGpuTime: drawing primitives,
+// bringing the sample copy up to date (and MSAA resolves), fills, copies and uploads, and the picture.
+enum { GLR_TIME_DRAWS, GLR_TIME_SYNCS, GLR_TIME_WRITES, GLR_TIME_PICTURE, GLR_TIMES };
+void glrGpuTimes(struct Glr*, uint64_t nanoseconds[GLR_TIMES]);
 // How it draws: GLR_* together (0: as the GPU does).
 enum { GLR_BILINEAR = 1, GLR_SCALED_DITHER = 2, GLR_NO_DITHER = 4, GLR_TRUE_COLOR = 8, GLR_CHROMA = 16, GLR_DOWNSAMPLE = 32, GLR_JINC2 = 64, GLR_XBR = 128, GLR_DEPTH = 256,
-       GLR_MSAA_SHIFT = 9, GLR_MSAA_MASK = 3 << 9, GLR_HIGH_TEXTURES = 2048, GLR_FAST = 4096 };  // MSAA: 2, 4 or 8 samples (1-3 << GLR_MSAA_SHIFT); GLR_HIGH_TEXTURES: 16-bit textures read at scale (replaced ones' detail); GLR_FAST: colours and texture coordinates as the GPU interpolates them, not as the console steps them
+       GLR_MSAA_SHIFT = 9, GLR_MSAA_MASK = 3 << 9, GLR_HIGH_TEXTURES = 2048, GLR_FAST = 4096 };  // MSAA: 2, 4 or 8 samples (1-3 << GLR_MSAA_SHIFT), or fewer if that's all the GPU has. GLR_HIGH_TEXTURES: 16-bit textures are read at scale, which keeps replaced textures' detail. GLR_FAST: colours and texture coordinates are interpolated the way the host GPU does it, not stepped the way the console does
 void glrOptions(struct Glr*, int options);
 // Where primitives are listed as they come (for tests), or NULL.
 extern FILE* glrLogFile;

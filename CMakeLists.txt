@@ -74,31 +74,22 @@ set_target_properties(armpsx PROPERTIES C_VISIBILITY_PRESET hidden)
 # GCC's -O2 cost model won't vectorize the scanline output's 16- to 32-bit widening
 set_source_files_properties(src/gpu.c src/cdrom.c PROPERTIES COMPILE_OPTIONS $<$<C_COMPILER_ID:GNU>:-fvect-cost-model=dynamic>)
 
-# Vulkan: the GL renderer's GL calls are done with Vulkan by Armulators' vkgl, which is copied into
-# shared/vkgl and compared by tools/check-shared.sh. Vulkan's headers and glslang, which compiles its
-# shaders, come from Armulators (armulators/cmake/vulkan.cmake). Get the submodule with git submodule
-# update --init, or pass -DARMPSX_VULKAN=OFF for a core without the renderer.
-option(ARMPSX_VULKAN "Build the Vulkan renderer" ON)
-if(ARMPSX_VULKAN)
-	if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/armulators/cmake/vulkan.cmake)
-		message(FATAL_ERROR "The Vulkan renderer takes Vulkan's headers and glslang from the armulators "
-			"submodule: git submodule update --init, or -DARMPSX_VULKAN=OFF")
-	endif()
-	enable_language(CXX)
-	include(armulators/cmake/vulkan.cmake)
-	armulators_glslang()
-	target_sources(armpsx PRIVATE shared/vkgl/vkgl.c)
-	set_source_files_properties(shared/vkgl/vkgl.c PROPERTIES COMPILE_DEFINITIONS VKGL_NAME="armPSX")
-	target_include_directories(armpsx PUBLIC shared/vkgl)
-	target_compile_definitions(armpsx PUBLIC ARMPSX_VULKAN)
-	target_link_libraries(armpsx PUBLIC armulators-vulkan armulators-glslang)
-	set(ARMPSX_LINKER_LANGUAGE CXX)
-else()
-	set(ARMPSX_LINKER_LANGUAGE C)
+# The GPU renderer (src/glr.c) draws with Armulators' gfx on Vulkan or GL. gfx comes from the armulators
+# submodule (armulators/cmake/gfx.cmake, set up with git submodule update --init). Its shaders are compiled
+# to SPIR-V, and to GLSL for GL, during the build. gfx needs C++ for AMD's Vulkan Memory Allocator.
+if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/armulators/cmake/gfx.cmake)
+	message(FATAL_ERROR "The GPU renderer takes gfx from the armulators submodule: git submodule update --init")
 endif()
+enable_language(CXX)
+include(armulators/cmake/gfx.cmake)
+armulators_gfx()
+armulators_spirv(armpsx src/shaders/draw.vert src/shaders/draw.frag src/shaders/blit.vert src/shaders/blit.frag)
+target_link_libraries(armpsx PUBLIC armulators-gfx)
+set(ARMPSX_LINKER_LANGUAGE CXX)
 
 add_executable(psxrun tests/psxrun.c)
 set_target_properties(psxrun PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+target_include_directories(psxrun PRIVATE libretro)
 target_link_libraries(psxrun armpsx)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	target_link_libraries(psxrun rt)
@@ -153,6 +144,12 @@ if(ARMPSX_APP)
 	target_compile_definitions(armpsx-app PRIVATE ARMPSX_ARCHIVES)
 	set_target_properties(armpsx-app PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
 	if(ARMPSX_LINKER_LANGUAGE STREQUAL "CXX" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		# Find SDL the same way armulators_app does, since armulators_app doesn't pass on what it found.
+		if(NOT SDL2_LIBRARY)
+			find_package(PkgConfig REQUIRED)
+			pkg_check_modules(SDL2 REQUIRED sdl2)
+			set(SDL2_LIBRARY ${SDL2_LINK_LIBRARIES})
+		endif()
 		add_executable(vulkan-frontend-test EXCLUDE_FROM_ALL tests/vulkan-frontend.c libretro/options.c
 			armulators/app/hw.c armulators/app/vulkan.c)
 		target_include_directories(vulkan-frontend-test PRIVATE

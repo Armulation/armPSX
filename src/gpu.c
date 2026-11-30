@@ -21,7 +21,6 @@
 #include "pgxp/pgxp_gpu.h"
 #include "pgxp/pgxp_mem.h"
 #include "pgxp/pgxp_value.h"
-#include "gles.h"
 #include "glr.h"
 
 #define ALWAYS static inline __attribute__((always_inline))
@@ -1900,9 +1899,10 @@ struct GpuGl {
 	bool reload;  // a state was loaded: all of VRAM goes up again before the next job
 	bool uploading;
 	int32_t ux, uy, uw, uh;
+	bool umask;  // the transfer's mask test
 	uint32_t writes[16];  // VRAM write words not passed on yet
 	int writeCount;
-	struct Gles* gles;
+	struct GpuHost host;
 	bool threaded;
 	pthread_t thread;
 	pthread_mutex_t lock;
@@ -1912,10 +1912,24 @@ struct GpuGl {
 	struct GpuJob jobs[GL_JOBS];
 };
 
+// Uploads a transfer that's still going (or was cut short) as far as it has got: its whole lines, then
+// the words of the line it's on. The rest of its rectangle on this thread only holds earlier transfers'
+// words, not what was drawn or filled since, so it isn't uploaded.
+static void glUploadSoFar(struct GpuGl* gl) {
+	struct Gpu* g = &gl->g;
+	int32_t rows = (int32_t) g->rwCurY - gl->uy, cols = (int32_t) g->rwCurX - gl->ux;
+	if (rows > 0) glrUpload(g->glr, g->vram, gl->ux, gl->uy, gl->uw, rows, gl->umask);
+	if (cols > 0 && rows < gl->uh) glrUpload(g->glr, g->vram, gl->ux, gl->uy + rows, cols, 1, gl->umask);
+}
+
 static void glUploadDone(struct GpuGl* gl) {
 	if (!gl->uploading) return;
 	gl->uploading = false;
-	glrUploaded(gl->g.glr, gl->g.vram, gl->ux, gl->uy, gl->uw, gl->uh);
+	if (gl->g.inCommand == CMD_FBWRITE) {
+		glUploadSoFar(gl);
+		return;
+	}
+	glrUploaded(gl->g.glr, gl->g.vram, gl->ux, gl->uy, gl->uw, gl->uh, gl->umask);
 }
 
 static void executeDraw(struct Gpu* g, const uint32_t* cb, uint32_t cc);
@@ -1946,17 +1960,24 @@ static void glRunJob(struct GpuGl* gl, const struct GpuJob* j) {
 			gl->uy = (int32_t) g->rwY;
 			gl->uw = (int32_t) g->rwW;
 			gl->uh = (int32_t) g->rwH;
+			gl->umask = g->maskEval != 0;
 		}
 		break;
 	case JOB_QUAD: commandPolygon(g, w, cc); break;
 	case JOB_POLYLINE: commandLine(g, w, cc); break;
 	case JOB_POLYLINE_END: g->inCommand = CMD_NONE; break;
-	case JOB_VRAM_WRITE:
+	case JOB_VRAM_WRITE: {
+		// Write the words here without the mask test. The test is done as they're uploaded, against what
+		// the GPU renderer drew, because this thread's VRAM only has what the CPU wrote.
+		uint16_t const maskEval = g->maskEval;
+		g->maskEval = 0;
 		for (int i = 0; i < j->len; i++) {
 			vramWrite(g, w[i], true);
 			if (g->inCommand != CMD_FBWRITE) glUploadDone(gl);
 		}
+		g->maskEval = maskEval;
 		break;
+	}
 	case JOB_GP1:
 		glUploadDone(gl);
 		if (cc == 0x00) softResetGpu(g);
@@ -1964,9 +1985,10 @@ static void glRunJob(struct GpuGl* gl, const struct GpuJob* j) {
 		else g->texDisableAllowChange = w[0] & 1;
 		break;
 	case JOB_FRAME:
-		// A transfer still going goes up as far as it has come, and again when it ends
-		if (gl->uploading) glrUpload(g->glr, g->vram, gl->ux, gl->uy, gl->uw, gl->uh);
+		// Upload a transfer that's still going as far as it has got. It goes up whole when it ends.
+		if (gl->uploading) glUploadSoFar(gl);
 		glrPicture(g->glr, (int32_t) w[0], (int32_t) w[1], (int32_t) w[2], (int32_t) w[3], w[4], w[5]);
+		if (gl->host.frame) gl->host.frame(gl->host.user, g->glr);
 		break;
 	case JOB_CALL: {
 		struct GlCall c;
@@ -2092,26 +2114,30 @@ void gpuGlRun(struct Psx* p, void (*fn)(struct Glr*, void*), void* arg) {
 
 struct GlSetup {
 	struct GpuGl* gl;
-	struct Gles* gles;
 	int scale;
 	char* error;
 	size_t errorSize;
 };
 
+// Makes the host's device and the renderer on it. Runs where the renderer runs.
 static void glSetup(struct Glr* unused, void* arg) {
 	struct GlSetup* s = arg;
+	struct GpuHost* host = &s->gl->host;
 	struct Gpu* g = &s->gl->g;
-	glesUse(s->gles);
-	g->glr = glrCreate(s->gles, s->scale, s->error, s->errorSize);
-	if (g->glr) glrUpload(g->glr, g->vram, 0, 0, 1024, 512);
+	GfxDevice* device = host->make(host->user, s->error, s->errorSize);
+	g->glr = device ? glrCreate(device, s->scale, s->error, s->errorSize) : NULL;
+	if (g->glr) glrUpload(g->glr, g->vram, 0, 0, 1024, 512, false);
+	else if (device) host->drop(host->user, device);
 }
 
 static void glTeardown(struct Glr* glr, void* arg) {
+	struct GpuHost* host = arg;
+	GfxDevice* device = glrDevice(glr);
 	glrDestroy(glr);
-	glesRelease(arg);
+	host->drop(host->user, device);
 }
 
-bool gpuGlStart(struct Psx* p, struct Gles* gles, int scale, bool threaded, char* error, size_t errorSize) {
+bool gpuGlStart(struct Psx* p, const struct GpuHost* host, int scale, bool threaded, char* error, size_t errorSize) {
 	gpuGlStop(p);
 	struct GpuGl* gl = calloc(1, sizeof *gl);
 	if (!gl) return false;
@@ -2122,7 +2148,7 @@ bool gpuGlStart(struct Psx* p, struct Gles* gles, int scale, bool threaded, char
 	gl->g.drawPixels = true;
 	gl->g.drawParity = -1;
 	gl->g.glr = NULL;
-	gl->gles = gles;
+	gl->host = *host;
 	p->gpuGl = gl;
 	if (threaded) {
 		pthread_mutex_init(&gl->lock, NULL);
@@ -2130,7 +2156,7 @@ bool gpuGlStart(struct Psx* p, struct Gles* gles, int scale, bool threaded, char
 		pthread_cond_init(&gl->done, NULL);
 		gl->threaded = pthread_create(&gl->thread, NULL, glThread, gl) == 0;
 	}
-	struct GlSetup setup = { gl, gles, scale, error, errorSize };
+	struct GlSetup setup = { gl, scale, error, errorSize };
 	gpuGlRun(p, glSetup, &setup);
 	if (!gl->g.glr) {
 		gpuGlStop(p);
@@ -2142,7 +2168,7 @@ bool gpuGlStart(struct Psx* p, struct Gles* gles, int scale, bool threaded, char
 void gpuGlStop(struct Psx* p) {
 	struct GpuGl* gl = p->gpuGl;
 	if (!gl) return;
-	if (gl->g.glr) gpuGlRun(p, glTeardown, gl->gles);
+	if (gl->g.glr) gpuGlRun(p, glTeardown, &gl->host);
 	if (gl->threaded) {
 		pthread_mutex_lock(&gl->lock);
 		atomic_store(&gl->quit, true);
@@ -3441,7 +3467,7 @@ static void runJob(struct GpuThread* t, int id, const struct GpuJob* j) {
 }
 
 static void glUploadAll(struct Glr* glr, void* arg) {
-	glrUpload(glr, arg, 0, 0, 1024, 512);
+	glrUpload(glr, arg, 0, 0, 1024, 512, false);
 }
 
 #define GPU_STATE offsetof(struct Gpu, clut)

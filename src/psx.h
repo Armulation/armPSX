@@ -192,7 +192,6 @@ struct Sio {
 struct Disc;
 struct GpuThread;
 struct GpuGl;
-struct Gles;
 
 // How closely the emulation follows the hardware: Fast (the default) as PCSX-ReARMed does, Balanced as
 // SwanStation does, Exact as Mednafen does.
@@ -398,12 +397,21 @@ void gpuReset(struct Psx* p);
 void gpuSync(struct Psx* p);
 void gpuFree(struct Psx* p);
 const uint16_t* gpuVram(struct Psx* p);
-// The GL renderer drawing the picture at scale, on gles's context: on a thread of its own (threaded;
-// the context free to be made current there) or on the emulation's (the context current while it
-// runs). gpuGlFrame makes the frame's picture; gpuGlRun runs fn with the renderer where its GL is
-// (glr.h's calls go through it), and gpuGlPost has it run there without waiting for it.
+// The GPU renderer (glr.h) draws the picture at scale on a gfx device its host makes. It runs on a
+// thread of its own (threaded) or on the emulation's thread. The host's make gives the device on the
+// thread that uses it, making a GL host's context current first, and drop releases it there. frame, if
+// set, is called there after each picture; a host that shows nothing flushes instead. gpuGlFrame makes
+// the frame's picture. gpuGlRun runs fn with the renderer on the device's thread (glr.h's calls go
+// through it), and gpuGlPost queues fn there without waiting for it.
 struct Glr;
-bool gpuGlStart(struct Psx* p, struct Gles* gles, int scale, bool threaded, char* error, size_t errorSize);
+typedef struct GfxDevice GfxDevice;
+struct GpuHost {
+	GfxDevice* (*make)(void* user, char* error, size_t errorSize);
+	void (*drop)(void* user, GfxDevice* device);
+	void (*frame)(void* user, struct Glr* glr);
+	void* user;
+};
+bool gpuGlStart(struct Psx* p, const struct GpuHost* host, int scale, bool threaded, char* error, size_t errorSize);
 void gpuGlStop(struct Psx* p);
 struct Glr* gpuGlFrame(struct Psx* p);
 void gpuGlRun(struct Psx* p, void (*fn)(struct Glr*, void*), void* arg);

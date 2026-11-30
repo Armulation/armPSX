@@ -17,10 +17,8 @@ struct Gles* glesCreateContext(char* error, size_t errorSize);
 // it, current nowhere yet, with GL functions from glesFrontend's getProc. NULL when the frontend's
 // context is not an EGL one.
 struct Gles* glesCreateShared(char* error, size_t errorSize);
-// With on, contexts made from now on do their GL with Vulkan (vkgl.c), on the device vkglCreate
-// started or one of their own.
-void glesUseVulkan(bool on);
-// Where compiled programs (glr.c) and vkgl's pipelines are kept ("" for nowhere).
+// The folder the renderer keeps compiled programs and pipelines in, given to gfx as its cache folder.
+// "" means none.
 void glesCacheDir(const char* dir);
 const char* glesCacheDirectory(void);
 // From now on, contexts are the frontend's, current already when they are used, with GL functions
