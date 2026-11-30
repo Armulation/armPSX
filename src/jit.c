@@ -1115,6 +1115,7 @@ static void faultsCommit(struct Jit* j) {
 static const uint32_t fastSegments[3] = { 0x00000000, 0x80000000, 0xA0000000 };
 static struct Jit* faultJit;
 static struct sigaction faultOld[2];
+static bool faultInstalled;
 
 static uint8_t* faultStubAt(struct Jit* j, const uint8_t* site) {
 	uint32_t key = (uint32_t) (site - j->arena) + 1, h = (key * 2654435761u) >> 12;
@@ -1161,12 +1162,24 @@ static bool fastMapRam(struct Psx* p, struct Jit* j) {
 }
 
 static void fastFree(struct Jit* j) {
+	if (faultJit == j) {
+		faultJit = NULL;
+		// Restore each handler only while it is ours. A frontend can replace either
+		// one independently, and our code can be unloaded immediately after this.
+		const int signals[2] = { SIGSEGV, SIGBUS };
+		for (int i = 0; faultInstalled && i < 2; i++) {
+			struct sigaction now;
+			if (!sigaction(signals[i], NULL, &now) && (now.sa_flags & SA_SIGINFO) && now.sa_sigaction == fastFault) {
+				sigaction(signals[i], &faultOld[i], NULL);
+			}
+		}
+		faultInstalled = false;
+	}
 	if (j->fastCode) munmap(j->fastCode, FAST_CODE + FAST_SPACE);
 	free(j->faultSite);
 	free(j->faultStub);
 	j->fast = j->fastCode = NULL;
 	j->faultSite = j->faultStub = NULL;
-	if (faultJit == j) faultJit = NULL;
 }
 
 static void fastCreate(struct Psx* p, struct Jit* j) {
@@ -1186,16 +1199,18 @@ static void fastCreate(struct Psx* p, struct Jit* j) {
 		fastFree(j);
 		return;
 	}
-	static bool installed;
-	if (!installed) {
+	if (!faultInstalled) {
 		struct sigaction sa;
 		memset(&sa, 0, sizeof sa);
 		sa.sa_sigaction = fastFault;
 		sa.sa_flags = SA_SIGINFO | SA_NODEFER;
 		sigemptyset(&sa.sa_mask);
-		installed = !sigaction(SIGSEGV, &sa, &faultOld[0]) && !sigaction(SIGBUS, &sa, &faultOld[1]);
+		if (!sigaction(SIGSEGV, &sa, &faultOld[0])) {
+			faultInstalled = !sigaction(SIGBUS, &sa, &faultOld[1]);
+			if (!faultInstalled) sigaction(SIGSEGV, &faultOld[0], NULL);
+		}
 	}
-	if (!installed) {
+	if (!faultInstalled) {
 		fastFree(j);
 		return;
 	}
@@ -1247,6 +1262,9 @@ bool jitCreate(struct Psx* p) {
 		flushCode(j->arena, j->arena + j->used);
 	}
 	if (j->arena == MAP_FAILED || !j->table || !j->blocks || !j->code) {
+#if FASTMEM
+		fastFree(j);
+#endif
 		if (j->arena != MAP_FAILED) munmap(j->arena, ARENA_SIZE);
 		free(j->pages);
 		free(j->code);
