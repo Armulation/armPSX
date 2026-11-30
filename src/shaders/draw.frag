@@ -12,6 +12,11 @@ layout(constant_id = 1) const int OPTIONS = 0;
 layout(constant_id = 2) const int KIND = 0;
 
 layout(set = 0, binding = 0) uniform highp sampler2D vram;
+#ifdef FETCH
+// Built with FETCH (fetch_draw.frag.h), the shader reads VRAM's image under the pixel as earlier
+// primitives left it (framebuffer fetch), for blending here (glr.c's F_FETCH) and the mask test (F_CHECK)
+layout(input_attachment_index = 0, set = 0, binding = 1) uniform subpassInput target;
+#endif
 
 layout(location = 0) flat in uvec4 v_info;
 layout(location = 1) flat in uvec4 v_plane0;
@@ -199,8 +204,11 @@ void main() {
 	}
 	int mask = (flags >> 3) & 1;
 	bool trueColor = (OPTIONS & 8) != 0;
-	// o8 is the result as the target keeps it, 5-bit values times 8.
+	// o8 is the result as the target keeps it, 5-bit values times 8. blended says whether it's
+	// semi-transparent: every pixel of an untextured primitive, or a textured one's texels with their top
+	// bit set.
 	vec3 o8;
+	bool blended = true;
 	if ((KIND & 1) != 0) {
 		vec2 uvf = (KIND & 16) != 0 ? clamp(v_uv, v_bounds.xy, v_bounds.zw)
 		                               : vec2(atf(v_plane0.x, v_plane1.y, v_plane2.z, here, sub), atf(v_plane0.y, v_plane1.z, v_plane2.w, here, sub));
@@ -213,6 +221,7 @@ void main() {
 		int t = texel(uv);
 		sub16 = ivec2(SCALE / 2);
 		bool semi = (t & 0x8000) != 0;
+		blended = semi;
 		if (t == 0) discard;
 		if (((flags & 16) != 0 && semi) || ((flags & 32) != 0 && !semi)) discard;
 		vec3 tc = vec3(ivec3(t, t >> 5, t >> 10) & 31);
@@ -225,6 +234,21 @@ void main() {
 	} else {
 		o8 = trueColor ? vec3(c) : vec3(clamp((c + d) >> 3, 0, 31)) * 8.0;
 	}
+#ifdef FETCH
+	// 2097152 (F_CHECK) is the mask test: nothing is drawn over a pixel with the mask bit set. 262144
+	// (F_FETCH) blends semi-transparency here in mode (flags >> 19) & 3, using the same sums as the blend
+	// unit (glr.c's blendState) on the bytes VRAM's image keeps. The modes average with what's under it
+	// (plus 2, as the blend constant leaves it), add, subtract, and add a quarter.
+	vec4 under = subpassLoad(target);
+	if ((flags & 2097152) != 0 && under.a > 0.5) discard;
+	if ((flags & 262144) != 0 && blended) {
+		vec3 b = under.rgb * 255.0;
+		int mode = (flags >> 19) & 3;
+		vec3 v = mode == 0 ? (o8 + 2.0 + b) * 0.5 : mode == 1 ? b + o8 + 0.25 : mode == 2 ? b - o8 - 0.25 : b + o8 / 4.0 + 0.25;
+		color = vec4(clamp(v, 0.0, 255.0) / 255.0, float(mask));
+		return;
+	}
+#endif
 	vec3 value = (flags & 512) != 0 ? o8 / 4.0 + 0.25 : o8 + ((flags & 64) != 0 ? 2.0 : 0.25);
 	color = vec4(value / 255.0, float(mask));
 }

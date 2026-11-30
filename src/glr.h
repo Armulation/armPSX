@@ -109,5 +109,11 @@ enum { GLR_BILINEAR = 1, GLR_SCALED_DITHER = 2, GLR_NO_DITHER = 4, GLR_TRUE_COLO
 void glrOptions(struct Glr*, int options);
 // Where primitives are listed as they come (for tests), or NULL.
 extern FILE* glrLogFile;
+// On GPUs that can read what they draw over (gfxCaps' framebufferFetch), semi-transparency can be blended
+// in the shader, so a semi-transparent textured primitive is drawn once instead of twice. 1 does this
+// always, 0 only for mode 0 with the mask test (which the blend unit can't do), and -1 (the default)
+// always on GL, where draws cost the CPU more. In CTR it made GL a bit faster and Vulkan a bit slower.
+// For measuring.
+extern int glrFetch;
 // VRAM as drawn, at 1x (for tests).
 void glrReadVram(struct Glr*, uint16_t* vram);

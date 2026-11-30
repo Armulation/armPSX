@@ -84,6 +84,9 @@ enable_language(CXX)
 include(armulators/cmake/gfx.cmake)
 armulators_gfx()
 armulators_spirv(armpsx src/shaders/draw.vert src/shaders/draw.frag src/shaders/blit.vert src/shaders/blit.frag)
+# draw.frag built a second time as fetch_draw.frag.h, reading VRAM's image under each pixel it draws
+# (framebuffer fetch)
+armulators_spirv(armpsx src/shaders/draw.frag DEFINES FETCH PREFIX fetch_)
 target_link_libraries(armpsx PUBLIC armulators-gfx)
 set(ARMPSX_LINKER_LANGUAGE CXX)
 

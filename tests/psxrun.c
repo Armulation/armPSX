@@ -517,6 +517,9 @@ int main(int argc, char** argv) {
 			fprintf(stderr, "GL renderer: %s\n", error);
 			return 1;
 		}
+		// PSXRUN_FETCH=1 or 0: on GPUs that can read what they draw over, blend semi-transparency in the
+		// shader always, or only where the blend unit can't (glrFetch). Unset, it does what suits the API.
+		if (getenv("PSXRUN_FETCH")) glrFetch = atoi(getenv("PSXRUN_FETCH"));
 		// The renderer on a thread of its own unless PSX_GL_THREAD=0
 		bool threaded = !getenv("PSX_GL_THREAD") || strcmp(getenv("PSX_GL_THREAD"), "0");
 		p->softPicture = shots != NULL;

@@ -13,6 +13,7 @@
 #include "blit.vert.h"
 #include "draw.frag.h"
 #include "draw.vert.h"
+#include "fetch_draw.frag.h"
 
 // A vertex: position in 1/16 VRAM pixels; the texture's page, CLUT and window (u and v: mask |
 // offset << 5); flags; and the primitive's planes (u, v, red, green, blue: bases, then x steps, then
@@ -30,12 +31,15 @@ struct Vertex {
 // unflipped rectangle starting at an odd U, whose texels that start a cache block are read from the texel
 // before. F_LINE: a line at 1x, drawing just the pixels the GPU steps to (glrLine). F_X11, F_Y11: drawn
 // 2048 pixels right of or below where it is (left of or above -1024), because the GPU's 11-bit coordinates
-// wrap.
+// wrap. With the fetch program, F_FETCH blends semi-transparency in mode (flags >> F_MODE_SHIFT) & 3 in
+// the shader, and F_CHECK does the mask test there.
 enum { F_TEXTURED = 1, F_RAW = 2, F_DITHER = 4, F_MASK = 8, F_OPAQUE_TEXELS = 16, F_SEMI_TEXELS = 32, F_SCALED = 64, F_SKIP = 128, F_SKIP_ODD = 256, F_QUARTER = 512,
-       F_PRECISE = 1024, F_PERSPECTIVE = 2048, F_DEPTH = 4096, F_WRAP = 8192, F_ODD_U = 16384, F_LINE = 32768, F_X11 = 65536, F_Y11 = 131072 };
+       F_PRECISE = 1024, F_PERSPECTIVE = 2048, F_DEPTH = 4096, F_WRAP = 8192, F_ODD_U = 16384, F_LINE = 32768, F_X11 = 65536, F_Y11 = 131072,
+       F_FETCH = 262144, F_MODE_SHIFT = 19, F_CHECK = 2097152 };
 // Blending: none, the four semi-transparent modes, keeping masked pixels (the mask test without
-// semi-transparency), and the modes with the mask test (BLEND_MASKED + mode; not mode 0).
-enum { BLEND_NONE = -1, BLEND_KEEP_MASKED = 4, BLEND_MASKED = 5 };
+// semi-transparency), the modes with the mask test (BLEND_MASKED + mode, except mode 0), and none with
+// the fetch program, which does its own blending and mask test.
+enum { BLEND_NONE = -1, BLEND_KEEP_MASKED = 4, BLEND_MASKED = 5, BLEND_FETCH = 16 };
 
 // depth: what a run does with the PGXP depth buffer (DEPTH_*)
 enum { DEPTH_FAR, DEPTH_TEST_WRITE, DEPTH_TEST };
@@ -86,6 +90,11 @@ struct Glr {
 	GfxTexture *picture, *full;  // full: the picture at scale for downsampling, before it's averaged down
 	int pictureW, pictureH, fullW, fullH;
 	GfxProgram *draw, *blit;
+	// draw.frag built to read VRAM's image where it draws (framebuffer fetch), on GPUs that can. It's used
+	// for semi-transparency mode 0 with the mask test, which the blend unit can't do, and with fetchAll
+	// (glrFetch) for all semi-transparency. Never with MSAA.
+	GfxProgram* fetch;
+	bool fetchAll;
 	GfxReadback* readback;
 	size_t readbackSize;
 	// The picture made where the frontend asks for it (glrPictureInto): the last one's place and kind,
@@ -135,9 +144,15 @@ struct Glr* glrCreate(GfxDevice* device, int scale, char* error, size_t errorSiz
 	                                                                       .constantBytes = sizeof(struct BlitConstants), .specs = 2,
 	                                                                       .name = "armPSX's blit" })
 	                  : NULL;
+	r->fetchAll = glrFetch < 0 ? gfxCaps(device)->gl : glrFetch > 0;
+	if (r->blit && gfxCaps(device)->framebufferFetch) {
+		r->fetch = gfxCreateProgram(device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(draw_vert), .fragment = GFX_CODE(fetch_draw_frag),
+		                                                              .bindings = { [0] = GFX_BIND_TEXTURE, [1] = GFX_BIND_TARGET }, .specs = 3,
+		                                                              .name = "armPSX's draw, reading VRAM" });
+	}
 	int w = 1024 * r->scale, h = 512 * r->scale;
 	if (r->blit) {
-		r->target = makeTexture(r, w, h, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET | GFX_TEXTURE_SAMPLED);
+		r->target = makeTexture(r, w, h, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET | GFX_TEXTURE_SAMPLED | (r->fetch ? GFX_TEXTURE_FETCHED : 0));
 		r->sample = r->target ? makeTexture(r, w, h, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED) : NULL;
 		r->words = r->sample ? makeTexture(r, 1024, 512, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED) : NULL;
 	}
@@ -159,6 +174,7 @@ void glrDestroy(struct Glr* r) {
 	}
 	for (int i = 0; i < r->replacedCount; i++) gfxDestroyTexture(d, r->replaced[i].texture);
 	if (r->draw) gfxDestroyProgram(d, r->draw);
+	if (r->fetch) gfxDestroyProgram(d, r->fetch);
 	if (r->blit) gfxDestroyProgram(d, r->blit);
 	if (r->readback) gfxDestroyReadback(d, r->readback);
 	if (r->timer) gfxDestroyTimer(d, r->timer);
@@ -203,7 +219,7 @@ static void endPass(struct Glr* r) {
 }
 
 static void blendState(struct GfxState* s, int blend) {
-	if (blend == BLEND_NONE) return;
+	if (blend == BLEND_NONE || blend == BLEND_FETCH) return;
 	s->blend = true;
 	s->colorOp = s->alphaOp = GFX_ADD;
 	// The mask bit (alpha) is written as drawn, except over a kept pixel
@@ -388,7 +404,7 @@ static void flush(struct Glr* r) {
 		if (run->blend != blend || run->depth != depth || run->kind != kind) {
 			blend = run->blend, depth = run->depth, kind = run->kind;
 			struct GfxState state = drawState(r, blend, depth, kind);
-			gfxUse(d, r->draw, &state);
+			gfxUse(d, blend == BLEND_FETCH ? r->fetch : r->draw, &state);
 			gfxBindTexture(d, 0, r->sample, (struct GfxSampler) { 0 });
 			gfxBindVertices(d, ref);
 		}
@@ -420,6 +436,7 @@ static struct Vertex* add(struct Glr* r, int n, int blend, int depth, int kind, 
 }
 
 FILE* glrLogFile;
+int glrFetch = -1;
 
 static void clipOf(const struct GlrState* s, int32_t clip[4]) {
 	clip[0] = s->clipX0;
@@ -450,7 +467,9 @@ static void needTexture(struct Glr* r, const struct GlrState* s, int32_t u0, int
 
 // Adds a primitive's vertices to the batch, drawn within clip, with flags added. Semi-transparent textured
 // primitives go in twice: the opaque texels unblended, then the semi-transparent ones blended. Without
-// semi-transparency, the mask test keeps masked pixels.
+// semi-transparency, the mask test keeps masked pixels. With the fetch program, the shader does the
+// semi-transparency and the mask test, and a textured primitive goes in once. With PGXP's depth it goes
+// in twice, because only its opaque texels write depth.
 static void emitIn(struct Glr* r, const struct GlrState* s, const struct Vertex* v, int n, bool textured, const int32_t clip[4], uint32_t flags) {
 	// The primitive's kind (draw.frag's KIND): textured, raw, the texture's depth, PGXP, a line at 1x
 	uint32_t const f = v[0].flags;
@@ -465,7 +484,20 @@ static void emitIn(struct Glr* r, const struct GlrState* s, const struct Vertex*
 		for (int i = 0; i < n; i++) o[i].flags |= flags;
 		return;
 	}
-	// Mode 0 with the mask test is blended without the test, because the blend unit can't do both.
+	if (r->fetch && !r->msaa && ((s->maskEval && s->blend == 0) || r->fetchAll)) {
+		uint32_t const fetched = flags | F_FETCH | (uint32_t) s->blend << F_MODE_SHIFT | (s->maskEval ? F_CHECK : 0);
+		bool const twice = textured && deep;
+		if (twice) {
+			struct Vertex* o = add(r, n, opaque, depthOpaque, kind, clip);
+			memcpy(o, v, (size_t) n * sizeof *v);
+			for (int i = 0; i < n; i++) o[i].flags |= flags | F_OPAQUE_TEXELS;
+		}
+		struct Vertex* t = add(r, n, BLEND_FETCH, depthBlend, kind, clip);
+		memcpy(t, v, (size_t) n * sizeof *v);
+		for (int i = 0; i < n; i++) t[i].flags |= fetched | (twice ? F_SEMI_TEXELS : 0);
+		return;
+	}
+	// Without the fetch program, mode 0 with the mask test is blended without the test
 	int blend = s->maskEval && s->blend ? BLEND_MASKED + s->blend : s->blend;
 	uint32_t semi = flags | (uint32_t) ((textured ? F_SEMI_TEXELS : 0) | (s->blend == 0 ? F_SCALED : 0) | (s->blend == 3 ? F_QUARTER : 0));
 	if (textured) {
