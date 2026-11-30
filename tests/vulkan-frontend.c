@@ -20,6 +20,7 @@ static const char* renderer = "Vulkan";
 static const char* resolution = "1x";
 static char folder[] = "/tmp/armpsx-vulkan-test-XXXXXX";
 static unsigned hardwareFrames, widthSeen, heightSeen;
+static Uint64 readbackTicks;
 static uint32_t top, bottom;
 #define CHECK(test, message) do { if (!(test)) { fprintf(stderr, "FAIL: %s\n", message); exit(1); } } while (0)
 void osd(const char* fmt, ...) {
@@ -65,7 +66,9 @@ static bool environment(unsigned command, void* data) {
 }
 static void video(const void* data, unsigned width, unsigned height, size_t pitch) {
 	if (data != RETRO_HW_FRAME_BUFFER_VALID) return;
+	Uint64 start = SDL_GetPerformanceCounter();
 	const uint32_t* pixels = hwRead(width, height);
+	readbackTicks += SDL_GetPerformanceCounter() - start;
 	CHECK(pixels, "read the core's hardware image");
 	widthSeen = width; heightSeen = height; hardwareFrames++;
 	top = pixels[(height / 4) * width + width / 2] & 0xFFFFFF;
@@ -114,10 +117,12 @@ int main(void) {
 		CHECK(hwStart(&av.geometry) && psx->gpuGl, "core starts the selected GPU renderer");
 		CHECK(hwVulkanRunning() == !strcmp(renderer, "Vulkan"), "selected backend is active");
 		for (unsigned i = 0; i < 5; i++) {
-			resolution = scales[i]; optionsForget(); hardwareFrames = 0;
-			for (unsigned frame = 0; frame < 4; frame++) { hwBegin(); draw(); retro_run(); hwEnd(); }
+			resolution = scales[i]; optionsForget(); hardwareFrames = 0; readbackTicks = 0;
+			unsigned frames = getenv("ARMPSX_READBACK_BENCH") ? 24 : 4;
+			for (unsigned frame = 0; frame < frames; frame++) { hwBegin(); draw(); retro_run(); hwEnd(); }
 			unsigned scale = (unsigned) atoi(resolution);
-			fprintf(stderr, "%s %s: %ux%u top=%06x bottom=%06x\n", renderer, resolution, widthSeen, heightSeen, top, bottom);
+			fprintf(stderr, "%s %s: %ux%u top=%06x bottom=%06x readback=%.3f ms/frame\n", renderer, resolution, widthSeen, heightSeen, top, bottom,
+				1000.0 * readbackTicks / SDL_GetPerformanceFrequency() / hardwareFrames);
 			CHECK(hardwareFrames && widthSeen == 320 * scale && heightSeen == 240 * scale, "GPU resolution changes apply at full scale");
 			CHECK((top & 0xF80000) == 0xF80000 && !(top & 0x00F8F8), "red top retains color and orientation");
 			CHECK((bottom & 0x0000F8) == 0x0000F8 && !(bottom & 0xF8F800), "blue bottom retains color and orientation");
