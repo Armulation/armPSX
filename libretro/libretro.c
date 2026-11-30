@@ -58,6 +58,8 @@ static uint16_t trainWas[8];
 // The memory cards kept in files of their own (an empty path: the frontend's save RAM, or none)
 static char cardPath[2][4096];
 static int cardWait[2];
+// The requested BIOS for this loaded game, copied from the frontend's option.
+static char activeBios[64];
 
 static void logf_(enum retro_log_level level, const char* fmt, ...) {
 }
@@ -278,7 +280,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		{ { "Auto", NULL }, { "NTSC-U", "NTSC-U (America)" }, { "NTSC-J", "NTSC-J (Japan)" }, { "PAL", "PAL (Europe)" }, { NULL, NULL } }, "Auto" },
 	{ "armpsx_bios", "BIOS", NULL,
 		"The BIOS file in the system folder. Auto picks one for the game's region, or armPSX's own open "
-		"BIOS when there is none. Applies when a game next starts.",
+		"BIOS when there is none. Changing this restarts the running game immediately.",
 		NULL, "system",
 		{ { "Auto", NULL }, { "Open BIOS", NULL }, { "scph5501.bin", NULL }, { "scph5502.bin", NULL }, { "scph5500.bin", NULL }, { "scph7001.bin", NULL },
 		  { "scph7002.bin", NULL }, { "scph7000.bin", NULL }, { "scph1001.bin", NULL }, { "scph1002.bin", NULL }, { "scph1000.bin", NULL },
@@ -563,7 +565,9 @@ static void loadBios(char region) {
 	static const char* const japan[] = { "scph5500.bin", "SCPH5500.BIN", "scph7000.bin", "scph1000.bin", "SCPH1000.BIN", "scph100.bin", NULL };
 	static const char* const any[] = { "psxonpsp660.bin", "PSXONPSP660.BIN", "scph5501.bin", "scph5502.bin", "scph5500.bin", NULL };
 	const char* dir = NULL;
-	const char* chosen[2] = { option("armpsx_bios"), NULL };
+	const char* selected = option("armpsx_bios");
+	snprintf(activeBios, sizeof activeBios, "%s", selected ? selected : "Auto");
+	const char* chosen[2] = { activeBios, NULL };
 	if (chosen[0] && !strcmp(chosen[0], "Auto")) chosen[0] = NULL;
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir || (chosen[0] && !strcmp(chosen[0], "Open BIOS"))) {
 		psxOpenBios(psx);
@@ -773,6 +777,15 @@ static void liveOptions(void) {
 		         isOn("armpsx_pgxp_culling") ? ",culling" : "");
 	}
 	psxPgxp(modes);
+	// Change ROMs at a frame boundary, then reset the CPU and flush translated BIOS
+	// code. Keep the loaded disc and memory cards; they belong to the running game.
+	const char* bios = option("armpsx_bios");
+	if (!bios) bios = "Auto";
+	if (activeBios[0] && strcmp(activeBios, bios)) {
+		loadBios(psx->region);
+		retro_reset();
+		showMessage("BIOS changed: game restarted", 180);
+	}
 }
 
 // Cards in files of their own, in the save folder: the game's name.N.mcr, or armpsx-shared.N.mcr
@@ -1127,6 +1140,7 @@ static void shaderCache(void) {
 
 bool retro_load_game(const struct retro_game_info* game) {
 	if (!game || !game->path) return false;
+	activeBios[0] = 0;
 	// The picture in 16 bits unless 24 are asked for: half the bytes for the frontend to take
 	struct retro_variable colors = { "armpsx_colors", NULL };
 	bool full = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &colors) && colors.value && !strcmp(colors.value, "24-bit");
@@ -1253,6 +1267,7 @@ void retro_unload_game(void) {
 	spuFree(psx);
 	psxDestroy(psx);
 	psx = NULL;
+	activeBios[0] = 0;
 	if (zipFolder[0]) zipRemove(zipFolder);
 	zipFolder[0] = 0;
 	zipFreeCompressed();

@@ -109,6 +109,11 @@ target_include_directories(armpsx_archives_libretro PRIVATE libretro shared/libr
 target_link_libraries(armpsx_archives_libretro armpsx)
 set_target_properties(armpsx_archives_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
 
+# A public-libretro-API regression using generated test ROMs (no user BIOS or games).
+add_executable(bios-options-test EXCLUDE_FROM_ALL tests/bios-options.c)
+target_include_directories(bios-options-test PRIVATE libretro)
+target_link_libraries(bios-options-test PRIVATE armpsx_libretro)
+
 add_executable(gpu-progressive-test EXCLUDE_FROM_ALL tests/gpu-progressive.c)
 target_link_libraries(gpu-progressive-test PRIVATE armpsx)
 set_target_properties(gpu-progressive-test PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
