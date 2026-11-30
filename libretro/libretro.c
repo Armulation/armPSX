@@ -39,8 +39,9 @@ static struct Gles* gles;
 static int glScale = 1;
 static int lastW, lastH;
 static float lastAspect;
-// The controllers: the digital pad (the default) or a DualShock, and the frontend's rumble
-#define PAD_DIGITAL RETRO_DEVICE_JOYPAD
+// The frontend's default pad is a DualShock; the original digital pad remains selectable.
+#define PAD_DEFAULT RETRO_DEVICE_JOYPAD
+#define PAD_DIGITAL RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 4)
 #define PAD_DUALSHOCK RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0)
 #define PAD_MOUSE RETRO_DEVICE_MOUSE
 #define PAD_NEGCON RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0)
@@ -50,7 +51,7 @@ static float lastAspect;
 #define PAD_TRAIN RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 2)
 #define PAD_JOGCON RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1)
 #define PAD_DUALANALOG RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 3)
-static unsigned padKind[8] = { PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL, PAD_DIGITAL };
+static unsigned padKind[8] = { PAD_DEFAULT, PAD_DEFAULT, PAD_DEFAULT, PAD_DEFAULT, PAD_DEFAULT, PAD_DEFAULT, PAD_DEFAULT, PAD_DEFAULT };
 static unsigned analogHeld[8];
 static bool analogSeen[8], analogWas[8];
 static struct retro_rumble_interface rumble;
@@ -389,9 +390,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "armpsx_crop_left", "Crop Left (pixels)", NULL, NULL, NULL, "display", CROPS, "0" },
 	{ "armpsx_crop_right", "Crop Right (pixels)", NULL, NULL, NULL, "display", CROPS, "0" },
 
-	{ "armpsx_analog_start", "DualShock Starts in Analog", NULL, "Applies when a game next starts.", NULL, "input", OFF_ON, "On" },
-	{ "armpsx_analog_combo", "Analog Button Combo (L3+R3)", NULL, "Holding L3 and R3 for about a second presses the DualShock's Analog button.", NULL, "input",
-		OFF_ON, "On" },
+	{ "armpsx_analog_start", "DualShock Starts in Analog", NULL, "Off starts in Digital mode for compatibility with older games. Applies when a game next starts.", NULL, "input", OFF_ON, "Off" },
+	{ "armpsx_analog_combo", "Analog Button Combo (L3+R3)", NULL,
+		"Press L3 and R3 together to change the DualShock's mode. Choose an immediate press, a one-second hold, or disable the shortcut. Release before switching again.",
+		NULL, "input", { { "On", "Instant" }, { "Hold 1 second", NULL }, { "Off", NULL }, { NULL, NULL } }, "On" },
 	{ "armpsx_multitap", "Multitap", NULL,
 		"Players 1-4 on port 1, the next ones on port 2. Applies when a game next starts.", NULL, "input",
 		{ { "Off", NULL }, { "Port 1", NULL }, { "Port 2", NULL }, { "Both", NULL }, { NULL, NULL } }, "Off" },
@@ -511,8 +513,9 @@ void retro_set_environment(retro_environment_t cb) {
 	};
 	cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, &disk);
 	static const struct retro_controller_description pads[] = {
-		{ "PlayStation Controller", PAD_DIGITAL },
+		{ "Default (DualShock)", PAD_DEFAULT },
 		{ "DualShock", PAD_DUALSHOCK },
+		{ "PlayStation Controller", PAD_DIGITAL },
 		{ "Dual Analog", PAD_DUALANALOG },
 		{ "PlayStation Mouse", PAD_MOUSE },
 		{ "NeGcon", PAD_NEGCON },
@@ -523,7 +526,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "Jogcon", PAD_JOGCON },
 	};
 	static const struct retro_controller_info ports[] = {
-		{ pads, 10 }, { pads, 10 }, { pads, 10 }, { pads, 10 }, { pads, 10 }, { pads, 10 }, { pads, 10 }, { pads, 10 }, { NULL, 0 },
+		{ pads, 11 }, { pads, 11 }, { pads, 11 }, { pads, 11 }, { pads, 11 }, { pads, 11 }, { pads, 11 }, { pads, 11 }, { NULL, 0 },
 	};
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) ports);
 	optionsGive(cb, &options);
@@ -537,7 +540,7 @@ void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { audio_batch_c
 void retro_set_input_poll(retro_input_poll_t cb) { input_poll_cb = cb; }
 void retro_set_input_state(retro_input_state_t cb) { input_state_cb = cb; }
 static void setKind(struct Pad* d, unsigned kind) {
-	d->dualShock = kind == PAD_DUALSHOCK;
+	d->dualShock = kind == PAD_DEFAULT || kind == PAD_DUALSHOCK;
 	d->mouse = kind == PAD_MOUSE;
 	d->negcon = kind == PAD_NEGCON;
 	d->gun = kind == PAD_GUNCON;
@@ -548,7 +551,7 @@ static void setKind(struct Pad* d, unsigned kind) {
 
 static bool analogStart(void) {
 	const char* value = option("armpsx_analog_start");
-	return !value || strcmp(value, "Off");
+	return value && strcmp(value, "Off");
 }
 
 static void padModeMessage(unsigned port, const struct Pad* d) {
@@ -561,7 +564,7 @@ static void padModeMessage(unsigned port, const struct Pad* d) {
 	analogWas[port] = d->analogMode;
 }
 
-// Each player's controller: the digital pad unless another is chosen.
+// Each player's controller: a DualShock unless another is chosen.
 void retro_set_controller_port_device(unsigned port, unsigned device) {
 	if (port >= 8) return;
 	bool changed = padKind[port] != device;
@@ -1438,16 +1441,18 @@ static void readSticks(unsigned port, struct Pad* d) {
 	}
 }
 
-// A DualShock's, and its Analog button: L3 and R3 held about a second (when that's on).
+// A DualShock's Analog button: L3 and R3 together, immediately or after the chosen hold.
 static void readDualShock(unsigned port, struct Pad* d) {
 	readSticks(port, d);
 	struct retro_variable combo = { "armpsx_analog_combo", NULL };
 	bool on = !environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &combo) || !combo.value || strcmp(combo.value, "Off");
+	unsigned delay = combo.value && !strcmp(combo.value, "Hold 1 second") ? (psx->pal ? 50 : 60) : 1;
 	if (on && (d->buttons & 6) == 6) {
-		if (analogHeld[port] < 61) analogHeld[port]++;
+		if (analogHeld[port] < 60) analogHeld[port]++;
 	} else analogHeld[port] = 0;
-	d->analogButton = analogHeld[port] >= 60;
-	if (analogHeld[port] == 60 && d->analogLocked) {
+	bool was = d->analogButton;
+	d->analogButton = analogHeld[port] >= delay;
+	if (d->analogButton && !was && d->analogLocked) {
 		char text[96];
 		snprintf(text, sizeof text, "Port %u: DualShock locked in %s mode by game", port + 1, d->analogMode ? "Analog" : "Digital");
 		showMessage(text, 180);
