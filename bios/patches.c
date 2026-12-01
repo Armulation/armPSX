@@ -129,7 +129,10 @@ static int cardInfoPatch(uint32_t* ra) {
 }
 
 static int cardDelayPatch(uint32_t* ra) {
-	ra[2] = 9 | 0x10000000;
+	// Skip the complete copy loop, including its final store in the loop's
+	// branch delay slot (word 12). Resuming there writes through the still
+	// unmodified B0 table pointer and corrupts kernel code at B0+0x9c4.
+	ra[2] = 10 | 0x10000000;
 	ra[3] = 0;
 	return STEPPED;
 }

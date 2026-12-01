@@ -168,6 +168,38 @@ Follow-up validation:
   reaches the submarine opening at 20,000 frames; WipEout USA reaches its class
   selection menu. These remain bounded checks, not full playthrough claims.
 
+## Game regression fix: card patch continuation
+
+A 32-game native Pi sweep against the user's PS1-on-PSP BIOS exposed fatal
+OpenBIOS exceptions in FFVII USA Disc 1, Resident Evil 2 Dual Shock USA Disc 1
+and Gradius Gaiden Japan Rev 1. A diagnostic RAM watch in FFVII showed game code
+writing `0x40000000` to `B0Table+0x9c4` (`0x1238`), replacing the instruction
+that saved S3 in DeliverEvent. This was a latent error in the recognized card
+patch counterpatch, exposed by the audit's changed kernel layout.
+
+Both card-delay patch variants resumed at word 12, the original copy loop's
+final delay-slot store. The counterpatch had skipped the pointer setup, so this
+remaining store wrote through the B0 table pointer into unrelated kernel code.
+The branch now resumes at word 13, skipping that store as well. This is one
+shared patch-boundary fix; no per-game bypass or callback-address filter is
+used. Other recognized and unrecognized patch behavior is unchanged.
+
+The `card-patch-boundary` generated fixture exercises both recognized masked
+fingerprints through GetB0Table and an original executable canary store/return
+sequence. It verifies both the first call and an already-patched repeat. The
+fixture fails with the preceding ROM and passes after the fix. Its non-executed
+fingerprints come from the existing MIT OpenBIOS reference; it requires no
+commercial BIOS or game. All 27 CTest groups and all four host execution
+configurations pass (298,233 assertions per complete run).
+
+On native Pi, the three affected games complete 12,000-frame reruns without
+fatal exceptions: FFVII reaches its menu, RE2 advances beyond the failed card
+check to a memory-card selection prompt, and Gradius runs its attract sequence.
+The same inputs and disposable-card setup are used as the failing/reference
+runs. These are bounded regression checks, not complete save/playthrough claims.
+Detailed logs and comparisons are in
+`/home/jake/armPSX-test-results/bios-game-fixes/`.
+
 ## Known limits and remaining compatibility research
 
 1. **Hardware outside this retail target:** full physical DUART/debug-terminal

@@ -14,6 +14,7 @@
 #define CHECK(c, msg) do { if (!(c)) { fprintf(stderr, "FAIL: %s\n", msg); exit(1); } checks++; } while (0)
 static unsigned checks;
 static const uint32_t entry = 0x80010000, mailbox = 0x001ef000, dataAt = 0x001d0000;
+static uint32_t callReturn=0x80010000;
 static bool cutFinalWrite;
 static int badWriteSector=-1;
 static int cutMetadataSector=-1;
@@ -26,7 +27,7 @@ static int call(struct Psx* p, unsigned table, unsigned function, uint32_t a, ui
 	p->cpu.next = table + 4;
 	p->cpu.r[9] = function;
 	p->cpu.r[4] = a; p->cpu.r[5] = b; p->cpu.r[6] = c; p->cpu.r[7] = d;
-	p->cpu.r[31] = entry;
+	p->cpu.r[31] = callReturn;
 	p->cpu.branched = p->cpu.inDelay = false;
 	p->cpu.ldReg = 34;
 	int64_t until = p->cycles + CPU_HZ * 5;
@@ -810,6 +811,32 @@ static void api(struct Psx* p) {
  CHECK(call(p,0xa0,0xb0,0,0,0,0)==0 && call(p,0xc0,0xe,0,0,0,0)==0,"later unused slots return zero");
 }
 
+// Only the masked, non-executed instruction fingerprints are retained from
+// MIT OpenBIOS patch_card2_1/2 (2021 PCSX-Redux authors; bios/NOTICE). All
+// addresses, executable control flow and the canary store below are generated
+// for this test, independent of any game or commercial BIOS.
+static void cardPatchBoundary(struct Psx* p) {
+ static const uint32_t fingerprints[2][11]={
+  {0x8c420000,0x3c0a0000,0x3c090000,0x8c430000,0x24000000,0x25290000,0x8c000000,0x8c000000,0x254a0000,0xac000000,0x24420004},
+  {0x8c420000,0x00000000,0x8c430000,0x3c0a0000,0x24000000,0x3c090000,0x24000000,0x8c000000,0x00000000,0xac000000,0x254a0004},
+ };
+ const uint32_t sentinel=0x71badc03,canary=0x12ff0;
+ for (unsigned variant=0;variant<2;variant++) {
+  uint32_t code[16]={0}; memcpy(code,fingerprints[variant],sizeof fingerprints[variant]);
+  // The vulnerable branch destination was this loop-delay store. The fixed
+  // branch must reach the independent return jump immediately after it.
+  code[12]=0xaee80000; // sw t0,0(s7)
+  code[13]=0x08000000 | ((entry>>2)&0x03ffffff);
+  callReturn=0x80012000+variant*256;
+  memcpy(p->ram+(callReturn&0x1fffff),code,sizeof code); jitFlush(p);
+  memcpy(p->ram+canary,&sentinel,4); p->cpu.r[23]=0x80000000|canary;
+  CHECK(call(p,0xb0,0x57,0,0,0,0)==0x874,"recognized card patch retains GetB0Table result and returns through generated caller");
+  CHECK(word(p,canary)==sentinel,"card patch skips the copy-loop delay-slot store");
+  CHECK(call(p,0xb0,0x57,0,0,0,0)==0x874 && word(p,canary)==sentinel,"already-counterpatched caller is safe on subsequent invocations");
+ }
+ callReturn=entry;
+}
+
 static void patchDiagnostics(struct Psx* p) {
  uint8_t before[64]; memcpy(before,p->ram+0x10000,sizeof before);
  p->ttyOut=true; p->ttyLength=0; jitFlush(p);
@@ -826,7 +853,7 @@ static void patchDiagnostics(struct Psx* p) {
 
 int main(int argc, char** argv) {
 	static const struct { const char* name; void (*run)(struct Psx*); } cases[] = {
-		{ "patch-diagnostics", patchDiagnostics }, { "format", formatting }, { "failure", failure }, { "transfer", transfers },
+		{ "card-patch-boundary", cardPatchBoundary }, { "patch-diagnostics", patchDiagnostics }, { "format", formatting }, { "failure", failure }, { "transfer", transfers },
 		{ "checksum", checksum }, { "rename", renameAcrossCards }, { "load", loading },
 		{ "browser-icons", browserIcons }, { "browser", browserTest }, { "audio", browserAudio }, { "devices", devices }, { "recovery", recovery }, { "remapping", remapping }, { "load-removal", loadingRemoval }, { "change", cardChange }, { "metadata", metadataRecovery }, { "metadata-ambiguous", ambiguousMetadata }, { "callback", callbackReentry }, { "repair", repair }, { "api", api }, { "kernel", kernel }, { "load-change", loadChanged },
 		{ "allocation", allocation }, { "chain", damagedChain }, { "cdread", cdReads },
