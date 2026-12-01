@@ -48,6 +48,21 @@ source-built BIOS substituted at link time. All eight groups fail against that
 original BIOS and pass against the updated BIOS. This isolates the BIOS changes
 from graphics, disc or frontend changes.
 
+## CD additions for v1.1
+
+The CD command poller now consumes interleaved data responses while waiting for
+its command acknowledgment. Accelerated reads respect the controller's receive
+window so that a pending sector is not replaced between acknowledgment and the
+BIOS requesting its FIFO data. Raw-sector and audio streams retain normal pacing.
+This follows the public [CD command/response documentation](https://psx-spx.consoledev.net/cdromdrive/).
+
+An additional generated-disc BIOS test checks an eight-sector read, a 128-sector
+read with every payload byte verified, and repeated seek/read/pause operations at
+16x with Instant seeking. The controller regression independently tests both
+seek commands, delayed acknowledgment, sector data/order, intentional sector
+discard, throughput and XA/raw-stream pacing. Spyro and MGS boot checks exercise
+the combined maximum settings. These supplement the memory-card groups below.
+
 ## Automated and platform validation
 
 Eight groups cover formatting, final-write failure/removal, sync/async

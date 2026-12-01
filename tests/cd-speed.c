@@ -117,7 +117,7 @@ static int64_t seek(struct Disc* disc, int speed, unsigned cmd) {
 }
 
 
-static int64_t readSectors(struct Disc* disc, int speed, uint8_t mode) {
+static int64_t readSectors(struct Disc* disc, int speed, uint8_t mode, unsigned consumerDelay, bool discardFirst) {
 	struct Psx* p = psxCreate(); CHECK(p, "create read fixture");
 	p->disc = disc; p->region = 'A'; p->cdSeekSpeed = 0; p->cdReadSpeed = speed;
 	psxReset(p); step(p, CPU_HZ * 2);
@@ -131,14 +131,20 @@ static int64_t readSectors(struct Disc* disc, int speed, uint8_t mode) {
 		waitIrq(p, 1);
 		if (sector == 20) first = p->cycles;
 		last = p->cycles;
+		if (discardFirst && sector == 20) { acknowledge(p); continue; }
+		if (consumerDelay) step(p, (int) consumerDelay);
 		cdromWrite(p, 0, 0); cdromWrite(p, 3, 0x80);
-		uint8_t bytes[2048];
-		for (unsigned i = 0; i < sizeof bytes; i++) bytes[i] = cdromRead(p, 2);
-		uint32_t number; memcpy(&number, bytes, 4);
+		uint8_t bytes[2340];
+		unsigned size = mode & 0x20 ? 2340 : 2048;
+		for (unsigned i = 0; i < size; i++) bytes[i] = cdromRead(p, 2);
+		uint8_t* payload = bytes + (mode & 0x20 ? 12 : 0);
+		uint32_t number; memcpy(&number, payload, 4);
 		CHECK(number == sector, "accelerated reads preserve sector order");
-		for (unsigned i = 4; i < sizeof bytes; i++) CHECK(bytes[i] == (uint8_t) (sector + i), "accelerated reads preserve payload bytes");
+		for (unsigned i = 4; i < 2048; i++) CHECK(payload[i] == (uint8_t) (sector + i), "accelerated reads preserve payload bytes");
 		acknowledge(p);
 	}
+	command(p, 9, NULL, 0); acknowledge(p);
+	waitIrq(p, 2); acknowledge(p);
 	gpuFree(p); spuFree(p); jitFree(p); psxDestroy(p);
 	return last - first;
 }
@@ -170,11 +176,15 @@ int main(void) {
 		CHECK(normal > fast && fast > instant, "Instant completes logical and physical seeks faster than 16x and 1x");
 		printf("seek %02x cycles: 1x=%lld 16x=%lld Instant=%lld\n", cmd, (long long) normal, (long long) fast, (long long) instant);
 	}
-	int64_t normalRead = readSectors(disc, 1, 0x80), fastRead = readSectors(disc, 16, 0x80);
-	int64_t audioNormal = readSectors(disc, 1, 0xc0), audioFast = readSectors(disc, 16, 0xc0);
+	int64_t normalRead = readSectors(disc, 1, 0x80, 0, false), fastRead = readSectors(disc, 16, 0x80, 0, false);
+	int64_t audioNormal = readSectors(disc, 1, 0xc0, 0, false), audioFast = readSectors(disc, 16, 0xc0, 0, false);
 	CHECK(llabs(normalRead - fastRead * 16) < 4096, "16x data reads deliver sixteen times the sector throughput");
 	CHECK(llabs(audioNormal - audioFast) < 256, "XA stream mode retains normal sector pacing at 16x");
 	printf("three-sector cycles: 1x=%lld 16x=%lld XA1x=%lld XA16x=%lld\n", (long long) normalRead, (long long) fastRead, (long long) audioNormal, (long long) audioFast);
+	int64_t rawNormal = readSectors(disc, 1, 0xa0, 0, false), rawFast = readSectors(disc, 16, 0xa0, 0, false);
+	CHECK(llabs(rawNormal - rawFast) < 256, "raw-sector streams retain normal pacing at 16x");
+	(void) readSectors(disc, 16, 0x80, 50000, false);
+	(void) readSectors(disc, 16, 0x80, 0, true);
 	discClose(disc);
 	unlink(exe); unlink(bin); unlink(cue);
 	char cache[512]; snprintf(cache, sizeof cache, "%s/armPSX/cache", folder); rmdir(cache);

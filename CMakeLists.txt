@@ -175,3 +175,5 @@ target_include_directories(cd-speed-test PRIVATE libretro)
 target_link_libraries(cd-speed-test PRIVATE armpsx_libretro armpsx)
 set_target_properties(cd-speed-test PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
 add_test(NAME cd-speed COMMAND cd-speed-test)
+
+add_test(NAME openbios-cd-speed COMMAND openbios-card-test cdread)

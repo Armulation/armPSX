@@ -8,6 +8,8 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include "psx.h"
+#include "disc.h"
+#include <unistd.h>
 
 #define CHECK(c, msg) do { if (!(c)) { fprintf(stderr, "FAIL: %s\n", msg); exit(1); } checks++; } while (0)
 static unsigned checks;
@@ -221,11 +223,56 @@ static void damagedChain(struct Psx* p) {
 	CHECK(f[0] == 0x51, "bad erase chain leaves allocation untouched");
 }
 
+
+static void cdReads(struct Psx* p) {
+	char folder[] = "/tmp/armpsx-bios-cd-XXXXXX";
+	CHECK(mkdtemp(folder), "create generated disc folder");
+	char bin[256], cue[256];
+	snprintf(bin, sizeof bin, "%s/test.bin", folder);
+	snprintf(cue, sizeof cue, "%s/test.cue", folder);
+	FILE* f = fopen(bin, "wb"); CHECK(f, "create generated disc");
+	uint8_t bytes[2048];
+	for (uint32_t sector = 0; sector < 450; sector++) {
+		memcpy(bytes, &sector, 4);
+		for (unsigned i = 4; i < sizeof bytes; i++) bytes[i] = (uint8_t) (sector + i);
+		CHECK(fwrite(bytes, 1, sizeof bytes, f) == sizeof bytes, "write generated disc sector");
+	}
+	fclose(f); f = fopen(cue, "w"); CHECK(f, "create generated cue");
+	fputs("FILE \"test.bin\" BINARY\n TRACK 01 MODE1/2048\n INDEX 01 00:00:00\n", f); fclose(f);
+	struct Disc* disc = discOpen(cue); CHECK(disc, "open generated disc");
+	p->disc = disc; p->cdReadSpeed = 16; p->cdSeekSpeed = 0;
+	cdromSetDisc(p, disc, false); idle(p, 80);
+	CHECK(call(p, 0xa0, 0xa5, 8, 20, 0x80000000 | dataAt, 0) == 8, "open BIOS reads multiple sectors at 16x with Instant seeking");
+	for (unsigned sector = 20; sector < 28; sector++) {
+		uint8_t* got = p->ram + dataAt + (sector - 20) * 2048;
+		uint32_t number; memcpy(&number, got, 4);
+		CHECK(number == sector, "BIOS byte FIFO reads retain sector order under acceleration");
+		for (unsigned i = 4; i < sizeof bytes; i++) CHECK(got[i] == (uint8_t) (sector + i), "BIOS accelerated read preserves every payload byte");
+	}
+	CHECK(call(p, 0xa0, 0xa5, 128, 20, 0x80100000, 0) == 128, "large accelerated BIOS read completes");
+	for (unsigned sector = 20; sector < 148; sector++) {
+		uint8_t* got = p->ram + 0x100000 + (sector - 20) * 2048;
+		uint32_t number; memcpy(&number, got, 4);
+		if (number != sector) fprintf(stderr, "sector %u returned %u\n", sector, number);
+		CHECK(number == sector, "large accelerated read retains sector order");
+		for (unsigned i = 4; i < sizeof bytes; i++) CHECK(got[i] == (uint8_t) (sector + i), "large accelerated read retains data");
+	}
+	const unsigned locations[] = { 16, 42, 15, 128, 20, 449 };
+	for (unsigned at = 0; at < sizeof locations / sizeof *locations; at++) {
+		unsigned target = locations[at];
+		CHECK(call(p, 0xa0, 0xa5, 1, target, 0x80000000 | dataAt, 0) == 1, "repeated single-sector reads finish Pause before the next command");
+		uint32_t number; memcpy(&number, p->ram + dataAt, 4);
+		CHECK(number == target, "repeated seek/read/pause retains requested sector");
+	}
+	cdromSetDisc(p, NULL, true); p->disc = NULL; discClose(disc);
+	unlink(bin); unlink(cue); rmdir(folder);
+}
+
 int main(int argc, char** argv) {
 	static const struct { const char* name; void (*run)(struct Psx*); } cases[] = {
 		{ "format", formatting }, { "failure", failure }, { "transfer", transfers },
 		{ "checksum", checksum }, { "rename", renameAcrossCards }, { "load", loading },
-		{ "allocation", allocation }, { "chain", damagedChain },
+		{ "allocation", allocation }, { "chain", damagedChain }, { "cdread", cdReads },
 	};
 	bool matched = false;
 	for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {

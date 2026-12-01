@@ -953,6 +953,16 @@ static void EnbufferizeCDDASector(const uint8_t *buf)
 
 static void HandlePlayRead(void)
 {
+ // Accelerated data reads retain an unacknowledged data response. A game may
+ // ACK without reading to intentionally discard a sector, so SB_In alone must
+ // not stop the stream. Normal-speed and audio pacing remain unchanged.
+ if(P->cdReadSpeed > 1 && DriveStatus == DS_READING && !(Mode & (MODE_STRSND | MODE_SIZE | MODE_SIZE2 | MODE_CDDA)) &&
+    (CDCReadyReceiveCounter > 0 || (IRQBuffer & 0xF) == CDCIRQ_DATA_READY || AsyncIRQPending == CDCIRQ_DATA_READY ||
+     (PendingCommandCounter > 0 && PendingCommandPhase < 2)))
+ {
+  PSRCounter += 128;
+  return;
+ }
  uint8_t read_buf[2352 + 96];
 
  //
@@ -1170,8 +1180,8 @@ static void HandlePlayRead(void)
  SectorPipe_In++;
 
  int32_t period = 33868800 / (75 * ((Mode & MODE_SPEED) ? 2 : 1));
- // armPSX's option: data reads faster, while no XA audio streams from them
- if(DriveStatus == DS_READING && !(Mode & MODE_STRSND))
+ // Accelerate ordinary data reads; raw-sector and audio streams keep their timing.
+ if(DriveStatus == DS_READING && !(Mode & (MODE_STRSND | MODE_SIZE | MODE_SIZE2 | MODE_CDDA)))
   period /= P->cdReadSpeed;
  PSRCounter += period;
 

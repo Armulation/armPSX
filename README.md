@@ -61,8 +61,8 @@ The standalone app (an SDL2 program around the core, from the `armulators` submo
 
 CD Read Speed offers up to 16x; CD Seek Speed offers up to 16x or Instant. Instant
 removes the mechanical seek delay while preserving sector acquisition and the
-controller's command acknowledgment/completion sequence. XA audio streaming and
-CD audio retain their normal pacing. Both options default to 1x and apply when
+controller's command acknowledgment/completion sequence. Audio and raw-sector streaming
+retain their normal pacing. Both options default to 1x and apply when
 loading the next game. Older 10x read values returned by a frontend map to 16x.
 
 The generated-disc regression checks actual payload bytes, sector order, 16x

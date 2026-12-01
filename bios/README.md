@@ -30,7 +30,7 @@ that limit. Both generated files must accompany BIOS source changes.
 
 ```sh
 cmake -S . -B build-card -DARMPSX_VULKAN=OFF
-cmake --build build-card --target openbios-card-test
+cmake --build build-card --target openbios-card-test cd-speed-test
 ctest --test-dir build-card --output-on-failure
 ```
 

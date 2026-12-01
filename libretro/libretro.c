@@ -298,7 +298,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "armpsx_fast_boot", "Fast Boot", NULL, "Skips the BIOS intro.", NULL, "system", OFF_ON, "Off" },
 
 	{ "armpsx_cd_read", "CD Read Speed", NULL,
-		"Faster loading. Applies when a game next starts.", NULL, "cdrom",
+		"Faster data loading. Audio and raw-sector streams keep normal timing. Applies when a game next starts.", NULL, "cdrom",
 		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "6x", NULL }, { "8x", NULL }, { "16x", NULL }, { NULL, NULL } }, "1x" },
 	{ "armpsx_cd_seek", "CD Seek Speed", NULL, "Faster seeks between files. Instant removes the drive seek delay. Applies when a game next starts.", NULL, "cdrom",
 		{ { "1x", NULL }, { "2x", NULL }, { "4x", NULL }, { "8x", NULL }, { "16x", NULL }, { "Instant", NULL }, { NULL, NULL } }, "1x" },

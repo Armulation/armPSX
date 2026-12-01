@@ -48,7 +48,12 @@ static int cdCommand(uint8_t command, const uint8_t* params, int n) {
 	cdIndex(0);
 	for (int i = 0; i < n; i++) CD_REG(2) = params[i];
 	CD_REG(1) = command;
-	return cdWait();
+	// A streaming sector may arrive while the controller is processing a new
+	// command (notably Pause after a read). Consume INT1 until its command ACK,
+	// rather than leaving that ACK pending and waiting forever for BUSY to clear.
+	int kind;
+	do { kind = cdWait(); } while (kind == INT_DATA);
+	return kind;
 }
 
 // A command with a second response (Init, Pause, SeekL, ReadTOC): true when it completes.
