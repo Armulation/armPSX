@@ -127,6 +127,49 @@ static bool checksumValid(const uint8_t* b) {
 	return sum == b[127];
 }
 
+static bool saveFrame(int device, int index);
+
+// A first block is the commit record. Continuations are persisted first during
+// allocation/erase/undelete. After interruption, its state tells us whether to
+// keep the chain live or deleted. Never infer ownership from payload data.
+static bool recoverDirectory(int device) {
+ int port=portOf(device);
+ uint32_t protected=0, target[15];
+ int owner[15];
+ for (int i=0;i<15;i++) { target[i]=dir[port][i].state; owner[i]=-1; }
+ // Even an invalid head protects every block it references from orphan GC.
+ for (int first=0;first<15;first++) {
+  if (dir[port][first].state!=0x51 && dir[port][first].state!=0xa1) continue;
+  uint32_t seen=0;
+  for (int at=first;at>=0 && at<15 && !(seen & (1u<<at));at=dir[port][at].next) { seen|=1u<<at; protected|=1u<<at; }
+ }
+ for (int deleted=0;deleted<2;deleted++) for (int first=0;first<15;first++) {
+  if (dir[port][first].state!=(deleted ? 0xa1u : 0x51u)) continue;
+  uint32_t seen=0; int blocks=0; bool valid=true, overlap=false;
+  for (int at=first;at!=-1;at=dir[port][at].next) {
+   if (at<0 || at>=15 || (seen & (1u<<at))) { valid=false; break; }
+   struct Frame* e=&dir[port][at];
+   uint32_t role=at==first ? 1 : e->next==-1 ? 3 : 2;
+   if ((e->state & 15)!=role || ((e->state & ~15u)!=0x50 && (e->state & ~15u)!=0xa0)) { valid=false; break; }
+   if (owner[at]>=0) overlap=true;
+   seen|=1u<<at; blocks++;
+  }
+  if (!valid || dir[port][first].size!=blocks*8192) continue;
+  if (overlap) { if (!deleted) return false; else continue; }
+  for (int at=0;at<15;at++) if (seen & (1u<<at)) {
+   owner[at]=first; target[at]=(deleted ? 0xa0 : 0x50)|(dir[port][at].state & 15);
+  }
+ }
+ for (int i=0;i<15;i++) if (!(protected & (1u<<i)) && (dir[port][i].state==0x52 || dir[port][i].state==0x53)) target[i]=0xa0;
+ dirRead[port]=true;
+ for (int i=0;i<15;i++) if (target[i]!=dir[port][i].state) {
+  struct Frame* e=&dir[port][i]; e->state=target[i];
+  if (target[i]==0xa0) { e->size=0; e->next=-1; memset(e->name,0,sizeof e->name); }
+  if (!saveFrame(device,i)) return false;
+ }
+ return true;
+}
+
 // Reject damaged metadata before it can be used to allocate or overwrite save blocks.
 static bool loadDirectory(int device) {
 	int port = portOf(device);
@@ -148,7 +191,7 @@ static bool loadDirectory(int device) {
 	for (int i = 0; i < 15; i++) {
 		if (!sectorRead(device, i + 1, (uint8_t*) &dir[port][i]) || !checksumValid((uint8_t*) &dir[port][i])) return false;
 	}
-	dirRead[port] = true;
+	if (!recoverDirectory(device)) { dirRead[port]=false; return false; }
 	known[port][device & 3]=true;
 	return true;
 }
@@ -172,7 +215,8 @@ static bool checkCard(int device) {
 static bool saveFrame(int device, int index) {
 	struct Frame* f = &dir[portOf(device)][index];
 	checksum((uint8_t*) f);
-	return sectorWrite(device, index + 1, (uint8_t*) f);
+	if (!sectorWrite(device,index+1,(uint8_t*)f)) { dirRead[portOf(device)]=false; return false; }
+	return true;
 }
 
 static bool format(int device) {
@@ -182,10 +226,9 @@ static bool format(int device) {
 	memset(broken[port], 0xff, sizeof broken[port]);
 	dirRead[port] = false;
 	uint8_t* b = buffer[port];
+	// Invalidate the header first. An interrupted format must remain visibly
+	// unformatted, rather than advertising a partially rewritten filesystem.
 	memset(b, 0, 128);
-	b[0] = 'M';
-	b[1] = 'C';
-	checksum(b);
 	if (!sectorWrite(device, 0, b)) return false;
 	for (int i = 0; i < 15; i++) {
 		memset(&dir[port][i], 0, sizeof dir[port][i]);
@@ -205,6 +248,8 @@ static bool format(int device) {
 	b[1] = 'C';
 	checksum(b);
 	if (!sectorWrite(device, 63, b)) return false;
+	// Publish the valid signature only once all directory/map frames exist.
+	if (!sectorWrite(device, 0, b)) return false;
 	dirRead[port] = true;
 	known[port][device & 3]=true;
 	return true;
@@ -312,7 +357,10 @@ static void directorySectorDone(int port) {
  } else {
   if (!checksumValid(b)) { unitEnd(port,0x8000); return; }
   memcpy(&dir[port][n-21],b,128);
-  if (++loadSector[port]==36) { known[port][loadDevice[port]&3]=true; dirRead[port]=true; unitEnd(port,4); return; }
+  if (++loadSector[port]==36) {
+   if (!recoverDirectory(loadDevice[port])) { unitEnd(port,0x8000); return; }
+   known[port][loadDevice[port]&3]=true; unitEnd(port,4); return;
+  }
  }
  if (!directorySectorStart(port)) unitEnd(port,0x8000);
 }
@@ -436,11 +484,9 @@ int __attribute__((section(".romtext.card"))) busOpen(struct File* f, const char
 				e->size = blocks * 8192;
 				strncpy(e->name, name, 20);
 			}
-			if (!saveFrame((int) f->deviceId, free[i])) {
-				f->error = EIO;
-				return -1;
-			}
 		}
+		// Commit the first block only after every continuation exists on-card.
+		for (unsigned i=blocks;i-->0;) if (!saveFrame((int)f->deviceId,free[i])) { f->error=EIO; return -1; }
 		found = free[0];
 	} else if (found < 0) {
 		f->error = ENOENT;
@@ -541,13 +587,15 @@ int __attribute__((section(".romtext.card"))) busErase(struct File* f, const cha
 		if (at != i && dir[port][at].state != 0x52 && dir[port][at].state != 0x53) return 0;
 		visited |= 1u << at;
 	}
-	while (i >= 0 && i < 15) {
-		struct Frame* e = &dir[port][i];
-		int next = e->next;
-		e->state = (e->state & 0x0f) | 0xa0;
-		if (!saveFrame((int) f->deviceId, i)) return 0;
-		i = next;
+	// The head remains live until the delete commits. A reload can roll back
+	// any mixed continuation states left by a failed or interrupted write.
+	for (int at=0;at<15;at++) if (at!=i && (visited & (1u<<at))) {
+		dir[port][at].state=(dir[port][at].state & 15)|0xa0;
+		if (!saveFrame((int)f->deviceId,at)) { f->error=EIO; return 0; }
 	}
+	dir[port][i].state=0xa1;
+	if (!saveFrame((int)f->deviceId,i)) { f->error=EIO; return 0; }
+
 	return 1;
 }
 
@@ -586,10 +634,12 @@ int busUndelete(struct File* f, const char* name) {
 		blocks++;
 	}
 	if (dir[port][first].size != blocks * 8192) { f->error = EIO; return 0; }
-	for (int i = 0; i < 15; i++) if (seen & (1u << i)) {
-		dir[port][i].state = 0x50 | (dir[port][i].state & 15);
-		if (!saveFrame(device, i)) { dirRead[port] = false; f->error = EIO; return 0; }
+	for (int i=0;i<15;i++) if (i!=first && (seen & (1u<<i))) {
+		dir[port][i].state=0x50|(dir[port][i].state & 15);
+		if (!saveFrame(device,i)) { f->error=EIO; return 0; }
 	}
+	dir[port][first].state=0x51;
+	if (!saveFrame(device,first)) { f->error=EIO; return 0; }
 	return 1;
 }
 

@@ -468,6 +468,8 @@ void* biosRealloc(void*,size_t);
 
 void browser(void);
 int cdBrowserAudio(int command,int track);
+struct BrowserAudio { uint8_t first,last,status,track,minute,second; bool position; };
+int cdBrowserQuery(struct BrowserAudio* info);
 
 void cardObserveFlag(int device,uint8_t flag);
 

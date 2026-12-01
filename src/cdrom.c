@@ -237,6 +237,14 @@ static uint32_t PSX_GetRandU32(uint32_t mina, uint32_t maxa) {
  return mina + tmp;
 }
 static bool CommandCheckDiscPresent(void);
+// Read-only diagnostics; unlike issuing GetStat, this cannot acknowledge or
+// consume a command currently owned by the emulated BIOS/game.
+void cdromPlayback(uint8_t* status,uint8_t* track,int* sector) {
+ *status=(DriveStatus==DS_PLAYING ? 0x80 : 0) | (DriveStatus!=DS_STOPPED ? 2 : 0);
+ *track=BCD_to_U8(SubQBuf_Safe[1]);
+ *sector=(BCD_to_U8(SubQBuf_Safe[3])*60+BCD_to_U8(SubQBuf_Safe[4]))*75+BCD_to_U8(SubQBuf_Safe[5]);
+}
+
 static bool DecodeSubQ(uint8_t *subpw);
 static bool XA_Test(const uint8_t *sdata);
 static int32_t CalcSeekTime(int32_t initial, int32_t target, bool motor_on, bool paused);

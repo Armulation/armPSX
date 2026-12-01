@@ -156,6 +156,23 @@ static const struct Patch patchesC0[] = {
 	{ 0x2a81bbef, passPatch }, { 0x61c914a1, passPatch }, { 0xc223044d, passPatch }, { 0xbf873c49, passPatch },
 };
 
+// A table lookup is not proof that the caller patches the kernel. Report it
+// neutrally and leave the caller intact. Bound both RAM usage and log traffic.
+static struct { uint32_t hash; int table; } unrecognized[16];
+static unsigned unrecognizedCount;
+static void reportTableAccess(const uint32_t* ra,int table,uint32_t hash) {
+ for (unsigned i=0;i<unrecognizedCount && i<16;i++)
+  if (unrecognized[i].table==table && unrecognized[i].hash==hash) return;
+ if (unrecognizedCount<16) {
+  unrecognized[unrecognizedCount].hash=hash;
+  unrecognized[unrecognizedCount++].table=table;
+  printf("[OpenBIOS] unrecognized %s table access pc=%08x hash=%08x\n",table ? "C0" : "B0",(uint32_t)ra,hash);
+ } else if (unrecognizedCount==16) {
+  unrecognizedCount++;
+  printf("[OpenBIOS] further unrecognized table access reports suppressed\n");
+ }
+}
+
 void patchHook(uint32_t* ra, int table) {
 	if (!ra[0] && !ra[1] && !ra[3]) return;
 	uint32_t hash = patchHash(ra, table ? 0x5aa45555 : 0xffc9a655, 16);
@@ -169,5 +186,6 @@ void patchHook(uint32_t* ra, int table) {
 		flushCache();
 		return;
 	}
-	// (an unknown patch is left to run)
+	reportTableAccess(ra,table,hash);
+	// An unrecognized caller is left to run, including ordinary table lookups.
 }

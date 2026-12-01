@@ -16,6 +16,7 @@ static unsigned checks;
 static const uint32_t entry = 0x80010000, mailbox = 0x001ef000, dataAt = 0x001d0000;
 static bool cutFinalWrite;
 static int badWriteSector=-1;
+static int cutMetadataSector=-1;
 static bool injectOtherDma, injectedOtherDma;
 
 static int call(struct Psx* p, unsigned table, unsigned function, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
@@ -36,6 +37,7 @@ static int call(struct Psx* p, unsigned table, unsigned function, uint32_t a, ui
 			cutFinalWrite = false;
 		}
   struct Memcard* card=&p->sio.card[0];
+  if (cutMetadataSector>=0 && card->command=='W' && card->address==(uint32_t)cutMetadataSector && card->phase>=2048 && card->phase<2176) { card->present=false; cutMetadataSector=-1; }
   if (badWriteSector>=0 && card->command=='W' && card->address==(uint32_t)badWriteSector && card->phase==2177) card->writeXor=card->xor^0xff;
 		uint32_t marker;
 		memcpy(&marker, p->ram + mailbox + 4, 4);
@@ -144,6 +146,9 @@ static void failure(struct Psx* p) {
 	cutFinalWrite = true;
 	CHECK(call(p, 0xb0, 0x41, string(p, "bu00:"), 0, 0, 0) == 0, "format fails when card is removed before final write");
 	CHECK(!cutFinalWrite, "fault injection reached final format write");
+ CHECK(p->sio.card[0].data[0]!='M' || p->sio.card[0].data[1]!='C',"interrupted format does not publish a valid filesystem signature");
+ p->sio.card[0].present=true; p->sio.card[0].fresh=true;
+ CHECK(call(p,0xb0,0x41,string(p,"bu00:"),0,0,0)==1,"interrupted format can be retried successfully");
 	p->sio.card[1].present = false;
 	CHECK(call(p, 0xb0, 0x41, string(p, "bu10:"), 0, 0, 0) == 0, "format fails on absent card");
 }
@@ -401,6 +406,15 @@ static void browserPress(struct Psx* p,uint16_t button) {
  p->sio.pad[0].buttons=button; for (int i=0;i<4;i++) psxRunFrame(p);
  p->sio.pad[0].buttons=0; for (int i=0;i<60;i++) psxRunFrame(p);
 }
+static void browserScreenshot(struct Psx* p,const char* name) {
+ const char* directory=getenv("OPENBIOS_SCREENSHOTS"); if (!directory) return;
+ char path[1024]; snprintf(path,sizeof path,"%s/%s.ppm",directory,name);
+ static uint32_t pixels[576*768]; int w,h; gpuDisplay(p,pixels,&w,&h);
+ FILE* shot=fopen(path,"wb"); CHECK(shot,"create requested browser screenshot");
+ fprintf(shot,"P6\n%d %d\n255\n",w,h);
+ for (int i=0;i<w*h;i++) { uint8_t rgb[]={pixels[i]>>16,pixels[i]>>8,pixels[i]}; fwrite(rgb,1,3,shot); }
+ fclose(shot);
+}
 static void browserTest(struct Psx* p) {
  int fd=call(p,0xb0,0x32,string(p,"bu00:BROWSER"),0x10203,0,0);
  CHECK(fd>=0,"create browser fixture save");
@@ -429,20 +443,49 @@ static void browserTest(struct Psx* p) {
 }
 
 
-static uint8_t controllerStatus(struct Psx* p) {
- uint16_t mask=p->iMask; p->iMask=0;
- busWrite8(p,0x1f801800,1); busWrite8(p,0x1f801803,0x1f);
- busWrite8(p,0x1f801800,0); busWrite8(p,0x1f801801,1);
- int64_t end=p->cycles+CPU_HZ;
- int kind=0;
- while (p->cycles<end) {
-  cpuRun(p,p->cycles+128); busWrite8(p,0x1f801800,1);
-  kind=busRead8(p,0x1f801803)&7; if (kind) break;
+static void browserIcons(struct Psx* p) {
+ int fd=call(p,0xb0,0x32,string(p,"bu00:ICON"),0x10203,0,0);
+ CHECK(fd>=0,"create browser icon fixture");
+ uint8_t* image=p->ram+dataAt+128; memset(image,0,512);
+ image[0]='S'; image[1]='C'; image[2]=0x12; image[3]=1;
+ memcpy(image+4,"Original test \x82\xa0",16);
+ image[98]=0x1f; image[100]=0xe0; image[101]=3;
+ memset(image+128,0x11,128); memset(image+256,0x22,128);
+ CHECK(call(p,0xb0,0x35,fd,0x80000000|(dataAt+128),512,0)==512,"write original two-frame icon and title");
+ call(p,0xb0,0x36,fd,0,0,0); psxReset(p);
+ for (int i=0;i<650;i++) psxRunFrame(p);
+ browserPress(p,0x4000);
+ static uint32_t pixels[576*768]; bool red=false,green=false;
+ for (int i=0;i<90;i++) {
+  psxRunFrame(p); int w,h; gpuDisplay(p,pixels,&w,&h);
+  CHECK(w>=256 && w<=768 && h>=200,"browser icon output uses a valid display mode");
+  uint16_t colour=gpuVram(p)[(p->gpu.displayY+60)*1024+270]&0x7fff;
+  red|=colour==0x001f; green|=colour==0x03e0;
  }
- CHECK(kind==3,"generated audio disc answers GetStat");
- uint8_t status=busRead8(p,0x1f801801);
- busWrite8(p,0x1f801803,0x1f); busWrite16(p,0x1f801070,(uint16_t)~4u); p->iMask=mask;
- return status;
+ CHECK(red && green,"browser renders and animates both original save icon frames");
+ const uint16_t* vram=gpuVram(p); int letters=0;
+ for (int y=150;y<165;y++) for (int x=124;x<140;x++) letters+=(vram[(p->gpu.displayY+y)*1024+x]&0x7fff)==0x7fff;
+ CHECK(letters>0,"browser renders Shift-JIS save title using the bundled free font");
+ browserScreenshot(p,"card-icons");
+ // Exercise the third frame independently of two-frame timing.
+ p->sio.card[0].data[8194]=0x13; p->sio.card[0].data[8192+102]=0; p->sio.card[0].data[8192+103]=0x7c;
+ memset(p->sio.card[0].data+8192+384,0x33,128); p->pal=true; psxReset(p);
+ for (int i=0;i<650;i++) psxRunFrame(p);
+ browserPress(p,0x4000);
+ bool blue=false; red=green=false;
+ for (int i=0;i<90;i++) { psxRunFrame(p); uint16_t colour=gpuVram(p)[(p->gpu.displayY+60)*1024+270]&0x7fff; red|=colour==0x001f; green|=colour==0x03e0; blue|=colour==0x7c00; }
+ CHECK(red && green && blue,"browser renders all three frames of a three-frame save icon");
+ CHECK(p->sio.card[0].data[8192]=='S' && p->sio.card[0].data[8194]==0x13,"preview leaves the save payload unchanged");
+ p->sio.card[0].data[8194]=0x11; p->pal=false; psxReset(p);
+ for (int i=0;i<650;i++) psxRunFrame(p);
+ browserPress(p,0x4000);
+ bool staticRed=true;
+ for (int i=0;i<60;i++) { psxRunFrame(p); staticRed&=(gpuVram(p)[(p->gpu.displayY+60)*1024+270]&0x7fff)==0x001f; }
+ CHECK(staticRed,"single-frame save icons remain static");
+}
+
+static uint8_t controllerStatus(struct Psx* p) {
+ (void)p; uint8_t status,track; int sector; cdromPlayback(&status,&track,&sector); return status;
 }
 static void browserAudio(struct Psx* p) {
  char folder[]="/tmp/armpsx-audio-XXXXXX"; CHECK(mkdtemp(folder),"create generated audio folder");
@@ -458,10 +501,25 @@ static void browserAudio(struct Psx* p) {
  browserPress(p,0x40); browserPress(p,0x40); browserPress(p,0x4000); browserPress(p,0x4000);
  uint8_t playStatus=controllerStatus(p);
  CHECK(playStatus&0x80,"browser Play starts CD-DA");
+ browserScreenshot(p,"audio-player");
  browserPress(p,8); CHECK(!(controllerStatus(p)&0x80),"browser Pause stops CD-DA playback");
- browserPress(p,0x20); browserPress(p,0x4000); CHECK(controllerStatus(p)&0x80,"browser track selection plays second audio track");
+ browserPress(p,0x20); browserPress(p,0x20); browserPress(p,0x20); browserPress(p,0x4000);
+ uint8_t status,track; int sector,before; cdromPlayback(&status,&track,&before);
+ CHECK((status&0x80) && track==2,"browser clamps selection to the last actual audio track");
+ for (int i=0;i<120;i++) psxRunFrame(p);
+ cdromPlayback(&status,&track,&sector); CHECK(track==2 && sector>before,"browser status polling leaves audio playback advancing");
+ browserPress(p,8); cdromPlayback(&status,&track,&before);
+ for (int i=0;i<90;i++) psxRunFrame(p);
+ cdromPlayback(&status,&track,&sector); CHECK(!(status&0x80) && abs(sector-before)<=9,"browser pause does not advance beyond the drive pause wobble during polling");
+ browserPress(p,0x80); browserPress(p,0x4000);
+ cdromPlayback(&status,&track,&sector); CHECK((status&0x80) && track==1,"one step left from the clamped final track selects the preceding track");
+ browserPress(p,0x80); browserPress(p,0x80); browserPress(p,0x80); browserPress(p,0x4000);
+ cdromPlayback(&status,&track,&sector); CHECK((status&0x80) && track==1,"browser clamps selection to the first actual audio track");
  browserPress(p,0x1000); CHECK(!(controllerStatus(p)&0x82),"browser Stop stops the audio drive motor");
- cdromSetDisc(p,NULL,true); p->disc=NULL; discClose(disc); unlink(bin); unlink(cue); rmdir(folder);
+ cdromSetDisc(p,NULL,true); p->disc=NULL;
+ for (int i=0;i<120;i++) psxRunFrame(p);
+ browserPress(p,0x4000); CHECK(!(controllerStatus(p)&0x80),"browser does not play stale tracks after audio disc removal");
+ discClose(disc); unlink(bin); unlink(cue); rmdir(folder);
 }
 
 static void devices(struct Psx* p) {
@@ -553,6 +611,46 @@ static void repair(struct Psx* p) {
  CHECK(testEvent(p,done) && card[17*128]==65 && card[37*128]==0x86,"asynchronous sector repair completes with intact payload");
 }
 
+
+
+static void reloadMetadata(struct Psx* p) {
+ CHECK(cutMetadataSector==-1,"metadata fault reached the selected write");
+ p->sio.card[0].present=true; p->sio.card[0].fresh=true; start(p);
+ uint32_t done=event(p,0xf4000001,4);
+ CHECK(call(p,0xa0,0xac,0,0,0,0)==1,"queue directory reload after simulated interruption");
+ idle(p,100); CHECK(testEvent(p,done),"directory recovery completes successfully"); call(p,0xb0,9,done,0,0,0);
+}
+static void metadataRecovery(struct Psx* p) {
+ cutMetadataSector=2;
+ CHECK(call(p,0xb0,0x32,string(p,"bu00:INCOMPLETE"),0x30203,0,0)==-1,"interrupted allocation reports failure");
+ reloadMetadata(p);
+ CHECK(p->sio.card[0].data[128]==0xa0 && p->sio.card[0].data[256]==0xa0 && p->sio.card[0].data[384]==0xa0,"uncommitted allocation is reclaimed without leaking continuation blocks");
+ int fd=call(p,0xb0,0x32,string(p,"bu00:ALLBLOCKS"),0xf0203,0,0); CHECK(fd>=0,"all fifteen blocks remain available after allocation recovery"); call(p,0xb0,0x36,fd,0,0,0);
+ CHECK(call(p,0xb0,0x41,string(p,"bu00:"),0,0,0)==1,"reset disposable card for delete/undelete interruption tests");
+ fd=call(p,0xb0,0x32,string(p,"bu00:KEEPME"),0x30203,0,0); CHECK(fd>=0,"create multi-block live save");
+ memset(p->ram+dataAt+128,0x6b,128); CHECK(call(p,0xb0,0x35,fd,0x80000000|(dataAt+128),128,0)==128,"write preserved save payload"); call(p,0xb0,0x36,fd,0,0,0);
+ cutMetadataSector=3; CHECK(call(p,0xb0,0x45,string(p,"bu00:KEEPME"),0,0,0)==0,"delete interrupted before head commit fails"); reloadMetadata(p);
+ CHECK(p->sio.card[0].data[128]==0x51 && p->sio.card[0].data[256]==0x52 && p->sio.card[0].data[384]==0x53,"interrupted delete rolls back to a complete live chain");
+ fd=call(p,0xb0,0x32,string(p,"bu00:KEEPME"),1,0,0); CHECK(fd>=0,"live save still opens after interrupted delete");
+ CHECK(call(p,0xb0,0x34,fd,0x80000000|(dataAt+128),128,0)==128 && p->ram[dataAt+128]==0x6b,"delete recovery preserves file contents"); call(p,0xb0,0x36,fd,0,0,0);
+ CHECK(call(p,0xb0,0x45,string(p,"bu00:KEEPME"),0,0,0)==1,"completed delete commits normally");
+ cutMetadataSector=3; CHECK(call(p,0xb0,0x46,string(p,"bu00:KEEPME"),0,0,0)==0,"undelete interrupted before head commit fails"); reloadMetadata(p);
+ CHECK(p->sio.card[0].data[128]==0xa1 && p->sio.card[0].data[256]==0xa2 && p->sio.card[0].data[384]==0xa3,"interrupted undelete rolls back to recoverable deleted chain");
+ CHECK(call(p,0xb0,0x32,string(p,"bu00:KEEPME"),1,0,0)==-1,"uncommitted undelete remains hidden");
+ CHECK(call(p,0xb0,0x46,string(p,"bu00:KEEPME"),0,0,0)==1,"undelete can be retried after recovery");
+ CHECK(p->sio.card[0].data[8192]==0x6b,"all metadata recovery operations preserve payload bytes");
+}
+static void ambiguousMetadata(struct Psx* p) {
+ uint8_t* card=p->sio.card[0].data;
+ for (int i=0;i<3;i++) {
+  uint8_t* b=card+(i+1)*128; memset(b,0,128); b[0]=i==2 ? 0x53 : 0x51;
+  if (i<2) { b[5]=0x40; b[8]=2; strcpy((char*)b+10,i ? "SECOND" : "FIRST"); } else b[8]=b[9]=255;
+  fixCheck(b);
+ }
+ uint8_t before[15*128]; memcpy(before,card+128,sizeof before);
+ CHECK(call(p,0xb0,0x32,string(p,"bu00:FIRST"),1,0,0)==-1,"shared live-tail ownership is rejected instead of guessed");
+ CHECK(!memcmp(before,card+128,sizeof before),"ambiguous metadata repair does not rewrite existing directory entries");
+}
 
 static void callbackReentry(struct Psx* p) {
  start(p); int fd=call(p,0xb0,0x32,string(p,"bu00:CALLBACK"),0x10203,0,0); CHECK(fd>=0,"create callback fixture"); call(p,0xb0,0x36,fd,0,0,0);
@@ -712,11 +810,25 @@ static void api(struct Psx* p) {
  CHECK(call(p,0xa0,0xb0,0,0,0,0)==0 && call(p,0xc0,0xe,0,0,0,0)==0,"later unused slots return zero");
 }
 
+static void patchDiagnostics(struct Psx* p) {
+ uint8_t before[64]; memcpy(before,p->ram+0x10000,sizeof before);
+ p->ttyOut=true; p->ttyLength=0; jitFlush(p);
+ int table=call(p,0xb0,0x57,0,0,0,0);
+ CHECK(table>0,"unrecognized GetB0Table caller still receives the table");
+ CHECK(strstr(p->tty,"unrecognized B0 table access"),"unrecognized table access identifies the table for diagnostics");
+ memset(p->tty,0,sizeof p->tty);
+ CHECK(call(p,0xb0,0x57,0,0,0,0)==table && !p->tty[0],"repeated unknown table pattern is logged only once per boot");
+ CHECK(!memcmp(before,p->ram+0x10000,sizeof before),"diagnostics do not rewrite unrecognized caller instructions");
+ call(p,0xb0,0x56,0,0,0,0);
+ CHECK(strstr(p->tty,"unrecognized C0 table access"),"B0 and C0 accesses are diagnosed separately");
+ p->ttyOut=false; jitFlush(p);
+}
+
 int main(int argc, char** argv) {
 	static const struct { const char* name; void (*run)(struct Psx*); } cases[] = {
-		{ "format", formatting }, { "failure", failure }, { "transfer", transfers },
+		{ "patch-diagnostics", patchDiagnostics }, { "format", formatting }, { "failure", failure }, { "transfer", transfers },
 		{ "checksum", checksum }, { "rename", renameAcrossCards }, { "load", loading },
-		{ "browser", browserTest }, { "audio", browserAudio }, { "devices", devices }, { "recovery", recovery }, { "remapping", remapping }, { "load-removal", loadingRemoval }, { "change", cardChange }, { "callback", callbackReentry }, { "repair", repair }, { "api", api }, { "kernel", kernel }, { "load-change", loadChanged },
+		{ "browser-icons", browserIcons }, { "browser", browserTest }, { "audio", browserAudio }, { "devices", devices }, { "recovery", recovery }, { "remapping", remapping }, { "load-removal", loadingRemoval }, { "change", cardChange }, { "metadata", metadataRecovery }, { "metadata-ambiguous", ambiguousMetadata }, { "callback", callbackReentry }, { "repair", repair }, { "api", api }, { "kernel", kernel }, { "load-change", loadChanged },
 		{ "allocation", allocation }, { "chain", damagedChain }, { "cdread", cdReads },
 	};
 	bool matched = false;

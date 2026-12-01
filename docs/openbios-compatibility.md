@@ -1,6 +1,6 @@
 # Open BIOS compatibility audit — 2026-12-01
 
-This pass compares armPSX v1.1 (`0cfe839`) with the public retail PS1 BIOS
+The initial pass compares armPSX v1.1 (`0cfe839`) with the public retail PS1 BIOS
 interfaces and PCSX-Redux OpenBIOS. It implements the concrete gaps below.
 It does **not** certify every game, every retail ROM revision or real-hardware
 cycle accuracy. [The dispatch inventory](openbios-dispatch.md) records all 320
@@ -70,7 +70,7 @@ match the reference; the existing patchable exception layout and DF80 boundary
 are preserved. Unknown game patch patterns are not automatically safe merely
 because known signatures match.
 
-## Validation
+## Initial-pass validation
 
 - **22/22 CTest groups** pass on x86-64.
 - The complete generated-fixture suite passes with Fast, Balanced and Exact,
@@ -101,6 +101,73 @@ because known signatures match.
 Logs, baseline substitution results, screenshots and dispatch JSON are in
 `/home/jake/armPSX-test-results/bios-complete/`. No existing save was overwritten.
 
+## Follow-up: recoverable metadata and browser gaps
+
+A second pass starts at `d32c8b4`. These are concrete fixes rather than a claim
+that every unidentified compatibility issue has been resolved:
+
+- **Interrupted create/delete/undelete:** write continuation records before the
+  head, which serves as the commit record. On a checksummed directory reload,
+  normalize mixed live/deleted continuation states according to an intact head;
+  reclaim unreferenced live continuations left by interrupted creation. This
+  works through synchronous opens and the queued IRQ directory loader. Failed
+  directory writes invalidate the cache. File payload sectors are left intact.
+- **Ambiguous metadata:** protect blocks referenced by even malformed heads;
+  reject shared ownership between live chains before writing any recovery plan.
+  Deleted chains that overlap a live chain are not resurrected. This is bounded
+  recovery from identifiable interrupted operations, not arbitrary damaged-card
+  reconstruction or a journaled filesystem.
+- **Interrupted format:** invalidate the MC header before rewriting metadata and
+  publish the valid header only after the directory, mappings and write-test
+  frame succeed. Failure remains detectable and a subsequent format can retry.
+- **Audio browser:** use GetTN to constrain selection to the actual track range,
+  display a track list and query GetStat/GetlocP for current playback/time.
+  Polling does not change modes or restart playback. A raw GetlocP result is not
+  mistaken for a status byte or media-change signal. Removal disables stale
+  track playback. Controller diagnostics used by tests are read-only, so tests
+  cannot consume a command owned by the browser.
+- **Save previews:** parse SC headers, 16-colour palettes and all one/two/three
+  icon frames from the selected save. Render ASCII and supported Shift-JIS title
+  glyphs with the existing free fonts; malformed headers fall back to filenames.
+  Artwork comes from the user's card, with no retail shell assets bundled.
+  Two/three-frame animation follows the documented PAL cadence and the nearest
+  NTSC frame durations. The original browser now draws into alternating VRAM
+  pages and switches after completion at vblank, avoiding refresh tearing.
+- **Unknown kernel table callers:** emit a bounded, deduplicated diagnostic with
+  table, callsite and masked hash. Ordinary table access is not labelled proof
+  of a patch. Unrecognized instructions remain untouched; existing recognized
+  signatures retain their behavior. This improves diagnosis, not support for
+  an unknown patch whose requirements have not yet been established.
+
+Follow-up regression groups are `metadata`, `metadata-ambiguous`, `failure`,
+`audio`, `browser-icons` and `patch-diagnostics`. They use generated cards,
+procedural PCM and original MIPS fixtures. The updated emulator with the
+previous source-built `d32c8b4` ROM fails the new recovery/ownership, format,
+track-limit, icon and diagnostic checks; the updated ROM passes. Card tests
+simulate removal during multi-record operations and compare preserved payloads.
+Browser tests drive the emulated pad, inspect rendered palette colours over
+multiple animation periods and check a Shift-JIS title glyph. Single-frame and
+two-frame icons use NTSC; three-frame icons are also exercised in PAL.
+Screenshots are also inspected visually. Logs and before/after results are in
+`/home/jake/armPSX-test-results/bios-followup/`.
+
+Follow-up validation:
+
+- **26/26 CTest groups** pass. Full generated-fixture runs pass in Fast,
+  Balanced, Exact and Fast/interpreter on x86-64 and natively on Pi 5/AArch64.
+  Each complete run checks **298,225 assertions**. Six regression groups fail
+  when the preceding `d32c8b4` ROM is substituted into the same updated host.
+- The 512 KiB replacement ROM has BSS ending at `0xa120`, below `0xdf80`,
+  with the separate E000–FFFF kernel heap unchanged. A forced full rebuild
+  reproduces both the ROM and generated C byte for byte. BIOS compilation is
+  warning-free. Host and AArch64 cores compile.
+- Existing live BIOS/controller switching, CD-speed and native fastmem-handler
+  tests pass; the host progressive-GPU regressions also pass.
+- On the final native Pi build, Spyro USA recognizes an existing one-dragon/1%
+  disposable test save and reaches Artisans after the load-menu input; MGS USA
+  reaches the submarine opening at 20,000 frames; WipEout USA reaches its class
+  selection menu. These remain bounded checks, not full playthrough claims.
+
 ## Known limits and remaining compatibility research
 
 1. **Hardware outside this retail target:** full physical DUART/debug-terminal
@@ -114,8 +181,9 @@ Logs, baseline substitution results, screenshots and dispatch JSON are in
    save-state support. This is separate from the repaired BIOS cache handling.
 3. **Revision-specific bugs/timing:** no per-ROM-revision bug profiles or physical
    console traces were added. Precise SIO/CD latency, exception races on real
-   silicon, power loss during multi-sector metadata updates, unusual worn-card
-   behavior and arbitrary kernel patches need dedicated hardware fixtures.
+   silicon, torn/corrupt physical sectors beyond the bounded recovery above,
+   unusual worn-card behavior and arbitrary kernel patches need dedicated
+   hardware fixtures.
 4. **Game coverage:** complete save/load/reset and multi-disc playthroughs across
    the catalogue remain unverified. NTSC-J font/address tests are present; a
    Japanese game playthrough was not available in the local USA/Europe collection.
@@ -127,8 +195,9 @@ Logs, baseline substitution results, screenshots and dispatch JSON are in
    require their own hardware implementations; they are not retail PS1 services.
 6. The browser is an original English interface, not a reproduction of Sony's
    graphical shell or every revision's localized menu. Its documented card and
-   audio operations are tested; animated save icons and retail artwork are not
-   supplied.
+   audio operations and animated user-save icons are tested. Retail shell
+   artwork, exact menu reproduction and localized navigation are not supplied.
+   Unsupported title glyphs use a placeholder.
 
 OpenBIOS's compatibility file lists historic Azure Dreams and WipEout reports;
 the linked upstream issues are closed. They were used as regression candidates,

@@ -474,6 +474,7 @@ uint32_t cdromDmaRead(struct Psx* p);
 bool cdromDmaCanRead(struct Psx* p);
 void CDC_GetCDAudio(int32_t samples[2]);
 void cdromRun(struct Psx* p);
+void cdromPlayback(uint8_t* status,uint8_t* track,int* sector);
 void cdromSetDisc(struct Psx* p, struct Disc* disc, bool trayOpen);
 void cdromState(struct SaveState* s);
 

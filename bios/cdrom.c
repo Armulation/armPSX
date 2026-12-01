@@ -16,6 +16,7 @@ enum {
 static uint8_t response[16];
 static int responseLength;
 static uint8_t cdStatus;
+static bool responseHasStatus=true;
 static int cdError;
 static uint32_t rootLba,rootSize,dirLba,dirSize,volumeHash,volumeEpoch;
 static uint32_t mediaEpoch=1;
@@ -42,7 +43,7 @@ static int cdWait(void) {
 	for (int i = 0; i < 4000000 && !(kind = CD_REG(3) & 7); i++) {}
 	responseLength = 0;
 	while ((CD_REG(0) & 0x20) && responseLength < 16) response[responseLength++] = CD_REG(1);
-	if (responseLength) { cdStatus = response[0]; cdObserveStatus(cdStatus); }
+	if (responseLength && responseHasStatus) { cdStatus = response[0]; cdObserveStatus(cdStatus); }
 	if (kind==INT_ERROR && responseLength>=2) cdRecordError(response[0],response[1]);
 	cdIndex(1);
 	CD_REG(3) = 7;
@@ -55,6 +56,7 @@ static int cdCommand(uint8_t command, const uint8_t* params, int n) {
 	cdAck();
 	cdIndex(0);
 	for (int i = 0; i < n; i++) CD_REG(2) = params[i];
+	responseHasStatus=command!=0x10 && command!=0x11 && command!=0x19;
 	CD_REG(1) = command;
 	// A streaming sector may arrive while the controller is processing a new
 	// command (notably Pause after a read). Consume INT1 until its command ACK,
@@ -371,6 +373,31 @@ int cdBrowserAudio(int command,int track) {
  }
  if (command==3) { uint8_t t=bcd(track); ok=ok && cdCommand(3,&t,1)==INT_ACK; }
  else if (command==8 || command==9) ok=cdLong((uint8_t)command,NULL,0);
+ interruptsBack(sr); return ok;
+}
+
+static int unbcd(uint8_t value) {
+ if ((value & 15)>9 || (value>>4)>9) return -1;
+ return (value>>4)*10+(value&15);
+}
+
+int cdBrowserQuery(struct BrowserAudio* info) {
+ uint32_t sr=interruptsOff();
+ memset(info,0,sizeof *info);
+ bool ok=cdCommand(1,NULL,0)==INT_ACK && responseLength>=1;
+ info->status=cdStatus;
+ if (ok) ok=cdCommand(0x13,NULL,0)==INT_ACK && responseLength>=3;
+ if (ok) {
+  int first=unbcd(response[1]),last=unbcd(response[2]);
+  ok=first>=1 && last>=first && last<=99;
+  if (ok) { info->first=first; info->last=last; }
+ }
+ if (ok && (info->status&0x82)==0x82 && cdCommand(0x11,NULL,0)==INT_ACK && responseLength==8) {
+  int track=unbcd(response[0]),minute=unbcd(response[2]),second=unbcd(response[3]);
+  if (track>=info->first && track<=info->last && minute>=0 && second>=0 && second<60) {
+   info->position=true; info->track=track; info->minute=minute; info->second=second;
+  }
+ }
  interruptsBack(sr); return ok;
 }
 
