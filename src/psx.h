@@ -9,6 +9,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "gfx-host.h"
+
 // Clocks: the CPU runs at 33.8688 MHz (44100 * 768); everything is timed in CPU cycles.
 #define CPU_HZ 33868800
 #define RAM_SIZE (2 * 1024 * 1024)
@@ -397,21 +399,13 @@ void gpuReset(struct Psx* p);
 void gpuSync(struct Psx* p);
 void gpuFree(struct Psx* p);
 const uint16_t* gpuVram(struct Psx* p);
-// The GPU renderer (glr.h) draws the picture at scale on a gfx device its host makes. It runs on a
-// thread of its own (threaded) or on the emulation's thread. The host's make gives the device on the
-// thread that uses it, making a GL host's context current first, and drop releases it there. frame, if
-// set, is called there after each picture; a host that shows nothing flushes instead. gpuGlFrame makes
-// the frame's picture. gpuGlRun runs fn with the renderer on the device's thread (glr.h's calls go
-// through it), and gpuGlPost queues fn there without waiting for it.
+// The GPU renderer (glr.h) draws the picture at scale on a gfx device made by its host (Armulators'
+// gfx-host.h, which hosts the renderers of every emulator). It runs on a thread of its own (threaded)
+// or on the emulation's thread. The host's frame callback gets the renderer after each picture.
+// gpuGlFrame makes the frame's picture. gpuGlRun runs fn with the renderer on the device's thread
+// (glr.h's calls go through it), and gpuGlPost queues fn there without waiting for it.
 struct Glr;
-typedef struct GfxDevice GfxDevice;
-struct GpuHost {
-	GfxDevice* (*make)(void* user, char* error, size_t errorSize);
-	void (*drop)(void* user, GfxDevice* device);
-	void (*frame)(void* user, struct Glr* glr);
-	void* user;
-};
-bool gpuGlStart(struct Psx* p, const struct GpuHost* host, int scale, bool threaded, char* error, size_t errorSize);
+bool gpuGlStart(struct Psx* p, const struct GfxHost* host, int scale, bool threaded, char* error, size_t errorSize);
 void gpuGlStop(struct Psx* p);
 struct Glr* gpuGlFrame(struct Psx* p);
 void gpuGlRun(struct Psx* p, void (*fn)(struct Glr*, void*), void* arg);

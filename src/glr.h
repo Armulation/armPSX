@@ -88,6 +88,10 @@ GfxTexture* glrPictureTexture(struct Glr*);
 // gfxGlScreen target. Anything else that reads the picture makes it first. When later is off,
 // glrPictureInto just copies the finished picture into the target.
 void glrPictureLater(struct Glr*, bool later);
+// Call when the device's GL context was used outside the renderer since it last drew, for example by a
+// frontend drawing between frames. VRAM's pass starts over at the next draw, and gfx's GL backend sets up
+// the state it relies on again.
+void glrForget(struct Glr*);
 void glrPictureInto(struct Glr*, GfxTexture* target);
 // Counts of what the renderer asked of the GPU (for tests).
 enum { GLR_FRAMES, GLR_FLUSHES, GLR_DRAWS, GLR_VERTICES, GLR_SYNCS, GLR_FILLS, GLR_COPIES, GLR_UPLOADS, GLR_STATS };

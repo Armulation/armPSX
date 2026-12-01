@@ -1902,7 +1902,7 @@ struct GpuGl {
 	bool umask;  // the transfer's mask test
 	uint32_t writes[16];  // VRAM write words not passed on yet
 	int writeCount;
-	struct GpuHost host;
+	struct GfxHost host;
 	bool threaded;
 	pthread_t thread;
 	pthread_mutex_t lock;
@@ -1988,7 +1988,7 @@ static void glRunJob(struct GpuGl* gl, const struct GpuJob* j) {
 		// Upload a transfer that's still going as far as it has got. It goes up whole when it ends.
 		if (gl->uploading) glUploadSoFar(gl);
 		glrPicture(g->glr, (int32_t) w[0], (int32_t) w[1], (int32_t) w[2], (int32_t) w[3], w[4], w[5]);
-		if (gl->host.frame) gl->host.frame(gl->host.user, g->glr);
+		if (gl->host.frame) gl->host.frame(gl->host.user, glrDevice(g->glr), g->glr);
 		break;
 	case JOB_CALL: {
 		struct GlCall c;
@@ -2057,6 +2057,8 @@ static void glPublish(struct GpuGl* gl, const struct GpuJob* j) {
 		glPublish(gl, &c);
 	}
 	if (!gl->threaded) {
+		// On the emulation's thread other contexts may take turns, so make the device current first
+		if (gl->host.use && gl->g.glr) gl->host.use(gl->host.user, glrDevice(gl->g.glr));
 		glRunJob(gl, j);
 		return;
 	}
@@ -2122,7 +2124,7 @@ struct GlSetup {
 // Makes the host's device and the renderer on it. Runs where the renderer runs.
 static void glSetup(struct Glr* unused, void* arg) {
 	struct GlSetup* s = arg;
-	struct GpuHost* host = &s->gl->host;
+	struct GfxHost* host = &s->gl->host;
 	struct Gpu* g = &s->gl->g;
 	GfxDevice* device = host->make(host->user, s->error, s->errorSize);
 	g->glr = device ? glrCreate(device, s->scale, s->error, s->errorSize) : NULL;
@@ -2131,13 +2133,13 @@ static void glSetup(struct Glr* unused, void* arg) {
 }
 
 static void glTeardown(struct Glr* glr, void* arg) {
-	struct GpuHost* host = arg;
+	struct GfxHost* host = arg;
 	GfxDevice* device = glrDevice(glr);
 	glrDestroy(glr);
 	host->drop(host->user, device);
 }
 
-bool gpuGlStart(struct Psx* p, const struct GpuHost* host, int scale, bool threaded, char* error, size_t errorSize) {
+bool gpuGlStart(struct Psx* p, const struct GfxHost* host, int scale, bool threaded, char* error, size_t errorSize) {
 	gpuGlStop(p);
 	struct GpuGl* gl = calloc(1, sizeof *gl);
 	if (!gl) return false;

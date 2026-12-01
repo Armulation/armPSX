@@ -12,6 +12,7 @@
 #include "psx.h"
 #include "stick.h"
 #include "disc.h"
+#include "gfx-egl.h"
 #include "gfx-gl.h"
 #include "gfx-vulkan.h"
 #include "gles.h"
@@ -34,8 +35,10 @@ static int16_t audio[4096 * 2];
 // The GPU renderer runs on the frontend's context or device. With GL that's the frontend's context or one
 // that shares its objects. These hold what the renderer makes its device with.
 static struct retro_hw_render_callback hw;
-static struct Gles* gles;
-static struct GpuHost host;
+// The renderer's own context sharing the frontend's, for when it runs on a thread of its own (gfx-egl.h).
+// NULL when it uses the frontend's context on this thread.
+static struct GfxEgl* egl;
+static struct GfxHost host;
 static int glScale = 1;
 static int lastW, lastH;
 static float lastAspect;
@@ -935,35 +938,33 @@ static bool loadShowGl(void) {
 	       FGL(BlitFramebuffer) && FGL(FenceSync) && FGL(WaitSync) && FGL(DeleteSync) && FGL(Flush);
 }
 
-// The renderer's device on gles's context is gfx's GL. The context is made current where the renderer
-// runs: a shared one on the renderer's thread, while the frontend's is already current.
-static void* glesFunction(const char* name) {
-	return glesProc(gles, name);
+// Makes the renderer's device: gfx's GL on the shared context, made current where the renderer runs, or
+// on the frontend's context, which is current already.
+static GfxDevice* glMake(void* user, char* error, size_t errorSize) {
+	struct GfxGlOptions const options = { .getProcAddress = glProc, .log = gfxLogged, .cacheDirectory = glesCacheDirectory() };
+	return egl ? gfxEglDevice(egl, &options, error, errorSize) : gfxGlCreate(&options, error, errorSize);
 }
 
-static GfxDevice* glMake(void* user, char* error, size_t errorSize) {
-	glesUse(gles);
-	return gfxGlCreate(&(struct GfxGlOptions) { .getProcAddress = glesFunction, .log = gfxLogged, .cacheDirectory = glesCacheDirectory() }, error,
-	                   errorSize);
+static void glForget(struct Glr* glr, void* arg) {
+	glrForget(glr);
 }
 
 static void glDrop(void* user, GfxDevice* device) {
 	gfxDestroy(device);
-	glesRelease(gles);
+	if (egl) gfxEglRelease(egl);
 }
 
 // The frontend has made the context, or made it again, so the GPU renderer starts in it from VRAM as it is.
 static void hwReset(void) {
-	glesFrontend(glProc);
 	char error[256] = "";
 	glScale = scaleOption();
-	host = (struct GpuHost) { glMake, glDrop, NULL, NULL };
-	gles = loadShowGl() ? glesCreateShared(error, sizeof error) : NULL;
-	shared = gles && gpuGlStart(psx, &host, glScale, true, error, sizeof error);
+	host = (struct GfxHost) { glMake, glDrop, NULL, NULL, NULL };
+	egl = loadShowGl() ? gfxEglCreateShared(glProc, error, sizeof error) : NULL;
+	shared = egl && gpuGlStart(psx, &host, glScale, true, error, sizeof error);
 	if (!shared) {
-		glesDestroy(gles);
-		gles = glesCreateContext(error, sizeof error);
-		if (!gles || !gpuGlStart(psx, &host, glScale, false, error, sizeof error)) {
+		gfxEglDestroy(egl);
+		egl = NULL;
+		if (!gpuGlStart(psx, &host, glScale, false, error, sizeof error)) {
 			log_cb(RETRO_LOG_ERROR, "armPSX: OpenGL renderer: %s; the software renderer's picture is shown\n", error);
 			return;
 		}
@@ -978,8 +979,8 @@ static void hwReset(void) {
 
 static void hwDestroy(void) {
 	if (psx) gpuGlStop(psx);
-	glesDestroy(gles);
-	gles = NULL;
+	gfxEglDestroy(egl);
+	egl = NULL;
 	if (showFb) fgl.DeleteFramebuffers(1, &showFb);
 	showFb = 0;
 	shared = false;
@@ -1007,7 +1008,7 @@ static void vulkanReset(void) {
 	}
 	char error[256] = "";
 	glScale = scaleOption();
-	host = (struct GpuHost) { vulkanMake, vulkanDrop, NULL, NULL };
+	host = (struct GfxHost) { vulkanMake, vulkanDrop, NULL, NULL, NULL };
 	// The frontend's device can be used from any thread, so the renderer gets a thread of its own
 	if (!gpuGlStart(psx, &host, glScale, true, error, sizeof error)) {
 		log_cb(RETRO_LOG_ERROR, "armPSX: Vulkan renderer: %s; the software renderer's picture is shown\n", error);
@@ -1595,6 +1596,8 @@ void retro_run(void) {
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled)) enabled = 3;
 	psx->pictureOff = !(enabled & 1);
 	psx->skipAdvice = soundActive && (soundShort || soundFull <= 33);
+	// If the renderer is in the frontend's own GL context, the frontend has drawn in it since the last frame
+	if (psx->gpuGl && !shared && hw.context_type != RETRO_HW_CONTEXT_NONE && hw.context_type != RETRO_HW_CONTEXT_VULKAN) gpuGlRun(psx, glForget, NULL);
 	psxRunFrame(psx);
 	for (unsigned port = 0; port < 8; port++) {
 		const struct Pad* d = sioPlayer(psx, (int) port);

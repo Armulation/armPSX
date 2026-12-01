@@ -17,8 +17,6 @@
 #endif
 #include "psx.h"
 #include "disc.h"
-#include "gfx-gl.h"
-#include "gfx-vulkan.h"
 #include "gles.h"
 #include "glr.h"
 #include "texrep.h"
@@ -314,39 +312,6 @@ static void finishGl(struct Glr* glr, void* arg) {
 	gfxFinish(glrDevice(glr));
 }
 
-// The renderer's device is gfx on psxrun's own EGL context with no window, or on its own Vulkan
-// device (PSXRUN_VALIDATION=1 adds the validation layer and counts its errors). Each frame is
-// flushed, as it would be when a frontend shows it.
-static struct Gles* hostGles;
-
-static void* hostGlProc(const char* name) {
-	return glesProc(hostGles, name);
-}
-
-static void hostLog(void* user, const char* message) {
-	fprintf(stderr, "gfx: %s\n", message);
-}
-
-static GfxDevice* hostMake(void* user, char* error, size_t errorSize) {
-	if (hostGles) {
-		glesUse(hostGles);
-		return gfxGlCreate(&(struct GfxGlOptions) { .getProcAddress = hostGlProc, .log = hostLog }, error, errorSize);
-	}
-	bool validation = getenv("PSXRUN_VALIDATION") && strcmp(getenv("PSXRUN_VALIDATION"), "0");
-	return gfxVkCreate(&(struct GfxVkOptions) { .application = "psxrun", .validation = validation, .log = hostLog }, error, errorSize);
-}
-
-static void hostDrop(void* user, GfxDevice* device) {
-	int errors = hostGles ? gfxGlErrors(device) : gfxVkValidationErrors(device);
-	if (errors) fprintf(stderr, "gfx: %d %s errors\n", errors, hostGles ? "GL" : "validation");
-	gfxDestroy(device);
-	if (hostGles) glesRelease(hostGles);
-}
-
-static void hostFrame(void* user, struct Glr* glr) {
-	gfxFlush(glrDevice(glr));
-}
-
 static void deviceName(struct Glr* glr, void* name) {
 	snprintf(name, 256, "%s", gfxCaps(glrDevice(glr))->renderer);
 }
@@ -513,18 +478,19 @@ int main(int argc, char** argv) {
 	const char* renderer = getenv("PSX_RENDERER");
 	if (renderer && (!strcmp(renderer, "gl") || !strcmp(renderer, "vulkan"))) {
 		char error[256] = "";
-		if (!strcmp(renderer, "gl") && !(hostGles = glesCreateContext(error, sizeof error))) {
-			fprintf(stderr, "GL renderer: %s\n", error);
-			return 1;
-		}
 		// PSXRUN_FETCH=1 or 0: on GPUs that can read what they draw over, blend semi-transparency in the
 		// shader always, or only where the blend unit can't (glrFetch). Unset, it does what suits the API.
 		if (getenv("PSXRUN_FETCH")) glrFetch = atoi(getenv("PSXRUN_FETCH"));
 		// The renderer on a thread of its own unless PSX_GL_THREAD=0
 		bool threaded = !getenv("PSX_GL_THREAD") || strcmp(getenv("PSX_GL_THREAD"), "0");
 		p->softPicture = shots != NULL;
-		if (hostGles && threaded) glesRelease(hostGles);
-		struct GpuHost host = { hostMake, hostDrop, hostFrame, NULL };
+		// The renderer's device is gfx on psxrun's own EGL context with no window, or on its own Vulkan
+		// device (PSXRUN_VALIDATION=1 adds the validation layer and counts its errors). Each frame is
+		// flushed, as it would be when a frontend shows it.
+		static struct GfxOwnHost own;
+		own = (struct GfxOwnHost) { .vulkan = !strcmp(renderer, "vulkan"), .application = "psxrun", .cacheDirectory = getenv("PSXRUN_SHADER_CACHE"),
+			                        .validation = getenv("PSXRUN_VALIDATION") && strcmp(getenv("PSXRUN_VALIDATION"), "0") };
+		struct GfxHost host = gfxOwnHost(&own);
 		if (!gpuGlStart(p, &host, getenv("PSX_SCALE") ? atoi(getenv("PSX_SCALE")) : 1, threaded, error, sizeof error)) {
 			fprintf(stderr, "GPU renderer: %s\n", error);
 			return 1;

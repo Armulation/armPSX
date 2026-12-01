@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "glr.h"
+#include "gfx-gl.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -216,6 +217,11 @@ static void endPass(struct Glr* r) {
 	if (!r->passOpen) return;
 	gfxEndPass(r->device);
 	r->passOpen = false;
+}
+
+void glrForget(struct Glr* r) {
+	endPass(r);
+	if (gfxCaps(r->device)->gl) gfxGlForget(r->device);
 }
 
 static void blendState(struct GfxState* s, int blend) {
