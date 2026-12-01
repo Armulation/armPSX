@@ -88,6 +88,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 #include "psx.h"
 
 static struct Psx* P;
@@ -771,6 +774,15 @@ static void Sweep_WriteVolume(SPU_Sweep* self, int16_t value)
  self->Current = value;
 }
 
+// Clocks a fixed volume (no sweep, which is the usual case) here, and leaves a sweep to Sweep_Clock.
+static INLINE void Sweep_ClockQuick(SPU_Sweep* self)
+{
+ if(!(self->Control & 0x8000))
+  self->Current = (self->Control & 0x7FFF) << 1;
+ else
+  Sweep_Clock(self);
+}
+
 
 //
 // Take care not to trigger SPU IRQ for the next block before its decoding start.
@@ -1099,12 +1111,13 @@ static INLINE uint32_t Get_Reverb_Offset(uint32_t in_offset)
  return(offset);
 }
 
-static int16_t __attribute__((noinline)) RD_RVB2(uint16_t raw_offs, int32_t extra_offs)
+// Inlined into the reverb code, which keeps its offsets in registers
+static INLINE int16_t RD_RVB2(uint16_t raw_offs, int32_t extra_offs)
 {
  return ReadSPURAM(Get_Reverb_Offset((raw_offs << 2) + extra_offs));
 }
 
-static void __attribute__((noinline)) WR_RVB(uint16_t raw_offs, int16_t sample)
+static INLINE void WR_RVB(uint16_t raw_offs, int16_t sample)
 {
  if(SPUControl & 0x80)
   WriteSPURAM(Get_Reverb_Offset(raw_offs << 2), sample);
@@ -1121,8 +1134,21 @@ static INLINE int32_t Reverb4422(const int16_t *src)
 {
  int32_t out = 0;	// 32-bits is adequate(it won't overflow)
 
+#if defined(__ARM_NEON)
+ // De-interleaving loads pick every other sample, and the products are summed in lanes. The reads
+ // end at src[39], which is inside RDSB's doubled half.
+ const int16x8x2_t a = vld2q_s16(src), b = vld2q_s16(src + 16);
+ const int16x4x2_t c = vld2_s16(src + 32);
+ int32x4_t acc = vmull_s16(vget_low_s16(a.val[0]), vld1_s16(ResampTable));
+ acc = vmlal_s16(acc, vget_high_s16(a.val[0]), vld1_s16(ResampTable + 4));
+ acc = vmlal_s16(acc, vget_low_s16(b.val[0]), vld1_s16(ResampTable + 8));
+ acc = vmlal_s16(acc, vget_high_s16(b.val[0]), vld1_s16(ResampTable + 12));
+ acc = vmlal_s16(acc, c.val[0], vld1_s16(ResampTable + 16));
+ out = vaddvq_s32(acc);
+#else
  for(unsigned i = 0; i < 20; i++)
   out += ResampTable[i] * src[i * 2];
+#endif
 
  // Middle non-zero
  out += 0x4000 * src[19];
@@ -1147,8 +1173,15 @@ static INLINE int32_t Reverb2244(const int16_t *src, bool phase)
  {
   out = 0;
 
+#if defined(__ARM_NEON)
+  int32x4_t acc = vmull_s16(vld1_s16(src), vld1_s16(ResampTable));
+  for(unsigned i = 4; i < 20; i += 4)
+   acc = vmlal_s16(acc, vld1_s16(src + i), vld1_s16(ResampTable + i));
+  out = vaddvq_s32(acc);
+#else
   for(unsigned i = 0; i < 20; i++)
    out += ResampTable[i] * src[i];
+#endif
 
   out >>= 14;
 
@@ -1389,10 +1422,23 @@ static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
     const int si = voice->DecodeReadPos;
     const int pi = ((voice->CurPhase & 0xFFF) >> 4);
 
+#if defined(__ARM_NEON)
+    // Load the four samples in one go unless the ring wraps. The sum stays within 32 bits.
+    int16x4_t s4;
+    if(MDFN_LIKELY(si <= 0x1C))
+     s4 = vld1_s16(&voice->DecodeBuffer[si]);
+    else
+    {
+     const int16_t w4[4] = { voice->DecodeBuffer[si], voice->DecodeBuffer[(si + 1) & 0x1F], voice->DecodeBuffer[(si + 2) & 0x1F], voice->DecodeBuffer[(si + 3) & 0x1F] };
+     s4 = vld1_s16(w4);
+    }
+    voice_pvs = vaddvq_s32(vmull_s16(s4, vld1_s16(FIR_Table[pi]))) >> 15;
+#else
     voice_pvs = ((voice->DecodeBuffer[(si + 0) & 0x1F] * FIR_Table[pi][0]) +
 	         (voice->DecodeBuffer[(si + 1) & 0x1F] * FIR_Table[pi][1]) +
 	         (voice->DecodeBuffer[(si + 2) & 0x1F] * FIR_Table[pi][2]) +   
  	         (voice->DecodeBuffer[(si + 3) & 0x1F] * FIR_Table[pi][3])) >> 15;
+#endif
     voice_pvs = (voice_pvs * (int16_t)voice->ADSR.EnvLevel) >> 15;
    }
    voice->PreLRSample = voice_pvs;
@@ -1419,7 +1465,7 @@ static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
 
    // Run sweep
    for(int lr = 0; lr < 2; lr++)
-    Sweep_Clock(&voice->Sweep[lr]);
+    Sweep_ClockQuick(&voice->Sweep[lr]);
 
    // Increment stuff
    if(!voice->DecodePlayDelay)
@@ -1594,7 +1640,7 @@ static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
 
   // Clock global sweep
   for(unsigned lr = 0; lr < 2; lr++)
-   Sweep_Clock(&GlobalSweep[lr]);
+   Sweep_ClockQuick(&GlobalSweep[lr]);
  }
 }
 
