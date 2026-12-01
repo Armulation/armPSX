@@ -139,10 +139,10 @@ static void gpuStart(void) {
 	}
 	GPU_STATUS = 0x00000000;
 	GPU_STATUS = 0x03000001;
-	GPU_STATUS = 0x08000001;
+	GPU_STATUS = REG8(0xbfc7ff50)=='E' ? 0x08000009 : 0x08000001;
 	GPU_STATUS = 0x05000000;
 	GPU_STATUS = 0x06c60260;
-	GPU_STATUS = 0x07040010;
+	GPU_STATUS = REG8(0xbfc7ff50)=='E' ? 0x07045024 : 0x07040010;
 	static const uint32_t setup[6] = { 0xe100042a, 0xe2000000, 0xe3000000, 0xe403bd3f, 0xe5000000, 0xe6000000 };
 	for (int i = 0; i < 6; i++) gp0(&setup[i], 1);
 	gpuDw(640, 0, LOGO_W / 4, TEXTURE_H, (const uint32_t*) logoTexture);

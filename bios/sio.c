@@ -120,11 +120,12 @@ static void highPadUpdate(uint16_t* out, const uint8_t* in) {
 }
 
 uint32_t readPadHigh(void) {
-	if (!highPadBuffer) return 0xffffffff;
-	*highPadBuffer = 0xffffffff;
-	highPadUpdate((uint16_t*) highPadBuffer, highPads[0]);
-	highPadUpdate((uint16_t*) highPadBuffer + 1, highPads[1]);
-	return *highPadBuffer;
+	uint32_t result=0xffffffff;
+	highPadUpdate((uint16_t*)&result,highPads[0]);
+	highPadUpdate((uint16_t*)&result+1,highPads[1]);
+	// PAD_dr really writes to address zero when passed no output pointer.
+	*(volatile uint32_t*)highPadBuffer=result;
+	return result;
 }
 
 // ---- Memory card requests (B0 4Eh/4Fh, B0 4Dh): one per port, run at the next vertical blank
@@ -135,15 +136,19 @@ static uint8_t cardFlags[2] = { CARD_IDLE, CARD_IDLE };
 static int cardDevice[2], cardSector[2], cardLast;
 static uint8_t* cardBuffer[2];
 static bool cardStarted, cardNewAllowed;
+static bool cardPermitNew[2];
 static int cardPort;
 
-int cardTransfer(int port, int device, int op, int sector, uint8_t* buffer, uint8_t* flag) {
+int cardTransfer(int port, int device, int op, int sector, uint8_t* buffer, uint8_t* flag, bool acceptNew) {
 	uint8_t in, sum;
 	select(port);
 	if (!exchange((uint8_t) (0x81 + (device & 0x0f)), &in, true)) goto none;
 	// (the flag comes back with the command)
 	if (!exchange(op == CARD_WRITE ? 'W' : 'R', &in, true)) goto none;
 	*flag = in;
+	cardObserveFlag(device,in);
+	if ((in & 8) && !acceptNew) { deselect(); return -2; }
+	if (op==CARD_INFO) { deselect(); return 1; }
 	if (!exchange(0, &in, true) || in != 0x5a) goto fail;
 	if (!exchange(0, &in, true) || in != 0x5d) goto fail;
 	if (!exchange((uint8_t) (sector >> 8), &in, true)) goto fail;
@@ -193,19 +198,20 @@ static void cardResult(int port, int spec) {
 
 // A port's request, alternating ports each vertical blank as the retail driver does.
 static void cardStep(void) {
+	cardPort ^= 1;
+	int port = cardPort;
+	int op = cardFlags[port];
+	if (op & CARD_IDLE) return;
 	undeliverEvent(0xf0000011, 0x0004);
 	undeliverEvent(0xf0000011, 0x8000);
 	undeliverEvent(0xf0000011, 0x0100);
 	undeliverEvent(0xf0000011, 0x0200);
 	undeliverEvent(0xf0000011, 0x2000);
-	cardPort ^= 1;
-	int port = cardPort;
-	int op = cardFlags[port];
-	if (op & CARD_IDLE) return;
+
 	uint8_t flag = 0;
 	uint8_t scratch[128];
-	int r = cardTransfer(port, cardDevice[port], op == CARD_WRITE ? CARD_WRITE : CARD_READ, op == CARD_INFO ? 0 : cardSector[port],
-	                     op == CARD_INFO ? scratch : cardBuffer[port], &flag);
+	int r = cardTransfer(port, cardDevice[port], op, op == CARD_INFO ? 0 : cardSector[port],
+	                     op == CARD_INFO ? scratch : cardBuffer[port], &flag, cardPermitNew[port]);
 	if (!r) {
 		cardFlags[port] = 0x11;
 		cardLast = port;
@@ -213,22 +219,27 @@ static void cardStep(void) {
 		deliverEvent(0xf0000011, 0x0100);
 		return;
 	}
-	if ((flag & 0x08) && !cardNewAllowed) {
+	if ((flag & 0x08) && !cardPermitNew[port]) {
 		cardResult(port, 0x2000);
 		return;
 	}
-	cardNewAllowed = false;
+	cardPermitNew[port] = false;
 	cardResult(port, r > 0 ? 0x0004 : 0x8000);
 }
 
 static int cardRequest(int device, int op, int sector, uint8_t* buffer) {
+	if ((uint32_t)device & ~0x13u) return 0;
 	int port = (device < 0 ? device + 15 : device) >> 4 & 1;
-	if (!(cardFlags[port] & CARD_IDLE)) return 0;
 	if (sector < 0 || sector >= 0x400) return 0;
+	uint32_t sr=interruptsOff();
+	if (!(cardFlags[port] & CARD_IDLE)) { interruptsBack(sr); return 0; }
+	cardPermitNew[port] = cardNewAllowed;
+	cardNewAllowed = false;
 	cardDevice[port] = device;
 	cardSector[port] = sector;
 	cardBuffer[port] = buffer;
 	cardFlags[port] = (uint8_t) op;
+	interruptsBack(sr);
 	return 1;
 }
 

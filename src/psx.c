@@ -115,6 +115,9 @@ bool psxLoadBios(struct Psx* p, const char* path) {
 }
 
 void psxReset(struct Psx* p) {
+	// Only our replacement ROM uses this marker. Select its browser/intro region
+	// after the disc has established PAL/NTSC, preserving external BIOS bytes.
+	if (!memcmp(p->bios + 0x108, "armPSX open BIOS", 16)) p->bios[0x7ff50] = p->pal ? 'E' : 'A';
 	cpuReset(p);
 	jitFlush(p);
 	GTE_Power();

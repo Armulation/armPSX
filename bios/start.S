@@ -508,3 +508,42 @@ exec:
 	.section .romdata.notices, "a", @progbits
 	.incbin "NOTICE"
 	.byte 0
+
+/* Public API wrappers with documented o32 caller-stack side effects. */
+ .section .text, "ax", @progbits
+ .global biosGpuDw
+biosGpuDw:
+ sw $a1,4($sp)
+ sw $a2,8($sp)
+ sw $a3,12($sp)
+ lw $t0,16($sp)
+ addiu $sp,-32
+ sw $ra,24($sp)
+ sw $t0,16($sp)
+ la $t9,gpuDw
+ jalr $t9
+ nop
+ lw $ra,24($sp)
+ addiu $sp,32
+ jr $ra
+ sw $v0,16($sp)
+ .global biosGpuDma
+biosGpuDma:
+ sw $a1,4($sp)
+ sw $a2,8($sp)
+ sw $a3,12($sp)
+ la $t9,gpuMemToVram
+ jr $t9
+ nop
+ .global biosGp1
+biosGp1:
+ lui $t0,0xbf80
+ jr $ra
+ sw $a0,0x1814($t0)
+ .global biosInitPadHigh
+biosInitPadHigh:
+ sw $a2,8($sp)
+ sw $a3,12($sp)
+ la $t9,initPadHigh
+ jr $t9
+ nop

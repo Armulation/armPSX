@@ -9,6 +9,7 @@
 static struct File files[FILES];
 static struct Device devices[DEVICES];
 int lastError;
+static struct JmpBuf ioAbortBuffer;
 
 static struct File* fileOf(int fd) {
 	if (fd < 0 || fd >= FILES || !files[fd].flags) return NULL;
@@ -17,6 +18,8 @@ static struct File* fileOf(int fd) {
 
 // A path's device ("bu10:NAME" is "bu" with unit 0x10) and what follows its colon.
 static struct Device* parse(const char* path, uint32_t* unit, const char** rest) {
+	if (!path) return NULL;
+	while (*path == ' ') path++;
 	char name[16];
 	int n = 0;
 	while (path[n] && path[n] != ':' && n < 15) n++;
@@ -42,6 +45,7 @@ static int freeFile(void) {
 }
 
 int fileOpen(const char* path, int mode) {
+	if (setjmp(&ioAbortBuffer)) { lastError=EIO; return -1; }
 	int fd = freeFile();
 	if (fd < 0) {
 		lastError = EMFILE;
@@ -68,7 +72,8 @@ int fileOpen(const char* path, int mode) {
 	return fd;
 }
 
-int fileClose(int fd) {
+int fileClose(volatile int fd) {
+	if (setjmp(&ioAbortBuffer)) { lastError=EIO; return -1; }
 	struct File* f = fileOf(fd);
 	if (!f) {
 		lastError = EBADF;
@@ -83,6 +88,7 @@ int fileClose(int fd) {
 }
 
 int fileSeek(int fd, int offset, int whence) {
+	if (setjmp(&ioAbortBuffer)) { lastError=EIO; return -1; }
 	struct File* f = fileOf(fd);
 	if (!f) {
 		lastError = EBADF;
@@ -90,6 +96,7 @@ int fileSeek(int fd, int offset, int whence) {
 	}
 	if (whence == 0) f->offset = (uint32_t) offset;
 	else if (whence == 1) f->offset += (uint32_t) offset;
+	else if (whence == 2) {} // Retail SEEK_END leaves the position unchanged.
 	else {
 		f->error = EINVAL;
 		lastError = EINVAL;
@@ -98,42 +105,50 @@ int fileSeek(int fd, int offset, int whence) {
 	return (int) f->offset;
 }
 
-int fileRead(int fd, void* buffer, int size) {
-	struct File* f = fileOf(fd);
-	// (the mode it was opened with isn't checked: games write files opened for reading)
-	if (!f || !f->device->read) {
-		lastError = EBADF;
-		return -1;
-	}
-	f->buffer = buffer;
-	f->count = (uint32_t) size;
-	int n = f->device->read(f, buffer, size);
-	if (n < 0) lastError = (int) f->error;
-	return n;
+static int fileTransfer(int fd,void* buffer,int size,bool write) {
+ struct File* f=fileOf(fd);
+ if (!f) { lastError=EBADF; return -1; }
+ struct Device* d=f->device;
+ if (size<0) { f->error=lastError=EINVAL; return -1; }
+ cdevscan();
+ f->buffer=buffer; f->count=(uint32_t)size;
+ int n;
+ if (!(d->flags & DEVICE_FS) && d->action) {
+  if (d->flags & DEVICE_BLOCK) {
+   if (!d->blockSize || f->offset % d->blockSize) { f->error=lastError=EINVAL; return -1; }
+   f->count/=d->blockSize;
+  }
+  n=d->action(f,write ? 2 : 1);
+  if (n>0) f->offset+=(uint32_t)n;
+ } else {
+  if (write ? !d->write : !d->read) { f->error=lastError=EBADF; return -1; }
+  n=write ? d->write(f,buffer,size) : d->read(f,buffer,size);
+ }
+ if (n<0) lastError=(int)f->error;
+ return n;
 }
-
-int fileWrite(int fd, void* buffer, int size) {
-	struct File* f = fileOf(fd);
-	if (!f || !f->device->write) {
-		lastError = EBADF;
-		return -1;
-	}
-	f->buffer = buffer;
-	f->count = (uint32_t) size;
-	int n = f->device->write(f, buffer, size);
-	if (n < 0) lastError = (int) f->error;
-	return n;
+int fileRead(int fd,void* buffer,int size) {
+ if (setjmp(&ioAbortBuffer)) { lastError=EIO; return -1; }
+ return fileTransfer(fd,buffer,size,false);
+}
+int fileWrite(int fd,void* buffer,int size) {
+ if (setjmp(&ioAbortBuffer)) { lastError=EIO; return -1; }
+ return fileTransfer(fd,buffer,size,true);
 }
 
 int fileIoctl(int fd, int cmd, int arg) {
+	if (setjmp(&ioAbortBuffer)) { lastError=EIO; return -1; }
 	struct File* f = fileOf(fd);
-	if (!f) return -1;
-	return f->device->ioctl ? f->device->ioctl(f, cmd, arg) : 0;
+	if (!f) { lastError=EBADF; return -1; }
+	if (!f->device->ioctl) { f->error=lastError=EINVAL; return -1; }
+	int r=f->device->ioctl(f,cmd,arg);
+	if (r<0) lastError=(int)f->error;
+	return r;
 }
 
 int fileGetc(int fd) {
 	uint8_t c;
-	return fileRead(fd, &c, 1) == 1 ? c : -1;
+	return fileRead(fd, &c, 1) == 1 ? (int)(int8_t)c : -1;
 }
 
 int filePutc(int c, int fd) {
@@ -156,11 +171,16 @@ int fileLastError(void) {
 
 int fileLastErrorOf(int fd) {
 	struct File* f = fileOf(fd);
-	return f ? (int) f->error : EBADF;
+	if (!f) { lastError=EBADF; return -1; }
+	return (int)f->error;
 }
 
 int fileTest(const char* name) {
-	return 0;
+	if (setjmp(&ioAbortBuffer)) { lastError=EIO; return -1; }
+ uint32_t unit; const char* rest;
+ struct Device* d=parse(name,&unit,&rest);
+ if (!d) { lastError=ENODEV; return -1; }
+ return d->check ? d->check() : 0;
 }
 
 // A "dev:" call that isn't about an open file, on a file control block of its own.
@@ -175,39 +195,56 @@ static struct Device* deviceCall(const char* path, const char** rest) {
 }
 
 int fileErase(const char* path) {
+	if (setjmp(&ioAbortBuffer)) { lastError=EIO; return 0; }
 	const char* rest;
 	struct Device* d = deviceCall(path, &rest);
-	return d && d->erase ? d->erase(&scratch, rest) : 0;
+	int r=d && d->erase ? d->erase(&scratch, rest) : 0;
+	if (!r && d) lastError=scratch.error ? (int)scratch.error : EIO;
+	return r;
 }
 
 int fileUndelete(const char* path) {
+	if (setjmp(&ioAbortBuffer)) { lastError=EIO; return 0; }
 	const char* rest;
 	struct Device* d = deviceCall(path, &rest);
-	return d && d->undelete ? d->undelete(&scratch, rest) : 0;
+	int r=d && d->undelete ? d->undelete(&scratch, rest) : 0;
+	if (!r && d) lastError=scratch.error ? (int)scratch.error : EIO;
+	return r;
 }
 
 int fileFormat(const char* path) {
+	if (setjmp(&ioAbortBuffer)) { lastError=EIO; return 0; }
 	const char* rest;
 	struct Device* d = deviceCall(path, &rest);
-	return d && d->format ? d->format(&scratch) : 0;
+	int r=d && d->format ? d->format(&scratch) : 0;
+	if (!r && d) lastError=scratch.error ? (int)scratch.error : EIO;
+	return r;
 }
 
 int fileChdir(const char* path) {
+	if (setjmp(&ioAbortBuffer)) { lastError=EIO; return 0; }
 	const char* rest;
 	struct Device* d = deviceCall(path, &rest);
-	return d && d->chdir ? d->chdir(&scratch, rest) : 0;
+	int r=d && d->chdir ? d->chdir(&scratch, rest) : 0;
+	if (!r && d) lastError=scratch.error ? (int)scratch.error : EIO;
+	return r;
 }
 
 int fileRename(const char* from, const char* to) {
+	if (setjmp(&ioAbortBuffer)) { lastError=EIO; return 0; }
 	const char *restFrom, *restTo;
 	struct Device* d = deviceCall(from, &restFrom);
 	uint32_t unit;
 	struct Device* e = parse(to, &unit, &restTo);
-	if (!d || d != e || !d->rename) return 0;
+	if (!d || !e) { lastError=ENODEV; return 0; }
+	if (d != e || scratch.deviceId != unit) { lastError=18; return 0; }
+	if (!d->rename) { lastError=EIO; return 0; }
 	static struct File other;
 	other = scratch;
 	other.deviceId = unit;
-	return d->rename(&scratch, restFrom, &other, restTo);
+	int r=d->rename(&scratch, restFrom, &other, restTo);
+	if (!r) lastError=scratch.error ? (int)scratch.error : EIO;
+	return r;
 }
 
 static struct File listing;
@@ -218,7 +255,6 @@ struct DirEntry* fileFirst(const char* pattern, struct DirEntry* out) {
 	struct Device* d = parse(pattern, &listing.deviceId, &rest);
 	listing.device = d;
 	if (!d || !d->firstFile) {
-		lastError = ENODEV;
 		return NULL;
 	}
 	return d->firstFile(&listing, rest, out);
@@ -269,9 +305,13 @@ void printDevices(void) {
 
 // ---- The console: output goes nowhere (an emulator's TTY sees B0 3Dh), input is empty
 
-static int ttyOpen(struct File* f, const char* name, int mode) {
+int ttyOpen(struct File* f, const char* name, int mode) {
+	if (f->deviceId>1) { f->error=6; return -1; }
 	return 0;
 }
+
+int ttyAction(struct File* f,int action) { return 0; }
+int ttyIoctl(struct File* f,int cmd,int arg) { f->error=EINVAL; return -1; }
 
 static int ttyRead(struct File* f, void* buffer, int size) {
 	return 0;
@@ -283,7 +323,8 @@ static int ttyWrite(struct File* f, void* buffer, int size) {
 }
 
 static const struct Device ttyDevice = {
-	"tty", DEVICE_CHAR | DEVICE_CONSOLE, 1, "CONSOLE", NULL, ttyOpen, NULL, NULL, NULL, ttyRead, ttyWrite,
+ .name="tty", .flags=DEVICE_CHAR, .blockSize=1, .desc="CONSOLE",
+ .open=ttyOpen, .read=ttyRead, .write=ttyWrite,
 };
 
 void addDummyTty(void) {
@@ -311,8 +352,22 @@ void ttyPutchar(int c) {
 }
 
 char* ttyGets(char* s) {
-	if (s) *s = 0;
-	return s;
+ if (!s) return NULL;
+ char* p=s;
+ for (;;) {
+  int c=ttyGetchar();
+  if (c<0) { *p=0; return s; }
+  if (c=='\b' || c==127) {
+   if (p>s) { p--; ttyPutchar('\b'); ttyPutchar(' '); ttyPutchar('\b'); }
+   continue;
+  }
+  if (c=='\t') c=' ';
+  if (c=='\r' || c=='\n') { ttyPutchar('\n'); *p=0; return s; }
+  bool quoted=c==0x16;
+  if (quoted) c=ttyGetchar();
+  if ((quoted || (c>=32 && c!=127)) && c>=0 && p<s+125) { *p++=(char)c; ttyPutchar(c); }
+  else ttyPutchar(7);
+ }
 }
 
 void ttyPuts(const char* s) {
@@ -320,11 +375,18 @@ void ttyPuts(const char* s) {
 }
 
 int cdevscan(void) {
+	for (int i=0;i<FILES;i++) if ((files[i].flags & 0x1000) && files[i].device->ioctl) files[i].device->ioctl(&files[i],0x6602,0);
 	return 0;
+}
+
+void ioAbortRaw(int code) {
+	if (ioAbortBuffer.ra) longjmp(&ioAbortBuffer,code ? code : 1);
+	systemError(0x42,code);
 }
 
 void ioAbort(const char* a, const char* b) {
 	printf("ioabort: %s %s\n", a ? a : "", b ? b : "");
+	ioAbortRaw(1);
 }
 
 void setupFiles(void) {

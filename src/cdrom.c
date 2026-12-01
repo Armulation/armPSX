@@ -2683,7 +2683,7 @@ void cdromReset(struct Psx* p) {
  P = p;
  PSX_ResetRand();
  CDC_Init();
- CDC_SetDisc(p->disc == NULL, p->disc, p->region == 'E' ? "SCEE" : p->region == 'I' ? "SCEI" : "SCEA");
+ cdromSetDisc(p, p->disc, p->disc == NULL);
  CDC_Power();
  lastts = p->cycles;
 }
@@ -2709,7 +2709,16 @@ bool cdromDmaCanRead(struct Psx* p) {
 }
 
 void cdromSetDisc(struct Psx* p, struct Disc* disc, bool trayOpen) {
- CDC_SetDisc(trayOpen, disc, p->region == 'E' ? "SCEE" : p->region == 'I' ? "SCEI" : "SCEA");
+ // Audio-only discs must not receive a synthetic PlayStation ID. The BIOS
+ // uses GetID's audio flag to enter its player instead of trying ISO reads.
+ bool data = false;
+ if(disc) {
+  struct Toc info;
+  discToc(disc, &info);
+  for(unsigned i = info.first_track; i <= info.last_track && i <= 99; i++)
+   if(info.tracks[i].valid && (info.tracks[i].control & SUBQ_CTRLF_DATA)) data = true;
+ }
+ CDC_SetDisc(trayOpen, disc, data ? (p->region == 'E' ? "SCEE" : p->region == 'I' ? "SCEI" : "SCEA") : NULL);
 }
 
 // The disc itself (its TOC, ID and whether it's a PlayStation one) stays the one in the drive.

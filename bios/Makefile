@@ -1,10 +1,14 @@
 # armPSX's open BIOS, built with a MIPS (R3000) cross compiler: ./build.sh runs this in a container.
+.DEFAULT_GOAL := armpsx-bios.bin
 CC = mipsel-linux-gnu-gcc
 OBJCOPY = mipsel-linux-gnu-objcopy
-CFLAGS = -march=r3000 -mtune=r3000 -msoft-float -mno-abicalls -fno-pic -G0 -mno-gpopt -Os -std=gnu11 -ffreestanding -fno-pie \
+CFLAGS = -march=r3000 -mtune=r3000 -msoft-float -mno-abicalls -fno-pic -G0 -mno-gpopt -mlong-calls -Os -std=gnu11 -ffreestanding -fno-pie \
 	-fno-builtin -fno-stack-protector -fno-strict-aliasing -fno-delete-null-pointer-checks -Wall -Wextra -Wno-unused-parameter
-SOURCES = start.S kernel.c libc.c file.c cdrom.c sio.c card.c exec.c gpu.c boot.c intro.c patches.c kanji.c font.S
+SOURCES = start.S kernel.c libc.c xprintf.c compatibility.c file.c cdasync.c cdrom.c sio.c card.c exec.c gpu.c shell.c boot.c intro.c patches.c kanji.c font.S
 OBJECTS = $(patsubst %,out/%.o,$(SOURCES))
+
+# Compiler flags and RAM/ROM section placement are part of every object.
+$(OBJECTS): Makefile
 
 armpsx-bios.bin: out/bios.elf
 	$(OBJCOPY) -O binary --gap-fill 0 $< $@
@@ -24,12 +28,6 @@ out/%.o: % kernel.h
 	@mkdir -p out
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# Cold card allocation/formatting code lives in ROM to keep kernel RAM below
-# 0xdf80. Calls across the RAM/ROM boundary need full addresses on R3000.
-out/card.c.o: card.c kernel.h
-	@mkdir -p out
-	$(CC) $(CFLAGS) -mlong-calls -c $< -o $@
-
 # Booting runs once, from the ROM (calling the kernel in RAM from there)
 out/boot.c.o: boot.c kernel.h
 	@mkdir -p out
@@ -43,3 +41,11 @@ out/intro.c.o: intro.c intro/data.h kernel.h
 
 clean:
 	rm -f out/*.o out/bios.elf armpsx-bios.bin
+
+# API compatibility and device implementations need no writable code.
+out/xprintf.c.o out/shell.c.o out/compatibility.c.o out/cdasync.c.o out/cdrom.c.o out/file.c.o out/card.c.o: out/%.o: % kernel.h
+	@mkdir -p out
+	$(CC) $(CFLAGS) -c $< -o $@.tmp
+	$(OBJCOPY) --rename-section .text=.romtext.services --rename-section .rodata=.romdata.services --rename-section .rodata.str1.4=.romdata.services.str $@.tmp $@
+
+out/shell.c.o: shell-font.h

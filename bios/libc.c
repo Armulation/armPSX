@@ -59,7 +59,7 @@ int memcmp(const void* a, const void* b, size_t n) {
 
 void* memchr(const void* p, int c, size_t n) {
 	const uint8_t* s = p;
-	if ((int) n <= 0) return NULL;
+	if (!p || (int) n <= 0) return NULL;
 	for (size_t i = 0; i < n; i++) {
 		if (s[i] == (uint8_t) c) return (void*) (s + i);
 	}
@@ -192,10 +192,12 @@ char* strtok(char* s, const char* set) {
 }
 
 int toupper(int c) {
+	c &= 0xff;
 	return c >= 'a' && c <= 'z' ? c - 32 : c;
 }
 
 int tolower(int c) {
+	c &= 0xff;
 	return c >= 'A' && c <= 'Z' ? c + 32 : c;
 }
 
@@ -204,6 +206,7 @@ static int isspace(int c) {
 }
 
 int todigit(int c) {
+	c &= 0xff;
 	if (c >= '0' && c <= '9') return c - '0';
 	c = tolower(c);
 	if (c >= 'a' && c <= 'z') return c - 'a' + 10;
@@ -305,61 +308,16 @@ int dummy(void) {
 static void putChar(int c) {
 	register int a0 __asm__("a0") = c;
 	register int t1 __asm__("t1") = 0x3d;
-	__asm__ volatile("la $t2, 0xb0\n\tjalr $t2\n\tnop" : "+r"(a0), "+r"(t1) : : "t0", "t2", "v0", "v1", "a1", "a2", "a3", "ra", "memory");
+	__asm__ volatile("la $t2, 0xb0\n\tjalr $t2\n\tnop" : "+r"(a0), "+r"(t1) : : "t0", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "v0", "v1", "a1", "a2", "a3", "ra", "hi", "lo", "memory");
 }
 
-static void putNumber(uint32_t v, unsigned base, int width, bool zero, bool negative, bool upper) {
-	char digits[12];
-	int n = 0;
-	do {
-		uint32_t d = v % base;
-		digits[n++] = (char) (d < 10 ? '0' + d : (upper ? 'A' : 'a') + d - 10);
-		v /= base;
-	} while (v);
-	if (negative) {
-		if (zero) putChar('-');
-		width--;
-	}
-	for (int i = n; i < width; i++) putChar(zero ? '0' : ' ');
-	if (negative && !zero) putChar('-');
-	while (n) putChar(digits[--n]);
+int biosVprintf(void (*emit)(const char*,int,void*),void*,const char*,va_list);
+static void printChunk(const char* text,int length,void* context) {
+ while (length-->0) putChar((uint8_t)*text++);
 }
-
-int printf(const char* format, ...) {
-	va_list args;
-	va_start(args, format);
-	for (const char* f = format; f && *f; f++) {
-		if (*f != '%') {
-			putChar(*f);
-			continue;
-		}
-		f++;
-		bool zero = *f == '0';
-		int width = 0;
-		while (*f >= '0' && *f <= '9') width = width * 10 + (*f++ - '0');
-		while (*f == 'l' || *f == 'h') f++;
-		switch (*f) {
-		case 'd':
-		case 'i': {
-			int v = va_arg(args, int);
-			putNumber(v < 0 ? (uint32_t) -v : (uint32_t) v, 10, width, zero, v < 0, false);
-			break;
-		}
-		case 'u': putNumber(va_arg(args, uint32_t), 10, width, zero, false, false); break;
-		case 'x': putNumber(va_arg(args, uint32_t), 16, width, zero, false, false); break;
-		case 'X': putNumber(va_arg(args, uint32_t), 16, width, zero, false, true); break;
-		case 'p': putNumber(va_arg(args, uint32_t), 16, 8, true, false, false); break;
-		case 'c': putChar(va_arg(args, int)); break;
-		case 's': {
-			const char* s = va_arg(args, const char*);
-			for (int n = (int) strlen(s); n < width; n++) putChar(' ');
-			while (s && *s) putChar(*s++);
-			break;
-		}
-		case 0: f--; break;
-		default: putChar(*f); break;
-		}
-	}
-	va_end(args);
-	return 0;
+int printf(const char* format,...) {
+ if (!format) return 0;
+ va_list args; va_start(args,format);
+ int count=biosVprintf(printChunk,NULL,format,args);
+ va_end(args); return count;
 }

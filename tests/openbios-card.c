@@ -15,6 +15,8 @@
 static unsigned checks;
 static const uint32_t entry = 0x80010000, mailbox = 0x001ef000, dataAt = 0x001d0000;
 static bool cutFinalWrite;
+static int badWriteSector=-1;
+static bool injectOtherDma, injectedOtherDma;
 
 static int call(struct Psx* p, unsigned table, unsigned function, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
 	uint32_t zero = 0;
@@ -33,6 +35,8 @@ static int call(struct Psx* p, unsigned table, unsigned function, uint32_t a, ui
 			p->sio.card[0].present = false;
 			cutFinalWrite = false;
 		}
+  struct Memcard* card=&p->sio.card[0];
+  if (badWriteSector>=0 && card->command=='W' && card->address==(uint32_t)badWriteSector && card->phase==2177) card->writeXor=card->xor^0xff;
 		uint32_t marker;
 		memcpy(&marker, p->ram + mailbox + 4, 4);
 		if (marker == 0xaced0000 && (p->cpu.pc == entry + 16 || p->cpu.pc == entry + 20)) {
@@ -83,7 +87,18 @@ static uint32_t string(struct Psx* p, const char* s) {
 
 
 static void idle(struct Psx* p, int frames) {
-	for (int i = 0; i < frames; i++) psxRunFrame(p);
+	for (int i = 0; i < frames; i++) {
+  if (badWriteSector<0 && !injectOtherDma) psxRunFrame(p);
+  else {
+   int64_t end=p->cycles+CPU_HZ/60;
+   while (p->cycles<end) {
+    cpuRun(p,p->cycles+128);
+    struct Memcard* card=&p->sio.card[0];
+    if (card->command=='W' && card->address==(uint32_t)badWriteSector && card->phase==2177) card->writeXor=card->xor^0xff;
+    if (injectOtherDma && !injectedOtherDma && (p->dma.dicr & (1u<<27))) { p->dma.dicr|=(1u<<26)|(1u<<18); p->iStat|=8; injectedOtherDma=true; }
+   }
+  }
+ }
 	int64_t until = p->cycles + CPU_HZ;
 	while (p->cpu.pc != entry + 16 && p->cpu.pc != entry + 20 && p->cycles < until) cpuRun(p, p->cycles + 128);
 	CHECK(p->cpu.pc == entry + 16 || p->cpu.pc == entry + 20, "return to generated idle loop after interrupts");
@@ -224,6 +239,13 @@ static void damagedChain(struct Psx* p) {
 }
 
 
+static uint32_t word(struct Psx* p, unsigned at);
+static void isoRecord(uint8_t* r, uint32_t lba, uint32_t size, int flags, const char* name) {
+ int n=(int)strlen(name); memset(r,0,34+n); r[0]=(uint8_t)((33+n+1)&~1);
+ memcpy(r+2,&lba,4); memcpy(r+10,&size,4); r[25]=(uint8_t)flags; r[28]=1; r[32]=(uint8_t)n; memcpy(r+33,name,n);
+ if (!strcmp(name,".") || !strcmp(name,"..")) { r[0]=34; r[32]=1; r[33]=name[1] ? 1 : 0; }
+}
+
 static void cdReads(struct Psx* p) {
 	char folder[] = "/tmp/armpsx-bios-cd-XXXXXX";
 	CHECK(mkdtemp(folder), "create generated disc folder");
@@ -235,13 +257,23 @@ static void cdReads(struct Psx* p) {
 	for (uint32_t sector = 0; sector < 450; sector++) {
 		memcpy(bytes, &sector, 4);
 		for (unsigned i = 4; i < sizeof bytes; i++) bytes[i] = (uint8_t) (sector + i);
-		CHECK(fwrite(bytes, 1, sizeof bytes, f) == sizeof bytes, "write generated disc sector");
+		if (sector==16) {
+ memset(bytes,0,sizeof bytes); bytes[0]=1; memcpy(bytes+1,"CD001",5); bytes[6]=1;
+ isoRecord(bytes+156,18,2048,2,".");
+ }
+ if (sector==18) {
+ memset(bytes,0,sizeof bytes);
+ isoRecord(bytes,18,2048,2,"."); isoRecord(bytes+34,18,2048,2,"..");
+ isoRecord(bytes+68,40,4096,0,"TEST.BIN;1"); isoRecord(bytes+112,42,2048,0,"OTHER.BIN;1");
+ }
+ CHECK(fwrite(bytes, 1, sizeof bytes, f) == sizeof bytes, "write generated disc sector");
 	}
 	fclose(f); f = fopen(cue, "w"); CHECK(f, "create generated cue");
 	fputs("FILE \"test.bin\" BINARY\n TRACK 01 MODE1/2048\n INDEX 01 00:00:00\n", f); fclose(f);
 	struct Disc* disc = discOpen(cue); CHECK(disc, "open generated disc");
 	p->disc = disc; p->cdReadSpeed = 16; p->cdSeekSpeed = 0;
 	cdromSetDisc(p, disc, false); idle(p, 80);
+ CHECK(call(p,0xa0,0x54,0,0,0,0)==1,"initialize BIOS CD driver on generated disc");
 	CHECK(call(p, 0xa0, 0xa5, 8, 20, 0x80000000 | dataAt, 0) == 8, "open BIOS reads multiple sectors at 16x with Instant seeking");
 	for (unsigned sector = 20; sector < 28; sector++) {
 		uint8_t* got = p->ram + dataAt + (sector - 20) * 2048;
@@ -257,21 +289,434 @@ static void cdReads(struct Psx* p) {
 		CHECK(number == sector, "large accelerated read retains sector order");
 		for (unsigned i = 4; i < sizeof bytes; i++) CHECK(got[i] == (uint8_t) (sector + i), "large accelerated read retains data");
 	}
-	const unsigned locations[] = { 16, 42, 15, 128, 20, 449 };
+	const unsigned locations[] = { 17, 42, 15, 128, 20, 449 };
 	for (unsigned at = 0; at < sizeof locations / sizeof *locations; at++) {
 		unsigned target = locations[at];
 		CHECK(call(p, 0xa0, 0xa5, 1, target, 0x80000000 | dataAt, 0) == 1, "repeated single-sector reads finish Pause before the next command");
 		uint32_t number; memcpy(&number, p->ram + dataAt, 4);
 		CHECK(number == target, "repeated seek/read/pause retains requested sector");
 	}
+
+ CHECK(call(p,0xa0,0xa4,string(p,"cdrom:\\TEST.BIN;1"),0,0,0)==40,"CdGetLbn resolves ISO extent");
+ CHECK(call(p,0xa0,0xa4,string(p,"cdrom:\\MISSING.BIN;1"),0,0,0)==-1,"CdGetLbn missing file returns deterministic error");
+ uint32_t out=0x80000000|(dataAt+128);
+ CHECK(call(p,0xb0,0x42,string(p,"cdrom:*.BIN;1"),out,0,0)==(int)out,"list ISO files");
+ int fd=call(p,0xb0,0x32,string(p,"cdrom:TEST.BIN;1"),1,0,0);
+ CHECK(fd>=0,"open ISO file during listing");
+ CHECK(call(p,0xb0,0x34,fd,0x80100000,1,0)==-1 && call(p,0xb0,0x54,0,0,0,0)==22,"CD file read enforces 2048-byte alignment");
+ CHECK(call(p,0xb0,0x35,fd,0x80100000,2048,0)==0,"CD file writes return zero");
+ CHECK(call(p,0xb0,0x34,fd,0x80100000,2048,0)==2048,"read file between directory entries");
+ int nextResult=call(p,0xb0,0x43,out,0,0,0);
+ CHECK(nextResult==(int)out && !strcmp((char*)p->ram+dataAt+128,"OTHER.BIN;1"),"directory iterator survives shared sector buffer use");
+ call(p,0xb0,0x36,fd,0,0,0);
+ uint32_t done=event(p,0xf0000003,0x20), dma=event(p,0xf0000003,0x10);
+ uint32_t statusAt=0x80000000|(dataAt+256);
+ memset(p->ram+dataAt+256,0xff,4);
+ CHECK(call(p,0xa0,0x7c,statusAt,0,0,0)==1,"queue asynchronous GetStatus");
+ idle(p,2); CHECK(testEvent(p,done),"async GetStatus completes through IRQ event");
+ CHECK(p->ram[dataAt+256]!=255,"async GetStatus writes response byte");
+ CHECK(call(p,0xa0,0xa6,0,0,0,0)==p->ram[dataAt+256],"blocking CdGetStatus returns byte without pointer argument");
+ // 2048-byte ReadN and ReadS, plus both documented raw DMA sizes.
+ const unsigned modes[]={0x80,0x180,0xa0,0x90};
+ for (unsigned i=0;i<4;i++) {
+  p->ram[dataAt+256]=0; p->ram[dataAt+257]=2; p->ram[dataAt+258]=0x20;
+  CHECK(call(p,0xa0,0x78,statusAt,0,0,0)==1,"queue asynchronous seek");
+  CHECK(call(p,0xa0,0x81,0x80,0,0,0)==0,"busy async engine rejects overlapping command");
+  idle(p,6); CHECK(testEvent(p,done),"seek completion event");
+  memset(p->ram+0x100000,0xcc,12000);
+  int64_t before=p->cycles;
+  CHECK(call(p,0xa0,0x7e,4,0x80100000,modes[i],0)==1,"queue asynchronous sector DMA");
+  CHECK(p->cycles-before<CPU_HZ/100,"async read returns before disk transfer");
+  idle(p,20); CHECK(testEvent(p,done),"asynchronous read completes");
+  CHECK(testEvent(p,dma),"final DMA delivers transfer event");
+  unsigned size=modes[i]&0x10 ? 2328 : modes[i]&0x20 ? 2340 : 2048;
+  CHECK(p->ram[0x100000+4*size]==0xcc,"DMA respects documented sector size");
+  if (size==2048) for (unsigned j=0;j<4;j++) CHECK(word(p,0x100000+j*size)==20+j,"asynchronous DMA payload stays in sector order");
+ }
+
+
+ const uint32_t dmaCallback[]={0x3c08bf80,0x8d0910f4,0,0x00094a00,0x00094a02,0x3c0a0400,0x012a4825,0xad0910f4,0x3c08801d,0x24090001,0xad090700,0x03e00008,0};
+ memcpy(p->ram+0x11200,dmaCallback,sizeof dmaCallback); jitFlush(p);
+ uint32_t other=call(p,0xb0,8,0xf0000004,0x1000,0x1000,0x80011200); CHECK(other!=UINT32_MAX,"open shared DMA callback"); call(p,0xb0,0xc,other,0,0,0);
+ call(p,0xc0,0xd,3,1,0,0);
+ p->ram[dataAt+256]=0; p->ram[dataAt+257]=2; p->ram[dataAt+258]=0x20;
+ CHECK(call(p,0xa0,0x78,statusAt,0,0,0)==1,"seek before simultaneous DMA fixture"); idle(p,6); testEvent(p,done);
+ CHECK(call(p,0xa0,0x7e,2,0x80100000,0x80,0)==1,"start simultaneous DMA fixture");
+ injectOtherDma=true; injectedOtherDma=false; idle(p,20); injectOtherDma=false;
+ CHECK(injectedOtherDma && word(p,dataAt+1792)==1,"other DMA callback runs when CD and GPU interrupts are pending together");
+ CHECK(testEvent(p,dma) && testEvent(p,done),"CD transfer also completes with shared DMA interrupt");
+ call(p,0xb0,9,other,0,0,0); call(p,0xc0,0xd,3,0,0,0);
+ uint32_t errors=event(p,0xf0000003,0x8000);
+ p->ram[dataAt+256]=0; p->ram[dataAt+257]=0x99; p->ram[dataAt+258]=0;
+ CHECK(call(p,0xa0,0x78,statusAt,0,0,0)==1,"queue malformed-location error fixture");
+ idle(p,60); CHECK(testEvent(p,errors),"invalid CD location delivers error event");
+ call(p,0xa0,0x94,statusAt,statusAt+1,0,0);
+ uint8_t savedError=p->ram[dataAt+257]; CHECK(savedError!=0,"CD INT5 error response is retained");
+ CHECK(call(p,0xa0,0xa6,0,0,0,0)>=0,"status succeeds after failed asynchronous request");
+ call(p,0xa0,0x94,statusAt,statusAt+1,0,0);
+ CHECK(p->ram[dataAt+257]==savedError,"successful status does not erase last INT5 error");
+ uint32_t oldMask=p->iMask; p->iMask=0;
+ p->dma.dicr=0x84840000; p->iStat|=8;
+ // Enable DMA only while calling its verifier without letting the CPU take IRQs.
+ uint32_t oldSR=p->cpu.sr; p->cpu.sr&=~0x401; p->iMask=8;
+ CHECK(call(p,0xa0,0x91,0,0,0,0)==0,"BIOS DMA verifier ignores another channel's pending interrupt");
+ CHECK(p->dma.dicr & (1u<<26),"unrelated DMA pending flag remains set");
+ p->iStat&=~8; p->iMask=oldMask; p->cpu.sr=oldSR;
+ CHECK(call(p,0xa0,0x9e,0,0,0,0)==1 && call(p,0xa0,0x9e,0,1,0,0)==0,"CD IRQ auto-abort returns previous setting");
+ CHECK(call(p,0xa0,0x9e,99,1,0,0)==0,"invalid auto-abort index cannot write BIOS memory");
+
+ // A second generated ISO moves the root and file extents. Opening the lid
+ // must invalidate old handles and cached directory locations.
+ int oldFd=call(p,0xb0,0x32,string(p,"cdrom:TEST.BIN;1"),1,0,0); CHECK(oldFd>=0,"open first-disc handle for swap fixture");
+ char bin2[256],cue2[256]; snprintf(bin2,sizeof bin2,"%s/second.bin",folder); snprintf(cue2,sizeof cue2,"%s/second.cue",folder);
+ FILE* source=fopen(bin,"rb"); f=fopen(bin2,"wb"); CHECK(source && f,"create second generated ISO");
+ for (unsigned sector=0;sector<450;sector++) {
+  CHECK(fread(bytes,1,2048,source)==2048,"read first generated ISO sector");
+  if (sector==16) isoRecord(bytes+156,19,2048,2,".");
+  if (sector==19) { memset(bytes,0,2048); isoRecord(bytes,19,2048,2,"."); isoRecord(bytes+34,19,2048,2,".."); isoRecord(bytes+68,50,2048,0,"TEST.BIN;1"); }
+  CHECK(fwrite(bytes,1,2048,f)==2048,"write second generated ISO sector");
+ }
+ fclose(source); fclose(f); f=fopen(cue2,"w"); CHECK(f,"create second cue");
+ fputs("FILE \"second.bin\" BINARY\n TRACK 01 MODE1/2048\n INDEX 01 00:00:00\n",f); fclose(f);
+ struct Disc* second=discOpen(cue2); CHECK(second,"open second generated ISO");
+ cdromSetDisc(p,NULL,true); p->disc=NULL; idle(p,5);
+ CHECK(call(p,0xa0,0xa6,0,0,0,0)>=0,"observe door-open status");
+ cdromSetDisc(p,second,false); p->disc=second; idle(p,80);
+ CHECK(call(p,0xb0,0x34,oldFd,0x80100000,2048,0)==-1,"old file handle rejects replacement disc");
+ CHECK(call(p,0xb0,0x40,string(p,"cdrom:\\"),0,0,0)==1,"chdir reloads replacement disc directory");
+ CHECK(call(p,0xa0,0xa4,string(p,"cdrom:TEST.BIN;1"),0,0,0)==50,"CdGetLbn resolves replacement extent");
+ int newFd=call(p,0xb0,0x32,string(p,"cdrom:TEST.BIN;1"),1,0,0); CHECK(newFd>=0,"open replacement disc file");
+ CHECK(call(p,0xb0,0x34,newFd,0x80100000,2048,0)==2048 && word(p,0x100000)==50,"replacement disc file reads correct payload");
+ call(p,0xb0,0x36,oldFd,0,0,0); call(p,0xb0,0x36,newFd,0,0,0);
+ cdromSetDisc(p,NULL,true); p->disc=NULL; discClose(second); unlink(bin2); unlink(cue2);
 	cdromSetDisc(p, NULL, true); p->disc = NULL; discClose(disc);
 	unlink(bin); unlink(cue); rmdir(folder);
+}
+
+
+static uint32_t word(struct Psx* p, unsigned at) { uint32_t v; memcpy(&v,p->ram+at,4); return v; }
+static void fixCheck(uint8_t* b) { b[127]=0; for (int i=0;i<127;i++) b[127]^=b[i]; }
+
+static void browserPress(struct Psx* p,uint16_t button) {
+ p->sio.pad[0].buttons=button; for (int i=0;i<4;i++) psxRunFrame(p);
+ p->sio.pad[0].buttons=0; for (int i=0;i<60;i++) psxRunFrame(p);
+}
+static void browserTest(struct Psx* p) {
+ int fd=call(p,0xb0,0x32,string(p,"bu00:BROWSER"),0x10203,0,0);
+ CHECK(fd>=0,"create browser fixture save");
+ memset(p->ram+dataAt+128,0x9a,128);
+ CHECK(call(p,0xb0,0x35,fd,0x80000000|(dataAt+128),128,0)==128,"write browser fixture data");
+ call(p,0xb0,0x36,fd,0,0,0);
+ psxReset(p); for (int i=0;i<650;i++) psxRunFrame(p);
+ browserPress(p,0x4000); browserPress(p,0x4000); browserPress(p,0x4000);
+ for (int i=0;i<100;i++) psxRunFrame(p);
+ if (p->sio.card[1].data[128]!=0x51) {
+  static uint32_t pixels[576*768]; int w,h; gpuDisplay(p,pixels,&w,&h); FILE* shot=fopen("/tmp/armpsx-browser-failure.ppm","wb");
+  if (shot) { fprintf(shot,"P6\n%d %d\n255\n",w,h); for (int i=0;i<w*h;i++) { uint8_t c[]={pixels[i]>>16,pixels[i]>>8,pixels[i]}; fwrite(c,1,3,shot); } fclose(shot); }
+ }
+ CHECK(p->sio.card[1].data[128]==0x51 && !strcmp((char*)p->sio.card[1].data+138,"BROWSER"),"browser copies selected save to other card");
+ CHECK(p->sio.card[1].data[8192]==0x9a,"browser copy preserves save payload");
+ browserPress(p,0x4000); browserPress(p,0x1000); browserPress(p,0x2000);
+ CHECK(p->sio.card[0].data[128]==0x51,"browser cancel preserves save");
+ browserPress(p,0x4000); browserPress(p,0x1000); browserPress(p,0x4000);
+ CHECK(p->sio.card[0].data[128]==0xa1 && p->sio.card[1].data[128]==0x51,"browser delete affects only selected card after confirmation");
+ browserPress(p,1); browserPress(p,0x4000);
+ CHECK(p->sio.card[0].data[128]==0x51,"browser recovers selected deleted save");
+ browserPress(p,8); browserPress(p,0x2000);
+ CHECK(p->sio.card[0].data[128]==0x51,"browser cancelled format preserves saves");
+ browserPress(p,8); browserPress(p,0x4000);
+ CHECK(p->sio.card[0].data[128]==0xa0 && p->sio.card[0].data[0]=='M',"browser confirmed format writes valid card filesystem");
+}
+
+
+static uint8_t controllerStatus(struct Psx* p) {
+ uint16_t mask=p->iMask; p->iMask=0;
+ busWrite8(p,0x1f801800,1); busWrite8(p,0x1f801803,0x1f);
+ busWrite8(p,0x1f801800,0); busWrite8(p,0x1f801801,1);
+ int64_t end=p->cycles+CPU_HZ;
+ int kind=0;
+ while (p->cycles<end) {
+  cpuRun(p,p->cycles+128); busWrite8(p,0x1f801800,1);
+  kind=busRead8(p,0x1f801803)&7; if (kind) break;
+ }
+ CHECK(kind==3,"generated audio disc answers GetStat");
+ uint8_t status=busRead8(p,0x1f801801);
+ busWrite8(p,0x1f801803,0x1f); busWrite16(p,0x1f801070,(uint16_t)~4u); p->iMask=mask;
+ return status;
+}
+static void browserAudio(struct Psx* p) {
+ char folder[]="/tmp/armpsx-audio-XXXXXX"; CHECK(mkdtemp(folder),"create generated audio folder");
+ char bin[256],cue[256]; snprintf(bin,sizeof bin,"%s/audio.bin",folder); snprintf(cue,sizeof cue,"%s/audio.cue",folder);
+ FILE* f=fopen(bin,"wb"); CHECK(f,"create procedural audio image");
+ int16_t pcm[1176]; for (unsigned i=0;i<1176;i++) pcm[i]=(int16_t)((i%64)<32 ? 1000 : -1000);
+ for (int i=0;i<1200;i++) CHECK(fwrite(pcm,1,sizeof pcm,f)==sizeof pcm,"write procedural audio sector");
+ fclose(f); f=fopen(cue,"w"); CHECK(f,"create audio cue");
+ fputs("FILE \"audio.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n TRACK 02 AUDIO\n INDEX 01 00:08:00\n",f); fclose(f);
+ struct Disc* disc=discOpen(cue); CHECK(disc,"open generated audio disc"); p->disc=disc; cdromSetDisc(p,disc,false); psxReset(p);
+ for (int i=0;i<1500;i++) psxRunFrame(p);
+
+ browserPress(p,0x40); browserPress(p,0x40); browserPress(p,0x4000); browserPress(p,0x4000);
+ uint8_t playStatus=controllerStatus(p);
+ CHECK(playStatus&0x80,"browser Play starts CD-DA");
+ browserPress(p,8); CHECK(!(controllerStatus(p)&0x80),"browser Pause stops CD-DA playback");
+ browserPress(p,0x20); browserPress(p,0x4000); CHECK(controllerStatus(p)&0x80,"browser track selection plays second audio track");
+ browserPress(p,0x1000); CHECK(!(controllerStatus(p)&0x82),"browser Stop stops the audio drive motor");
+ cdromSetDisc(p,NULL,true); p->disc=NULL; discClose(disc); unlink(bin); unlink(cue); rmdir(folder);
+}
+
+static void devices(struct Psx* p) {
+ const uint32_t noOp[]={0x03e00008,0x00001021};
+ const uint32_t action[]={0x8c880008,0x2409007f,0xa1090000,0x8c82000c,0x03e00008,0};
+ const uint32_t abortAction[]={0x24040001,0x240900b2,0x08000028,0};
+ memcpy(p->ram+0x11000,noOp,sizeof noOp); memcpy(p->ram+0x11020,action,sizeof action); memcpy(p->ram+0x11060,abortAction,sizeof abortAction);
+ uint32_t dev[20]={0x80012100,1,1,0x80012100,0x80011000,0x80011000,0x80011020,0x80011000};
+ memcpy(p->ram+0x12000,dev,sizeof dev); strcpy((char*)p->ram+0x12100,"test");
+ CHECK(call(p,0xb0,0x47,0x80012000,0,0,0)==1,"AddDrv installs generated character device");
+ int fd=call(p,0xb0,0x32,string(p,"test:"),3,0,0); CHECK(fd>=0,"open custom action-based device");
+ CHECK(call(p,0xb0,0x34,fd,0x80000000|(dataAt+128),4,0)==4 && p->ram[dataAt+128]==127,"non-filesystem read uses DCB action callback");
+ CHECK(call(p,0xb0,0x33,fd,123,2,0)==4,"retail SEEK_END leaves position unchanged");
+ CHECK(call(p,0xb0,0x3a,fd,0,0,0)==127,"getc returns generated device byte");
+ CHECK(call(p,0xb0,0x3b,'Q',fd,0,0)==1,"putc returns number of bytes written");
+ // A second device uses _ioabort_raw inside its action callback.
+ dev[0]=dev[3]=0x80012120; dev[6]=0x80011060;
+ memcpy(p->ram+0x12000,dev,sizeof dev); strcpy((char*)p->ram+0x12120,"abort");
+ CHECK(call(p,0xb0,0x47,0x80012000,0,0,0)==1,"install aborting device");
+ fd=call(p,0xb0,0x32,string(p,"abort:"),1,0,0); CHECK(fd>=0,"open aborting device");
+ CHECK(call(p,0xb0,0x34,fd,0x80000000|(dataAt+128),4,0)==-1,"I/O abort longjmps to active file-operation recovery");
+ CHECK(call(p,0xb0,0x54,0,0,0,0)==16,"I/O abort reports documented general error");
+}
+static void recovery(struct Psx* p) {
+ int fd=call(p,0xb0,0x32,string(p,"bu00:RECOVER"),0x20203,0,0);
+ CHECK(fd>=0,"create two-block recovery fixture");
+ memset(p->ram+dataAt+128,0x6b,256);
+ CHECK(call(p,0xb0,0x35,fd,0x80000000|(dataAt+128),256,0)==256,"write recovery payload");
+ call(p,0xb0,0x36,fd,0,0,0);
+ CHECK(call(p,0xb0,0x45,string(p,"bu00:RECOVER"),0,0,0)==1,"delete recovery fixture");
+ CHECK(call(p,0xb0,0x32,string(p,"bu00:RECOVER"),1,0,0)==-1,"deleted file is hidden");
+ call(p,0xc0,0x1a,1,0,0,0);
+ CHECK(call(p,0xb0,0x42,string(p,"bu00:*"),0x80000000|(dataAt+128),0,0)!=0,"deleted-file find mode exposes erased save");
+ call(p,0xc0,0x1a,0,0,0,0);
+ CHECK(call(p,0xb0,0x46,string(p,"bu00:RECOVER"),0,0,0)==1,"undelete intact multi-block chain");
+ fd=call(p,0xb0,0x32,string(p,"bu00:RECOVER"),1,0,0);
+ CHECK(fd>=0,"recovered save opens");
+ memset(p->ram+dataAt+128,0,256);
+ CHECK(call(p,0xb0,0x34,fd,0x80000000|(dataAt+128),256,0)==256,"read recovered payload");
+ CHECK(p->ram[dataAt+128]==0x6b && p->ram[dataAt+383]==0x6b,"undelete preserves payload bytes");
+ call(p,0xb0,0x36,fd,0,0,0);
+ CHECK(call(p,0xb0,0x46,string(p,"bu00:RECOVER"),0,0,0)==0,"undelete refuses existing live file");
+ CHECK(call(p,0xb0,0x54,0,0,0,0)==17,"undelete reports file-exists errno");
+ call(p,0xb0,0x45,string(p,"bu00:RECOVER"),0,0,0);
+ fd=call(p,0xb0,0x32,string(p,"bu00:REUSED"),0x10203,0,0);
+ CHECK(fd>=0,"reuse a deleted block");
+ CHECK(call(p,0xb0,0x46,string(p,"bu00:RECOVER"),0,0,0)==0,"partly reused deleted chain cannot be recovered");
+}
+static void remapping(struct Psx* p) {
+ uint8_t* card=p->sio.card[0].data;
+ uint8_t* dir=card+128; memset(dir,0,128); dir[0]=0x51; dir[5]=0x20; dir[8]=dir[9]=255;
+ strcpy((char*)dir+10,"REMAPPED"); fixCheck(dir);
+ memcpy(card+36*128,dir,128); memset(dir,0xcc,128);
+ uint8_t* map=card+16*128; memset(map,0,128); map[0]=1; fixCheck(map);
+ map=card+17*128; memset(map,0,128); map[0]=64; fixCheck(map);
+ memcpy(card+38*128,card,128); map=card+18*128; memset(map,0,128); fixCheck(map); memset(card,0xcc,128);
+ memset(card+37*128,0x9a,128); memset(card+64*128,0x42,128);
+ int fd=call(p,0xb0,0x32,string(p,"bu00:REMAPPED"),3,0,0);
+ CHECK(fd>=0,"directory reads use broken-sector replacement");
+ CHECK(call(p,0xb0,0x34,fd,0x80000000|(dataAt+128),128,0)==128,"read remapped data sector");
+ CHECK(p->ram[dataAt+128]==0x9a,"read uses replacement payload");
+ call(p,0xb0,0x33,fd,0,0,0);
+ memset(p->ram+dataAt+128,0x7c,128);
+ CHECK(call(p,0xb0,0x35,fd,0x80000000|(dataAt+128),128,0)==128,"write remapped data sector");
+ CHECK(card[37*128]==0x7c && card[64*128]==0x42,"write reaches replacement without touching bad sector");
+ call(p,0xb0,0x36,fd,0,0,0);
+ start(p); p->sio.card[0].fresh=false;
+ uint32_t done=event(p,0xf4000001,4);
+ CHECK(call(p,0xa0,0xac,0,0,0,0)==1,"start genuine asynchronous mapped-directory load");
+ CHECK(!testEvent(p,done),"directory load does not complete before reads");
+ idle(p,80); CHECK(testEvent(p,done),"asynchronous mapped-directory load completes");
+ CHECK(call(p,0xb0,0x32,string(p,"bu00:REMAPPED"),1,0,0)>=0,"async cache contains remapped directory");
+}
+
+
+static void repair(struct Psx* p) {
+ int fd=call(p,0xb0,0x32,string(p,"bu00:REPAIR"),0x10203,0,0); CHECK(fd>=0,"create sector-repair fixture");
+ memset(p->ram+dataAt+128,0x86,128); badWriteSector=64;
+ CHECK(call(p,0xb0,0x35,fd,0x80000000|(dataAt+128),128,0)==128,"failed physical sector is remapped during synchronous save");
+ badWriteSector=-1;
+ uint8_t* card=p->sio.card[0].data;
+ CHECK(card[16*128]==64 && card[36*128]==0x86 && card[64*128]!=0x86,"repair commits matching mapping and replacement payload");
+ call(p,0xb0,0x36,fd,0,0,0);
+ start(p); fd=call(p,0xb0,0x32,string(p,"bu00:REPAIR"),0x8003,0,0); CHECK(fd>=0,"open repaired file asynchronously");
+ call(p,0xb0,0x33,fd,128,0,0); uint32_t done=event(p,0xf4000001,4);
+ badWriteSector=65;
+ CHECK(call(p,0xb0,0x35,fd,0x80000000|(dataAt+128),128,0)==0,"queue asynchronous write to second failing sector");
+ idle(p,8); badWriteSector=-1;
+ CHECK(testEvent(p,done) && card[17*128]==65 && card[37*128]==0x86,"asynchronous sector repair completes with intact payload");
+}
+
+
+static void callbackReentry(struct Psx* p) {
+ start(p); int fd=call(p,0xb0,0x32,string(p,"bu00:CALLBACK"),0x10203,0,0); CHECK(fd>=0,"create callback fixture"); call(p,0xb0,0x36,fd,0,0,0);
+ fd=call(p,0xb0,0x32,string(p,"bu00:CALLBACK"),0x8003,0,0); CHECK(fd>=0,"open callback fixture asynchronously");
+ const uint32_t handler[]={0x27bdffe0,0xafbf001c,0x24040000|(uint32_t)fd,0x24050004,0x24062000,0x00003821,0x24090008,0x0c00002c,0,0x3c08801d,0xad020700,0x00402021,0x2409000c,0x0c00002c,0,0x8fbf001c,0x27bd0020,0x03e00008,0};
+ memcpy(p->ram+0x11400,handler,sizeof handler); jitFlush(p);
+ uint32_t e=call(p,0xb0,8,0xf4000001,4,0x1000,0x80011400); CHECK(e!=UINT32_MAX,"open reentrant completion callback"); call(p,0xb0,0xc,e,0,0,0);
+ memset(p->ram+dataAt+128,0x68,128);
+ CHECK(call(p,0xb0,0x35,fd,0x80000000|(dataAt+128),128,0)==0,"queue callback fixture write"); idle(p,6);
+ uint32_t next=word(p,dataAt+1792); CHECK(next>=0xf1000000 && next!=UINT32_MAX,"completion callback can register and enable its next file event");
+ CHECK(!testEvent(p,next),"newly registered event does not receive an already completed transfer");
+ CHECK(p->sio.card[0].data[8192]==0x68,"callback reentry preserves completed save payload");
+}
+
+static void cardChange(struct Psx* p) {
+ int fd=call(p,0xb0,0x32,string(p,"bu00:OLD-CARD"),0x10203,0,0); CHECK(fd>=0,"open file on original card");
+ sioFormatCard(&p->sio.card[0]); memset(p->sio.card[0].data+8192,0x42,128);
+ memset(p->ram+dataAt+128,0x77,128);
+ CHECK(call(p,0xb0,0x35,fd,0x80000000|(dataAt+128),128,0)==-1,"stale file handle cannot write a replacement card");
+ CHECK(p->sio.card[0].data[8192]==0x42 && p->sio.card[0].data[128]==0xa0,"replacement card data and allocation remain intact");
+ call(p,0xb0,0x36,fd,0,0,0);
+ start(p); p->sio.card[0].fresh=true;
+ uint32_t changed=event(p,0xf0000011,0x2000);
+ CHECK(call(p,0xb0,0x4e,0,64,0x80000000|(dataAt+128),0)==1,"queue raw write to changed card");
+ idle(p,4);
+ CHECK(testEvent(p,changed) && p->sio.card[0].data[8192]==0x42,"raw write detects changed card BEFORE sending payload");
+ call(p,0xb0,0x50,0,0,0,0);
+ CHECK(call(p,0xb0,0x4e,0,64,0x80000000|(dataAt+128),0)==1,"explicitly acknowledge changed card for next request");
+ idle(p,4); CHECK(p->sio.card[0].data[8192]==0x77,"acknowledged raw write succeeds");
+}
+
+static void loadingRemoval(struct Psx* p) {
+ start(p); p->sio.card[0].fresh=false;
+ uint32_t done=event(p,0xf4000001,4), error=event(p,0xf4000001,0x100);
+ CHECK(call(p,0xa0,0xac,0,0,0,0)==1,"queue directory before removal");
+ idle(p,10); p->sio.card[0].present=false; idle(p,80);
+ CHECK(!testEvent(p,done) && testEvent(p,error),"mid-directory removal reports timeout without fake completion");
+}
+
+static void kernel(struct Psx* p) {
+ uint32_t e=event(p,0xf0000002,0x1000);
+ call(p,0xc0,0xd,1,1,0,0);
+ p->iMask|=2; p->iStat|=2; p->cpu.sr|=0x401; idle(p,1);
+ CHECK(testEvent(p,e) && !(p->iStat&2),"default GPU IRQ uses documented event class and auto-ack");
+ call(p,0xb0,9,e,0,0,0);
+ e=event(p,0xf0000006,0x1000); call(p,0xc0,0xa,2,0,0,0); call(p,0xc0,0xd,6,1,0,0);
+ p->iMask|=1u<<6; p->iStat|=1u<<6; idle(p,1);
+ CHECK(testEvent(p,e),"default timer-2 IRQ preserves retail timer-1 event alias");
+ call(p,0xb0,9,e,0,0,0);
+ const uint32_t threadCode[]={0x3c08801d,0xad1c0600,0x3c04ff00,0x24090010,0x0c00002c,0,0x08004406,0};
+ memcpy(p->ram+0x11000,threadCode,sizeof threadCode);
+ uint32_t th=call(p,0xb0,0xe,0x80011000,0x801e0000,0x12345678,0);
+ CHECK(th==0xff000001,"OpenTh returns first free thread handle");
+ CHECK(call(p,0xb0,0x10,th,0,0,0)==1,"ChangeTh resumes original thread with return value one");
+ CHECK(word(p,dataAt+1536)==0x12345678,"new thread receives supplied global pointer");
+ CHECK(call(p,0xb0,0xf,th,0,0,0)==1,"CloseTh releases paused thread");
+ CHECK((uint32_t)call(p,0xb0,0xe,0x80011000,0x801e0000,0,0)==th,"OpenTh reuses closed slot");
+ uint32_t jump=call(p,0xb0,0x18,0,0,0,0);
+ CHECK(jump && word(p,jump&0x1fffff)!=0,"ResetEntryInt returns default exception-exit structure");
+ CHECK(call(p,0xb0,0x51,0x8140,0,0,0)==(int)0xbfc66000,"Krom2RawAdd exposes bundled Japanese font");
+ CHECK(call(p,0xb0,0x51,0x889f,0,0,0)==(int)0xbfc69d68,"kanji font second range has documented base");
+ CHECK(call(p,0xb0,0x51,0x1234,0,0,0)==-1,"invalid kanji code reports unsupported character");
+ p->pal=true; psxReset(p); CHECK(p->bios[0x7ff50]=='E',"open BIOS region follows PAL content at reset");
+ p->pal=false; psxReset(p); CHECK(p->bios[0x7ff50]=='A',"open BIOS region returns to NTSC at reset");
+}
+
+
+static void loadChanged(struct Psx* p) {
+ start(p); uint32_t done=event(p,0xf4000001,4), changed=event(p,0xf4000001,0x2000);
+ CHECK(call(p,0xa0,0xac,0,0,0,0)==1,"queue directory load on fresh card"); idle(p,10);
+ sioFormatCard(&p->sio.card[0]); idle(p,80);
+ CHECK(!testEvent(p,done) && testEvent(p,changed),"card swap during directory load aborts without mixing metadata");
+ memset(p->sio.card[0].data,0,131072); p->sio.card[0].fresh=true;
+ CHECK(call(p,0xa0,0xac,0,0,0,0)==1,"queue unformatted card directory load"); idle(p,80);
+ CHECK(testEvent(p,changed) && !testEvent(p,done),"unformatted card reports documented 2000h software event");
+}
+
+static void api(struct Psx* p) {
+ uint32_t a=0x80000000|dataAt, b=a+128;
+ CHECK(call(p,0xa0,0xc,string(p,"0b101!"),b,16,0)==5,"strtoul honors documented binary prefix override");
+ CHECK(word(p,dataAt+128)==a+5,"strtoul stores end pointer");
+ CHECK(call(p,0xa0,0xd,string(p,"-o17!"),b,10,0)==-15,"strtol signed octal-letter prefix");
+ CHECK(call(p,0xa0,0xc,string(p,"+12"),b,10,0)==0,"retail conversion rejects plus sign");
+ CHECK(call(p,0xa0,0x10,string(p,"010"),0,0,0)==8,"atoi uses leading-zero octal");
+ CHECK(call(p,0xa0,0x12,string(p,"123x"),b,0,0)==(int)a+3,"atob returns end pointer");
+ CHECK(word(p,dataAt+128)==123,"atob stores converted value");
+ p->ram[dataAt]=1;p->ram[dataAt+1]=40;p->ram[dataAt+128]=2;p->ram[dataAt+129]=10;
+ CHECK(call(p,0xa0,0x2d,a,b,1,0)==30,"memcmp preserves documented next-byte bug");
+ CHECK(call(p,0xa0,0x29,a,b,1,0)==30,"bcmp returns same signed difference as memcmp");
+ CHECK(call(p,0xa0,0x2d,0,b,1,0)==0,"memcmp rejects null input");
+ CHECK(call(p,0xa0,0x2b,b,7,0,0)==0,"zero-length memset returns zero");
+ CHECK(call(p,0xa0,0x27,a,b,2,0)==(int)a,"bcopy returns source pointer");
+ uint32_t savedZero=word(p,0);
+ CHECK(call(p,0xa0,0x27,a,0,2,0)==(int)a && p->ram[0]==p->ram[dataAt],"bcopy permits documented null-destination writes");
+ memcpy(p->ram,&savedZero,4); jitFlush(p);
+ CHECK(call(p,0xa0,0x2e,0,0x1a,64,0)==0,"memchr rejects a null source");
+ string(p,"abc"); strcpy((char*)p->ram+dataAt+128,"z");
+ CHECK(call(p,0xa0,0x20,a,b,0,0)==(int)a,"strpbrk preserves no-match quirk");
+ string(p,",,TEXT,,,END"); strcpy((char*)p->ram+dataAt+128,",");
+ uint32_t token=call(p,0xa0,0x23,a,b,0,0);
+ CHECK(token && p->ram[token&0x1fffff]==0,"strtok returns initial empty token");
+ CHECK(!strcmp((char*)p->ram+dataAt,",,TEXT,,,END"),"strtok leaves caller input unchanged");
+ token=call(p,0xa0,0x23,0,b,0,0);
+ CHECK(token && !strcmp((char*)p->ram+(token&0x1fffff),"TEXT"),"strtok advances through private buffer");
+ CHECK(call(p,0xb0,0x55,99,0,0,0)==-1,"get_error returns -1 for invalid descriptor");
+ CHECK(call(p,0xb0,0x37,99,0,0,0)==-1 && call(p,0xb0,0x54,0,0,0,0)==9,"ioctl reports invalid descriptor errno");
+ CHECK(call(p,0xb0,0x39,0,0,0,0)==0,"null console does not claim hardware TTY capability");
+ CHECK(call(p,0xb0,0x32,string(p,"tty2:"),1,0,0)==-1 && call(p,0xb0,0x54,0,0,0,0)==6,"TTY rejects invalid port");
+ CHECK(call(p,0xb0,2,0,100,0,0)==1,"configure timer");
+ CHECK((busRead16(p,0x1f801104) & 0x100)!=0,"timer flags bit0 clear selects external clock");
+ CHECK(call(p,0xb0,2,0,100,1,0)==1,"configure timer internal clock");
+ CHECK((busRead16(p,0x1f801104) & 0x100)==0,"timer flags bit0 set selects internal clock");
+
+ uint32_t stack=p->cpu.r[29]&0x1fffff, src=0x80000000|(dataAt+512);
+ memcpy(p->ram+stack+16,&src,4);
+ memset(p->ram+dataAt+512,0x5a,64);
+ CHECK(call(p,0xa0,0x46,4,5,2,1)==(int)src+4,"GPU_dw returns advanced source pointer");
+ CHECK(word(p,stack+4)==5 && word(p,stack+8)==2 && word(p,stack+12)==1 && word(p,stack+16)==src+4,"GPU_dw updates documented caller stack slots");
+ CHECK(call(p,0xa0,0x4c,0,0,0,0)==0x1f801814,"GPU abort returns status register address");
+ p->cpu.r[2]=0x12345678;
+ CHECK(call(p,0xa0,0x48,0x03000001,0,0,0)==0x12345678,"GP1 write preserves v0");
+ CHECK(call(p,0xa0,0x4a,src,0,0,0)==0,"GPU command array returns zero");
+ call(p,0xa0,0x39,0x80140000,0x4000,0,0);
+ uint32_t heap=call(p,0xa0,0x33,5,0,0,0);
+ CHECK(heap>=0x80140000 && heap<0x80144000 && !(heap&3),"malloc uses caller heap with four-byte alignment");
+ call(p,0xa0,0x34,heap,0,0,0);
+ uint32_t allocated=call(p,0xa0,0x37,8,4,0,0);
+ CHECK(allocated && word(p,(allocated&0x1fffff)+28)==0,"calloc zero-fills allocated buffer");
+ call(p,0xa0,0x34,allocated,0,0,0);
+ CHECK(call(p,0xb0,0,16,0,0,0)>= (int)0xa000e000,"kernel allocator uses documented E000-FFFF arena");
+ // A fifth argument supplies the comparator for search/sort.
+ const uint32_t cmp[]={0x8c880000,0x8ca90000,0,0x01091023,0x03e00008,0};
+ memcpy(p->ram+0x11000,cmp,sizeof cmp); uint32_t cmpAt=0x80011000;
+ memcpy(p->ram+stack+16,&cmpAt,4);
+ uint32_t values[]={8,2,5}; memcpy(p->ram+dataAt+512,values,sizeof values);
+ call(p,0xa0,0x31,src,3,4,cmpAt);
+ CHECK(word(p,dataAt+512)==2 && word(p,dataAt+516)==5 && word(p,dataAt+520)==8,"qsort sorts through MIPS comparator");
+ uint32_t key=99,count=3; memcpy(p->ram+dataAt+128,&key,4); memcpy(p->ram+dataAt+256,&count,4);
+ CHECK(call(p,0xa0,0x35,b,src,0x80000000|(dataAt+256),4)==0,"retail lsearch does not append a missing key");
+ CHECK(word(p,dataAt+256)==3,"lsearch leaves element count unchanged");
+ uint32_t circ=0x80000000|(dataAt+1024); memset(p->ram+dataAt+1024,0,268);
+ CHECK(call(p,0xc0,0x18,'A',circ,0,0)==1,"circular put accepts byte");
+ CHECK(call(p,0xc0,0x17,circ,0,0,0)=='A',"circular get returns byte");
+ CHECK(call(p,0xc0,0x17,circ,0,0,0)==-1,"empty circular buffer returns no character");
+ CHECK(call(p,0xc0,0x15,circ,0x13,0,0)==0 && (word(p,dataAt+1024)&2),"TTY input recognizes XOFF");
+ CHECK(call(p,0xc0,0x15,circ,0x11,0,0)==0 && !(word(p,dataAt+1024)&2),"TTY input recognizes XON");
+
+ uint32_t fmt=string(p,"%0*d:%s:%#x:%n");
+ strcpy((char*)p->ram+dataAt+128,"ok");
+ uint32_t extra[]={0x2a,0x80000000|(dataAt+256)}; memcpy(p->ram+stack+16,extra,sizeof extra);
+ p->ttyOut=true; p->ttyLength=0; jitFlush(p);
+ CHECK(call(p,0xa0,0x3f,fmt,4,7,b)==13,"formatted output supports dynamic width, strings and alternate hexadecimal");
+ CHECK(p->ttyLength==13 && !memcmp(p->tty,"0007:ok:0x2a:",13),"formatted output survives nested BIOS calls without clobbering live registers");
+ CHECK(word(p,dataAt+256)==13,"printf percent-n stores emitted character count");
+ p->ttyOut=false; jitFlush(p);
+ for (unsigned f=0x57;f<=0x5a;f++) CHECK(call(p,0xa0,f,0,0,0,0)==0,"documented unused A0 slots return zero");
+ CHECK(call(p,0xa0,0xb0,0,0,0,0)==0 && call(p,0xc0,0xe,0,0,0,0)==0,"later unused slots return zero");
 }
 
 int main(int argc, char** argv) {
 	static const struct { const char* name; void (*run)(struct Psx*); } cases[] = {
 		{ "format", formatting }, { "failure", failure }, { "transfer", transfers },
 		{ "checksum", checksum }, { "rename", renameAcrossCards }, { "load", loading },
+		{ "browser", browserTest }, { "audio", browserAudio }, { "devices", devices }, { "recovery", recovery }, { "remapping", remapping }, { "load-removal", loadingRemoval }, { "change", cardChange }, { "callback", callbackReentry }, { "repair", repair }, { "api", api }, { "kernel", kernel }, { "load-change", loadChanged },
 		{ "allocation", allocation }, { "chain", damagedChain }, { "cdread", cdReads },
 	};
 	bool matched = false;

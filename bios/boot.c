@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * Booting: the kernel set up, the disc's SYSTEM.CNF read (or PSX.EXE taken), the kernel set up as it
- * asks, user RAM cleared, the SPU left as games find it, and the game started. Without a disc it waits
- * where a shell would be loaded (0x80030000). The order of these steps and the SPU's reverb defaults
+ * asks, user RAM cleared, the SPU left as games find it, and the game started. Without a bootable disc it runs
+ * the original card/audio browser through the shell entry point (0x80030000). The order of these steps and the SPU's reverb defaults
  * follow PCSX-Redux's OpenBIOS (MIT, Copyright (c) 2019-2026 PCSX-Redux authors). */
 
 #include "kernel.h"
@@ -108,11 +108,14 @@ static void runIntro(void) {
 	((void (*)(void)) 0x80030000)();
 }
 
-// No disc to boot: wait where the shell would run, interrupts on (an emulator may load an executable).
+// No game to boot: run the browser through the shell hook (also used for loading EXEs).
 static void noDisc(void) {
 	volatile uint32_t* shell = (uint32_t*) 0x80030000;
-	shell[0] = 0x1000ffff;
-	shell[1] = 0;
+	uint32_t at=(uint32_t)browser;
+	shell[0]=0x3c080000|(at>>16);
+	shell[1]=0x35080000|(at&0xffff);
+	shell[2]=0x01000008;
+	shell[3]=0;
 	flushCache();
 	leaveCritical();
 	((void (*)(void)) 0x80030000)();
@@ -132,7 +135,7 @@ void bootMain(void) {
 	runIntro();
 	GPU_STATUS = 0x00000000;
 	spuMute();
-	if (!cdInit()) noDisc();
+	if (!cdInit() || cdBootMedia()!=1) noDisc();
 	// (boot's buffers in user RAM, cleared before the game starts)
 	char* cnf = (char*) 0x801f0000;
 	char* args = (char*) 0x180;

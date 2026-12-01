@@ -3,7 +3,9 @@
 This directory builds a replacement BIOS from source. Its implementation is
 GPL-2.0-or-later, with PCSX-Redux OpenBIOS (MIT) references and adaptations noted
 in the source. The kanji font is the public-domain Shinonome font; the custom
-intro uses Chakra Petch (OFL-1.1) lettering and generated audio.
+intro uses Chakra Petch (OFL-1.1) lettering and generated audio. The original
+card/audio browser uses the same font; `shell-font.py` can regenerate its
+committed bitmap header with Pillow and the initialized armulators submodule.
 
 `NOTICE` contains the third-party notices and is embedded verbatim in the ROM,
 so a core containing the BIOS also contains those notices. The project GPL
@@ -23,8 +25,8 @@ BIOS dump is an input to this build or to the automated card tests.
 
 This uses the `armpsx-mips` Docker image, builds a 512 KiB ROM, and regenerates
 `src/bios-image.c`. `bios.ld` limits kernel RAM to addresses below `0xdf80`;
-formatting, allocation and synchronous file transfers use ROM code to preserve
-that limit. Both generated files must accompany BIOS source changes.
+cold device/browser/library services use ROM code to preserve that limit.
+Kernel control blocks use the separate fixed E000–FFFF arena. Both generated files must accompany BIOS source changes.
 
 ## Memory-card regression tests
 
@@ -35,10 +37,12 @@ ctest --test-dir build-card --output-on-failure
 ```
 
 The test boots a generated PS-X executable, calls the actual built-in BIOS's
-MIPS A0/B0 vectors, and uses disposable in-memory cards. It needs no game,
+MIPS A0/B0/C0 vectors, and uses disposable in-memory cards. It needs no game,
 external BIOS, SDK library or existing save. Run all groups in one process with
 `build-card/openbios-card-test`, or select a group by name. `PSX_MODE` and
 `PSX_JIT` select the usual CPU modes.
 
-See [the compatibility audit](../docs/openbios-audit.md) for the verified scope
-and remaining work.
+See [the current compatibility audit](../docs/openbios-compatibility.md) and
+[all dispatch slots](../docs/openbios-dispatch.md) for verified behavior and
+remaining hardware/revision limits. The [first card audit](../docs/openbios-audit.md)
+retains the original Spyro save-cycle evidence.

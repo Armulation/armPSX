@@ -26,7 +26,8 @@ struct Heap {
 };
 
 static struct Heap kernelHeap, userHeap;
-static uint8_t kernelArena[0x2000] __attribute__((aligned(4)));
+#define kernelArena ((void*)0xa000e000)
+#define KERNEL_ARENA_SIZE 0x2000
 
 static void heapInit(struct Heap* h, void* start, size_t size) {
 	h->start = (uint32_t*) (((uintptr_t) start + 3) & ~3u);
@@ -91,10 +92,6 @@ static void heapFree(struct Heap* h, void* ptr) {
 	*p |= 1;
 }
 
-static size_t heapSize(void* ptr) {
-	return ((uint32_t*) ptr)[-1] & ~3u;
-}
-
 void* kmalloc(size_t n) {
 	return heapAlloc(&kernelHeap, n);
 }
@@ -121,22 +118,6 @@ static void* calloc(size_t count, size_t size) {
 	return p;
 }
 
-static void* realloc(void* p, size_t n) {
-	if (!p) return malloc(n);
-	if (!n) {
-		free(p);
-		return NULL;
-	}
-	size_t have = heapSize(p);
-	if (have >= n) return p;
-	void* q = malloc(n);
-	if (q) {
-		memcpy(q, p, have);
-		free(p);
-	}
-	return q;
-}
-
 void initHeap(void* start, size_t size) {
 	heapInit(&userHeap, start, size);
 }
@@ -151,6 +132,22 @@ void deliverEvent(uint32_t class, uint32_t spec) {
 		if (e->mode == EVENT_MODE_NO_CALLBACK) e->flags = EVENT_PENDING;
 		else if (e->mode == EVENT_MODE_CALLBACK && e->handler) e->handler();
 	}
+}
+
+// Publish both file-completion classes before invoking callbacks. A callback
+// may close/reuse the FCB or register an event for its next transfer; that new
+// event must not receive the completion that was already being delivered.
+void deliverFileDone(uint32_t fd) {
+ unsigned count=globals.eventsSize/sizeof(struct EventInfo);
+ void (*callbacks[count ? count : 1])(void);
+ unsigned used=0;
+ for (unsigned i=0;i<count;i++) {
+  struct EventInfo* e=&globals.events[i];
+  if (e->flags!=EVENT_ENABLED || e->spec!=4 || (e->class!=fd && e->class!=0xf4000001)) continue;
+  if (e->mode==EVENT_MODE_NO_CALLBACK) e->flags=EVENT_PENDING;
+  else if (e->mode==EVENT_MODE_CALLBACK && e->handler) callbacks[used++]=e->handler;
+ }
+ for (unsigned i=0;i<used;i++) callbacks[i]();
 }
 
 void undeliverEvent(uint32_t class, uint32_t spec) {
@@ -321,8 +318,10 @@ static int enqueueSyscallHandler(int priority) {
 static int irqAutoAck[11];
 
 static int irqVerifier(void) {
-	static const uint32_t classes[11] = { 0xf0000001, 0xf0000008, 0xf0000003, 0xf000000a, 0xf2000000, 0xf2000001, 0xf2000001,
-		                                  0xf000000e, 0xf0000006, 0xf0000005, 0xf0000004 };
+	// Default IRQ events differ from the dedicated root-counter events.
+	// Retail aliases IRQ6 to IRQ5's class; keep that documented quirk.
+	static const uint32_t classes[11] = { 0xf0000001, 0xf0000002, 0xf0000003, 0xf0000004, 0xf0000005, 0xf0000006, 0xf0000006,
+	                                      0xf0000008, 0xf000000b, 0xf0000009, 0xf000000a };
 	static const int order[11] = { 2, 9, 1, 10, 8, 0, 4, 5, 6, 7, 3 };
 	for (int i = 0; i < 11; i++) {
 		int irq = order[i];
@@ -342,7 +341,7 @@ static int enqueueIrqHandler(int priority) {
 }
 
 static void setIrqAutoAck(uint32_t irq, int value) {
-	irqAutoAck[irq] = value;
+	if (irq < 11) irqAutoAck[irq] = value;
 }
 
 // ---- Root counters: timers 0-2 and the vertical blank (3), each an event, acknowledged unless asked not to
@@ -406,13 +405,14 @@ static int setRCnt(uint32_t timer, uint16_t target, uint16_t flags) {
 	COUNTERS[timer].target = target;
 	uint32_t mode = 0x48;
 	if (flags & 0x10) mode |= 0x1;
-	if (flags & 0x1) mode |= 0x100;
+	if (!(flags & 0x1)) mode |= 0x100;
 	if (flags & 0x1000) mode |= 0x10;
 	COUNTERS[timer].mode = mode;
 	return 1;
 }
 
 static int getRCnt(uint32_t timer) {
+	timer &= 0xffff;
 	return timer > 2 ? 0 : (int) COUNTERS[timer].value;
 }
 
@@ -437,8 +437,9 @@ static int resetRCnt(uint32_t timer) {
 
 // ---- The exception exit: a game's (HookEntryInt), else returning from the exception
 
-static void setDefaultExit(void) {
+static struct JmpBuf* setDefaultExit(void) {
 	exceptionExit = &defaultExit;
+	return exceptionExit;
 }
 
 static void setCustomExit(struct JmpBuf* j) {
@@ -477,10 +478,11 @@ static void initThreads(int count) {
 struct Configuration configuration = { 4, 16, 0x801fff00 };
 
 void kernelSetup(int threads, int events, uint32_t stack) {
+	cdForgetEvents();
 	configuration.threads = threads;
 	configuration.events = events;
 	configuration.stack = stack;
-	kernelInitHeap(kernelArena, sizeof kernelArena);
+	kernelInitHeap(kernelArena, KERNEL_ARENA_SIZE);
 	initHandlers(4);
 	enqueueSyscallHandler(0);
 	enqueueIrqHandler(3);
@@ -527,13 +529,6 @@ int systemError(int type, int code) {
 	printf("armPSX BIOS: system error %x %x\n", type, code);
 	enterCritical();
 	for (;;) {}
-}
-
-static void unimplementedCall(void) {
-	register uint32_t table __asm__("t0");
-	register uint32_t call __asm__("t1");
-	uint32_t t = table, c = call;
-	printf("armPSX BIOS: call %x:%x not there\n", t, c);
 }
 
 static void* getB0Table(void) {
@@ -588,42 +583,52 @@ void kernelStart(void) {
 
 // ---- The tables
 
-#define U unimplementedCall
+#define U NULL
 const void* const romTableA0[0xc0] __attribute__((section(".romdata"))) = {
-	/* 00 */ U, U, U, U, U, U, U, U, U, U, todigit, U, strtoul, strtol, abs, abs,
-	/* 10 */ atoi, atol, atob, setjmp, longjmp, strcat, strncat, strcmp, strncmp, strcpy, strncpy, strlen, strchr, strrchr, strchr, strrchr,
-	/* 20 */ strpbrk, strspn, strcspn, strtok, strstr, toupper, tolower, bcopy, bzero, bcmp, memcpy, memset, memmove, bcmp, memchr, rand,
-	/* 30 */ srand, qsort, U, malloc, free, lsearch, bsearch, calloc, realloc, initHeapEntry, U, U, U, U, U, printf,
-	/* 40 */ U, loadExeHeader, loadExe, exec, flushCache, installVectors, gpuDw, gpuMemToVram, gpuSendGp1, gpuCommand, gpuCommands,
-	         gpuSendPackets, gpuAbort, gpuStatus, gpuSync, U,
-	/* 50 */ U, loadAndExec, U, U, cdInit, busInit, cdRemove, dummy, dummy, dummy, dummy, U, U, U, U, cdDevOpen,
-	/* 60 */ cdDevRead, dummy, cdDevFirst, cdDevNext, cdDevChdir, U, U, U, U, U, U, U, U, U, U, U,
-	/* 70 */ busInit, cdInit, cdRemove, U, dummy, dummy, dummy, dummy, cdSeekL, dummy, dummy, dummy, cdGetStatus, dummy, cdRead, dummy,
-	/* 80 */ dummy, cdSetMode, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy,
-	/* 90 */ dummy, dummy, dummy, dummy, cdLastError, cdInit, addCdDevice, addCardDevice, U, addDummyTty, U, U, setConf, getConf,
-	         dummy, setMemSize,
-	/* a0 */ U, U, cdEnqueue, cdDequeue, U, cdReadSectorsBlocking, cdGetStatus, cardDone, cardError, cardError, cardError, cardInfo,
-	         cardLoad, cardAutoFormat, U, U,
-	/* b0 */ U, U, U, U, getSystemInfo, U, U, U, U, U, U, U, U, U, U, U,
+	/* 00 */ U, U, U, U, U, U, U, U,
+	/* 08 */ U, U, todigit, biosFloatingPoint, biosStrtoul, biosStrtol, abs, abs,
+	/* 10 */ biosAtoi, biosAtoi, biosAtob, setjmp, longjmp, strcat, strncat, biosStrcmp,
+	/* 18 */ biosStrncmp, strcpy, strncpy, strlen, strchr, strrchr, strchr, strrchr,
+	/* 20 */ biosPbrk, strspn, strcspn, biosStrtok, strstr, toupper, tolower, biosCopy,
+	/* 28 */ biosZero, biosCompare, memcpy, biosSet, biosMove, biosCompare, memchr, rand,
+	/* 30 */ srand, biosQsort, biosFloatingPoint, malloc, biosFree, biosLsearch, bsearch, calloc,
+	/* 38 */ biosRealloc, initHeapEntry, fileExit, U, U, U, U, printf,
+	/* 40 */ biosUnresolved, loadExeHeader, loadExe, exec, flushCache, installVectors, biosGpuDw, biosGpuDma,
+	/* 48 */ biosGp1, gpuCommand, gpuCommands, gpuSendPackets, gpuAbort, gpuStatus, gpuSync, biosUnresolved,
+	/* 50 */ biosUnresolved, loadAndExec, biosUnresolved, biosUnresolved, cdInit, busInit, cdRemove, dummy,
+	/* 58 */ dummy, dummy, dummy, dummy, ttyOpen, ttyAction, ttyIoctl, cdDevOpen,
+	/* 60 */ cdDevRead, dummy, cdDevFirst, cdDevNext, cdDevChdir, busOpen, busRead, busWrite,
+	/* 68 */ busClose, busFirst, busNext, busErase, busUndelete, busFormat, busRename, cardClearError,
+	/* 70 */ busInit, cdInit, cdRemove, dummy, dummy, dummy, dummy, dummy,
+	/* 78 */ cdSeekL, dummy, dummy, dummy, cdGetStatus, dummy, cdRead, dummy,
+	/* 80 */ dummy, cdSetMode, dummy, dummy, dummy, dummy, dummy, dummy,
+	/* 88 */ dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy,
+	/* 90 */ cdromIOVerifier, cdromDMAVerifier, cdromIOHandler, cdromDMAHandler, getLastCDRomError, cdromInnerInit, addCdDevice, addCardDevice,
+	/* 98 */ addDummyTty, addDummyTty, biosUnresolved, biosUnresolved, setConf, getConf, setCDRomIRQAutoAck, setMemSize,
+	/* a0 */ biosReboot, systemError, cdEnqueue, cdDequeue, cdGetLbn, cdReadSectorsBlocking, cdGetStatusBlocking, cardDone,
+	/* a8 */ cardFailed, cardTimeout, cardNewError, cardInfo, cardLoad, cardAutoFormat, cardError, cardWriteTest,
+	/* b0 */ dummy, dummy, ioAbortRaw, dummy, getSystemInfo, NULL, NULL, NULL,
+	/* b8 */ NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 };
 
 void* tableB0[0x60] __attribute__((section(".tableB0"))) = {
-	/* 00 */ kmalloc, kfree, setRCnt, getRCnt, startRCnt, stopRCnt, resetRCnt, deliverEvent, openEvent, closeEvent, waitEvent, testEvent,
-	         enableEvent, disableEvent, openThread, closeThread,
-	/* 10 */ changeThread, U, initPadEntry, startPad, stopPad, initPadHigh, readPadHigh, returnFromException, setDefaultExit, setCustomExit, U,
-	         U, U, U, U, U,
-	/* 20 */ undeliverEvent, U, U, U, U, U, U, U, U, U, U, U, U, U, U, U,
-	/* 30 */ U, U, fileOpen, fileSeek, fileRead, fileWrite, fileClose, fileIoctl, fileExit, fileIsTty, fileGetc, filePutc, ttyGetchar,
-	         ttyPutchar, ttyGets, ttyPuts,
-	/* 40 */ fileChdir, fileFormat, fileFirst, fileNext, fileRename, fileErase, fileUndelete, addDevice, removeDevice, printDevices, initCard,
-	         startCard, stopCard, cardInfoInternal, cardWriteSector, cardReadSector,
-	/* 50 */ cardAllowNew, kanjiAddress, U, kanjiOffset, fileLastError, fileLastErrorOf, getC0Table, getB0Table, cardLastPort, fileTest, U,
-	         changeClearPad, cardStatus, cardWait, U, U,
+	/* 00 */ kmalloc, kfree, setRCnt, getRCnt, startRCnt, stopRCnt, resetRCnt, deliverEvent,
+	/* 08 */ openEvent, closeEvent, waitEvent, testEvent, enableEvent, disableEvent, openThread, closeThread,
+	/* 10 */ changeThread, NULL, initPadEntry, startPad, stopPad, biosInitPadHigh, readPadHigh, returnFromException,
+	/* 18 */ setDefaultExit, setCustomExit, biosUnresolved, biosUnresolved, biosUnresolved, biosUnresolved, biosUnresolved, biosUnresolved,
+	/* 20 */ undeliverEvent, biosUnresolved, biosUnresolved, biosUnresolved, NULL, NULL, NULL, NULL,
+	/* 28 */ NULL, NULL, biosUnresolved, biosUnresolved, NULL, NULL, NULL, NULL,
+	/* 30 */ NULL, NULL, fileOpen, fileSeek, fileRead, fileWrite, fileClose, fileIoctl,
+	/* 38 */ fileExit, fileIsTty, fileGetc, filePutc, ttyGetchar, ttyPutchar, ttyGets, ttyPuts,
+	/* 40 */ fileChdir, fileFormat, fileFirst, fileNext, fileRename, fileErase, fileUndelete, addDevice,
+	/* 48 */ removeDevice, printDevices, initCard, startCard, stopCard, cardInfoInternal, cardWriteSector, cardReadSector,
+	/* 50 */ cardAllowNew, kanjiAddress, biosUnresolved, kanjiOffset, fileLastError, fileLastErrorOf, getC0Table, getB0Table,
+	/* 58 */ cardLastPort, fileTest, biosUnresolved, changeClearPad, cardStatus, cardWait, NULL, NULL,
 };
 
 void* tableC0[0x20] __attribute__((section(".tableC0"))) = {
-	/* 00 */ enqueueTimers, enqueueSyscallHandler, sysEnqIntRP, sysDeqIntRP, freeEvent, freeThread, exceptionHandler,
-	         installExceptionVector, kernelInitHeap, U, setTimerAutoAck, U, enqueueIrqHandler, setIrqAutoAck, U, U,
-	/* 10 */ U, U, setupFiles, reopenStdio, U, U, cdevscan, U, U, ioAbort, cardSetFindMode, installStdio, adjustA0Table, cardGetFindMode,
-	         U, U,
+	/* 00 */ enqueueTimers, enqueueSyscallHandler, sysEnqIntRP, sysDeqIntRP, freeEvent, freeThread, exceptionHandler, installExceptionVector,
+	/* 08 */ kernelInitHeap, biosInitVariables, setTimerAutoAck, biosUnresolved, enqueueIrqHandler, setIrqAutoAck, dummy, dummy,
+	/* 10 */ dummy, dummy, setupFiles, reopenStdio, dummy, cdevInput, cdevscan, circGet,
+	/* 18 */ circPut, ioAbort, cardSetFindMode, installStdio, adjustA0Table, cardGetFindMode, NULL, NULL,
 };

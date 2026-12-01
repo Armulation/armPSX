@@ -104,7 +104,12 @@ it must not be advertised as certified clean-room code or as a legal guarantee.
 No Sony BIOS bytes, disassembly or leaked source were used to implement these
 changes.
 
-## Remaining compatibility work
+## Remaining compatibility work (historical first pass)
+
+The follow-up [fuller API audit](openbios-compatibility.md) implements the
+card/CD/API gaps listed below and records current validation and remaining
+hardware/revision limits. This list is retained as the first-pass record.
+
 
 These are still open audit items; the changes above do not resolve them:
 

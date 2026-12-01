@@ -30,6 +30,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+Formatted output (bios/xprintf.c)
+Copyright (c) 1990 D. Richard Hipp.
+The original author released this code into the public domain on October 3,
+1996. The source retains that notice. PCSX-Redux adaptations are covered by
+its MIT notice above. The implementation is taken from nugget's common/libc.
+
 Shinonome kanji font
 This file is adapted from:
 
@@ -52,7 +58,7 @@ http://openlab.ring.gr.jp/efont/
 
 Converted to binary format by Wei Mingzhi <whistler_wmz@users.sf.net>.
 
-Chakra Petch (intro lettering)
+Chakra Petch (intro and browser lettering)
 Copyright 2018 The Chakra Petch Project Authors
 https://github.com/cadsondemak/Chakra-Petch
 Licensed under the SIL Open Font License, Version 1.1.

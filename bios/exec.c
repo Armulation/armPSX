@@ -11,8 +11,8 @@ struct ExeHeader bootHeader;
 
 // The header's fields from 0x10 (the rest of the structure isn't touched); the code starts at 0x800.
 static bool readHeader(int fd, struct ExeHeader* h) {
-	uint8_t head[76];
-	if (fileRead(fd, head, 76) < 76 || memcmp(head, "PS-X EXE", 8)) return false;
+	static uint8_t head[2048];
+	if (fileRead(fd, head, 2048) < 2048 || memcmp(head, "PS-X EXE", 8)) return false;
 	memcpy(h, head + 16, 60);
 	return fileSeek(fd, 2048, 0) == 2048;
 }
@@ -28,7 +28,7 @@ int loadExeHeader(const char* path, struct ExeHeader* h) {
 int loadExe(const char* path, struct ExeHeader* h) {
 	int fd = fileOpen(path, FILE_READ);
 	if (fd < 0) return 0;
-	bool ok = readHeader(fd, h) && fileRead(fd, (void*) h->textAddr, (int) h->textSize) >= 0;
+	bool ok = readHeader(fd, h) && fileRead(fd, (void*) h->textAddr, (int) h->textSize) == (int) h->textSize;
 	fileClose(fd);
 	flushCache();
 	return ok;

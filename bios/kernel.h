@@ -152,7 +152,7 @@ enum {
 enum {
 	ENOERR = 0,
 	ENOENT = 2,
-	EIO = 5,
+	EIO = 16,
 	EBADF = 9,
 	EBUSY = 16,
 	EEXIST = 17,
@@ -222,7 +222,7 @@ static inline void interruptsBack(uint32_t sr) {
 /* start.S */
 void exceptionHandler(void);
 void returnFromException(void) __attribute__((noreturn));
-int setjmp(struct JmpBuf*);
+int setjmp(struct JmpBuf*) __attribute__((returns_twice));
 void longjmp(struct JmpBuf*, int) __attribute__((noreturn));
 void flushCache(void);
 int enterCritical(void);
@@ -333,13 +333,11 @@ extern int lastError;
 int cdInit(void);
 int cdRemove(void);
 void cdOpenEvents(void);
-void cdInstall(void);
-int cdEnqueue(int priority);
+int cdEnqueue(void);
 int cdDequeue(void);
-int cdLastError(void);
-uint8_t cdGetStatus(uint8_t* to);
+int cdGetStatus(uint8_t* to);
 int cdSeekL(const uint8_t* msf);
-int cdSetMode(uint8_t mode);
+int cdSetMode(uint32_t mode);
 int cdRead(int count, void* to, int mode);
 int cdReadSectorsBlocking(int count, uint32_t lba, void* to);
 int cdReadSectors(uint32_t lba, int count, void* buffer);
@@ -395,15 +393,88 @@ int loadExe(const char* path, struct ExeHeader*);
 void loadAndExec(const char* path, uint32_t stack, uint32_t stackSize);
 
 /* gpu.c */
-void gpuAbort(void);
+uint32_t gpuAbort(void);
 int gpuSync(void);
-void gpuDw(unsigned x, unsigned y, unsigned w, unsigned h, const uint32_t* src);
-void gpuMemToVram(unsigned x, unsigned y, unsigned w, unsigned h, const void* src);
+uintptr_t gpuDw(unsigned x, unsigned y, unsigned w, unsigned h, const uint32_t* src);
+uint32_t gpuMemToVram(unsigned x, unsigned y, unsigned w, unsigned h, const void* src);
 void gpuSendGp1(uint32_t command);
 int gpuCommand(uint32_t command);
-void gpuCommands(const uint32_t* commands, int count);
+int gpuCommands(const uint32_t* commands, int count);
 void gpuSendPackets(const uint32_t* list);
 uint32_t gpuStatus(void);
 
 /* patches.c */
 void patchHook(uint32_t* ra, int table);
+
+/* Public retail compatibility wrappers; internal libc stays bug-free. */
+int biosCompare(const uint8_t*,const uint8_t*,int);
+void* biosMove(uint8_t*,const uint8_t*,int);
+void* biosSet(void*,int,int);
+const void* biosCopy(const void*,void*,int);
+void* biosZero(void*,int);
+char* biosPbrk(const char*,const char*);
+int biosStrcmp(const char*,const char*);
+int biosStrncmp(const char*,const char*,int);
+char* biosStrtok(const char*,const char*);
+uint32_t biosStrtoul(const char*,char**,int);
+int32_t biosStrtol(const char*,char**,int);
+int biosAtoi(const char*);
+char* biosAtob(const char*,int*);
+void* biosLsearch(const void*,const void*,const size_t*,size_t,int(*)(const void*,const void*));
+void biosQsort(void*,size_t,size_t,int(*)(const void*,const void*));
+void biosFloatingPoint(void);
+void biosUnresolved(void);
+struct CircularBuffer;
+int circPut(int,struct CircularBuffer*);
+int circGet(struct CircularBuffer*);
+int cdevInput(struct CircularBuffer*,int);
+int busOpen(struct File*,const char*,int);
+int busRead(struct File*,void*,int);
+int busWrite(struct File*,void*,int);
+int busClose(struct File*);
+struct DirEntry* busFirst(struct File*,const char*,struct DirEntry*);
+struct DirEntry* busNext(struct File*,struct DirEntry*);
+int busErase(struct File*,const char*);
+int busUndelete(struct File*,const char*);
+int busFormat(struct File*);
+int busRename(struct File*,const char*,struct File*,const char*);
+int cardClearError(struct File*);
+int cardWriteTest(int);
+void cdAsyncReset(void);
+void cdForgetEvents(void);
+int cdGetStatusBlocking(void);
+int cdGetLbn(const char*);
+int cdromIOVerifier(void);
+int cdromDMAVerifier(void);
+void cdromIOHandler(int);
+void cdromDMAHandler(int);
+void getLastCDRomError(uint8_t*,uint8_t*);
+int cdromInnerInit(void);
+int setCDRomIRQAutoAck(int,int);
+int ttyOpen(struct File*,const char*,int);
+int ttyAction(struct File*,int);
+int ttyIoctl(struct File*,int,int);
+void ioAbortRaw(int) __attribute__((noreturn));
+
+void biosReboot(void);
+void biosInitVariables(void);
+
+void biosGpuDw(void);
+void biosGpuDma(void);
+void biosGp1(void);
+void biosInitPadHigh(void);
+void biosFree(void*);
+void* biosRealloc(void*,size_t);
+
+void browser(void);
+int cdBrowserAudio(int command,int track);
+
+void cardObserveFlag(int device,uint8_t flag);
+
+int cdBootMedia(void);
+
+void cdObserveStatus(uint8_t);
+void cdRecordError(uint8_t,uint8_t);
+bool cdAsyncBusy(void);
+
+void deliverFileDone(uint32_t fd);
