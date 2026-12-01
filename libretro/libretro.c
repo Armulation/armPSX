@@ -76,7 +76,7 @@ unsigned retro_api_version(void) {
 
 void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof *info);
-	info->library_version = "1.0";
+	info->library_version = "1.1";
 	info->need_fullpath = true;
 #ifdef ARMPSX_ARCHIVES
 	// The archives build takes .zip and .7z unopened, so a zipped .cue keeps its .bin (RetroArch
@@ -299,9 +299,9 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 
 	{ "armpsx_cd_read", "CD Read Speed", NULL,
 		"Faster loading. Applies when a game next starts.", NULL, "cdrom",
-		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "6x", NULL }, { "8x", NULL }, { "10x", NULL }, { NULL, NULL } }, "1x" },
-	{ "armpsx_cd_seek", "CD Seek Speed", NULL, "Faster seeks between files. Applies when a game next starts.", NULL, "cdrom",
-		{ { "1x", NULL }, { "2x", NULL }, { "4x", NULL }, { "8x", NULL }, { "16x", NULL }, { NULL, NULL } }, "1x" },
+		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "6x", NULL }, { "8x", NULL }, { "16x", NULL }, { NULL, NULL } }, "1x" },
+	{ "armpsx_cd_seek", "CD Seek Speed", NULL, "Faster seeks between files. Instant removes the drive seek delay. Applies when a game next starts.", NULL, "cdrom",
+		{ { "1x", NULL }, { "2x", NULL }, { "4x", NULL }, { "8x", NULL }, { "16x", NULL }, { "Instant", NULL }, { NULL, NULL } }, "1x" },
 #ifdef ARMPSX_ARCHIVES
 	{ "armpsx_zip", "Unpack Archives To", NULL,
 		"Where a disc in a .zip or .7z goes before it plays. RAM refuses a disc it has no room for; "
@@ -634,6 +634,15 @@ static void loadBios(char region) {
 static const char* option(const char* key) {
 	struct retro_variable v = { key, NULL };
 	return environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) ? v.value : NULL;
+}
+
+static int cdSpeed(const char* key, bool seek) {
+	const char* value = option(key);
+	if (seek && value && !strcmp(value, "Instant")) return 0;
+	int speed = value ? atoi(value) : 1;
+	// Accept legacy configurations returned by frontends after removing 10x from the menu.
+	if (!seek && speed == 10) speed = 16;
+	return speed >= 1 && speed <= 16 ? speed : 1;
 }
 
 static bool isOn(const char* key) {
@@ -1215,11 +1224,9 @@ bool retro_load_game(const struct retro_game_info* game) {
 	const char* mode = option("armpsx_mode");
 	if (mode) psx->mode = psxMode(mode);
 	if (!strcmp(option("armpsx_cpu") ? option("armpsx_cpu") : "", "Interpreter")) jitFree(psx);
-	psx->cdReadSpeed = option("armpsx_cd_read") ? atoi(option("armpsx_cd_read")) : 1;
-	psx->cdSeekSpeed = option("armpsx_cd_seek") ? atoi(option("armpsx_cd_seek")) : 1;
+	psx->cdReadSpeed = cdSpeed("armpsx_cd_read", false);
+	psx->cdSeekSpeed = cdSpeed("armpsx_cd_seek", true);
 	if (option("armpsx_draw_threads")) psx->gpuWorkers = !strcmp(option("armpsx_draw_threads"), "2") ? 2 : !strcmp(option("armpsx_draw_threads"), "Auto") ? 0 : 1;
-	if (psx->cdReadSpeed < 1) psx->cdReadSpeed = 1;
-	if (psx->cdSeekSpeed < 1) psx->cdSeekSpeed = 1;
 	liveOptions();
 	snprintf(gamePath, sizeof gamePath, "%s", game->path);
 	zipInRam = false;

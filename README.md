@@ -57,6 +57,20 @@ See [the BIOS documentation](bios/README.md) for source provenance, bundled noti
 The standalone app (an SDL2 program around the core, from the `armulators` submodule) builds with
 `-DARMPSX_APP=ON`; its AppImages with `armulators/package/appimage/build.sh`, then `package.sh`.
 
+## CD speed options
+
+CD Read Speed offers up to 16x; CD Seek Speed offers up to 16x or Instant. Instant
+removes the mechanical seek delay while preserving sector acquisition and the
+controller's command acknowledgment/completion sequence. XA audio streaming and
+CD audio retain their normal pacing. Both options default to 1x and apply when
+loading the next game. Older 10x read values returned by a frontend map to 16x.
+
+The generated-disc regression checks actual payload bytes, sector order, 16x
+throughput, audio-stream pacing and delayed command acknowledgments:
+
+    cmake --build build --target cd-speed-test
+    ./build/cd-speed-test
+
 ## License
 
 GNU General Public License, version 2 or (at your option) any later version.

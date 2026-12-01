@@ -497,9 +497,16 @@ int main(int argc, char** argv) {
 	if (getenv("PSXRUN_WIDE")) GTE_SetWidescreen(atoi(getenv("PSXRUN_WIDE")));
 	// PSXRUN_CLOCK=percent: the recompiled CPU's clock
 	if (getenv("PSXRUN_CLOCK")) p->cpuClock = atoi(getenv("PSXRUN_CLOCK"));
-	// PSXRUN_CDREAD=n, PSXRUN_CDSEEK=n: the CD-ROM's data reads and seeks n times faster
-	if (getenv("PSXRUN_CDREAD")) p->cdReadSpeed = atoi(getenv("PSXRUN_CDREAD"));
-	if (getenv("PSXRUN_CDSEEK")) p->cdSeekSpeed = atoi(getenv("PSXRUN_CDSEEK"));
+	// PSXRUN_CDREAD=n, PSXRUN_CDSEEK=n: data reads/seeks n times faster (seek 0 or Instant: no seek delay)
+	if (getenv("PSXRUN_CDREAD")) {
+		p->cdReadSpeed = atoi(getenv("PSXRUN_CDREAD"));
+		if (p->cdReadSpeed < 1) p->cdReadSpeed = 1;
+	}
+	if (getenv("PSXRUN_CDSEEK")) {
+		const char* value = getenv("PSXRUN_CDSEEK");
+		p->cdSeekSpeed = !strcmp(value, "Instant") ? 0 : atoi(value);
+		if (p->cdSeekSpeed < 0) p->cdSeekSpeed = 1;
+	}
 	// PSXRUN_CHEAT=code;code...: GameShark codes on
 	if (getenv("PSXRUN_CHEAT")) {
 		char codes[4096];

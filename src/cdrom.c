@@ -1370,11 +1370,16 @@ int64_t CDC_Update(const int64_t timestamp)
     }
     else if(PendingCommandPhase >= 2)	// Command phase 2+
     {
-     BeginResults();
-
-     const CDC_CTEntry *command = &Commands[PendingCommand];
-
-     next_time = command->func2();
+     // An Instant seek can finish before the CPU consumes its ACK. Preserve
+     // that response and the controller's receive delay before publishing INT2.
+     if(P->cdSeekSpeed == 0 && ((IRQBuffer & 0xF) || CDCReadyReceiveCounter > 0))
+      next_time = 256;
+     else
+     {
+      BeginResults();
+      const CDC_CTEntry *command = &Commands[PendingCommand];
+      next_time = command->func2();
+     }
     }
     else	// Command phase 1
     {
@@ -1770,8 +1775,14 @@ static int32_t CalcSeekTime(int32_t initial, int32_t target, bool motor_on, bool
 
  ret += PSX_GetRandU32(0, 25000);
 
+ // Zero means Instant: keep the counter armed for one cycle so the normal
+ // seek completion and command IRQ sequence still runs. A zero counter is idle.
+ if(P->cdSeekSpeed == 0)
+  return 1;
+
  // armPSX's option: seeks faster
  ret /= P->cdSeekSpeed;
+ if(ret < 1) ret = 1;
 
  return(ret);
 }
