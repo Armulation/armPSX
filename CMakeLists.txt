@@ -160,3 +160,12 @@ if(ARMPSX_APP)
 		set_target_properties(vulkan-frontend-test PROPERTIES LINKER_LANGUAGE CXX)
 	endif()
 endif()
+
+add_executable(openbios-card-test EXCLUDE_FROM_ALL tests/openbios-card.c)
+target_link_libraries(openbios-card-test PRIVATE armpsx)
+set_target_properties(openbios-card-test PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+
+enable_testing()
+foreach(card_case format failure transfer checksum rename load allocation chain)
+	add_test(NAME openbios-card-${card_case} COMMAND openbios-card-test ${card_case})
+endforeach()

@@ -42,6 +42,8 @@ This builds `psxrun`, a command-line runner, and two libretro cores. The core
 uses a BIOS from the system folder when there is one: `scph5501.bin` (USA), `scph5502.bin` (Europe)
 or `scph5500.bin` (Japan). Without one, or with the BIOS option set to Open BIOS, it runs its own.
 `bios/build.sh` rebuilds that (with Docker) into `bios/armpsx-bios.bin` and `src/bios-image.c`.
+See [the BIOS documentation](bios/README.md) for source provenance, bundled notices, card tests and
+[the compatibility audit](docs/openbios-audit.md).
 
 - `armpsx_libretro.so` leaves `.zip` and `.7z` files to RetroArch, which unpacks them, so
   achievements identify the disc inside (a `.chd` or `.pbp`; RetroArch unpacks only one file, so a

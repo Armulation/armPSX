@@ -74,7 +74,10 @@ int fileClose(int fd) {
 		lastError = EBADF;
 		return -1;
 	}
-	if (f->device->close) f->device->close(f);
+	if (f->device->close && f->device->close(f) < 0) {
+		lastError = (int) f->error;
+		return -1;
+	}
 	f->flags = 0;
 	return fd;
 }

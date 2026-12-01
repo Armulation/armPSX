@@ -503,3 +503,8 @@ exec:
 	lw    $s0, 0x38($s0)
 	jr    $ra
 	li    $v0, 1
+
+/* Keep third-party notices in the ROM and therefore in cores that embed it. */
+	.section .romdata.notices, "a", @progbits
+	.incbin "NOTICE"
+	.byte 0

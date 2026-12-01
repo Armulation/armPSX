@@ -14,6 +14,8 @@ armpsx-bios.bin: out/bios.elf
 out/bios.elf: $(OBJECTS) bios.ld
 	$(CC) $(CFLAGS) -static -no-pie -nostdlib -Wl,--build-id=none -T bios.ld -o $@ $(OBJECTS) -lgcc
 
+out/start.S.o: NOTICE
+
 out/font.S.o: font.S font/font1.raw font/font2.raw
 	@mkdir -p out
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -21,6 +23,12 @@ out/font.S.o: font.S font/font1.raw font/font2.raw
 out/%.o: % kernel.h
 	@mkdir -p out
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# Cold card allocation/formatting code lives in ROM to keep kernel RAM below
+# 0xdf80. Calls across the RAM/ROM boundary need full addresses on R3000.
+out/card.c.o: card.c kernel.h
+	@mkdir -p out
+	$(CC) $(CFLAGS) -mlong-calls -c $< -o $@
 
 # Booting runs once, from the ROM (calling the kernel in RAM from there)
 out/boot.c.o: boot.c kernel.h

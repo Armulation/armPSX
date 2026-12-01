@@ -224,7 +224,7 @@ static void cardStep(void) {
 static int cardRequest(int device, int op, int sector, uint8_t* buffer) {
 	int port = (device < 0 ? device + 15 : device) >> 4 & 1;
 	if (!(cardFlags[port] & CARD_IDLE)) return 0;
-	if (sector < 0 || sector > 0x400) return 0;
+	if (sector < 0 || sector >= 0x400) return 0;
 	cardDevice[port] = device;
 	cardSector[port] = sector;
 	cardBuffer[port] = buffer;

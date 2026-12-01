@@ -25,7 +25,14 @@ int cardTransfer(int port, int device, int op, int sector, uint8_t* buffer, uint
 
 static struct Frame dir[2][15];
 static bool dirRead[2];  // the directory above is the card's (until a new card or an error)
-static int buOperation[2];  // 1 info, 4 the directory, 0 none (a game's own low-level call)
+static int buOperation[2];  // 1 info, 2 read, 3 write, 4 directory, 0 none
+static struct {
+	struct File* file;
+	uint8_t* data;
+	int remaining;
+} transfer[2];
+static uint32_t loadSpec[2];
+static int loadFrames[2];
 static int autoFormat;
 static uint8_t buffer[2][128];
 
@@ -59,28 +66,38 @@ static bool sectorWrite(int device, int sector, uint8_t* from) {
 	return sectorMove(device, 4, sector, from);
 }
 
-// The directory read in: false without a formatted card.
+static bool checksumValid(const uint8_t* b) {
+	uint8_t sum = 0;
+	for (int i = 0; i < 127; i++) sum ^= b[i];
+	return sum == b[127];
+}
+
+// Reject damaged metadata before it can be used to allocate or overwrite save blocks.
 static bool loadDirectory(int device) {
 	int port = portOf(device);
 	uint8_t* b = buffer[port];
 	dirRead[port] = false;
 	if (!sectorRead(device, 0, b) || b[0] != 'M' || b[1] != 'C') return false;
 	for (int i = 0; i < 15; i++) {
-		if (!sectorRead(device, i + 1, (uint8_t*) &dir[port][i])) return false;
+		if (!sectorRead(device, i + 1, (uint8_t*) &dir[port][i]) || !checksumValid((uint8_t*) &dir[port][i])) return false;
 	}
 	dirRead[port] = true;
 	return true;
 }
 
-static bool format(int device);
+static bool format(int device) __attribute__((section(".romtext.card"), long_call));
 
 // The card checked (its first sector) and its directory read when it isn't yet.
 static bool checkCard(int device) {
 	int port = portOf(device);
 	uint8_t* b = buffer[port];
-	if (!sectorRead(device, 0, b) || b[0] != 'M' || b[1] != 'C') {
+	if (!sectorRead(device, 0, b)) {
 		dirRead[port] = false;
-		if (b[0] == 'M' || !autoFormat || !format(device)) return false;
+		return false;
+	}
+	if (b[0] != 'M' || b[1] != 'C') {
+		dirRead[port] = false;
+		if (!autoFormat || !format(device)) return false;
 	}
 	return dirRead[port] || loadDirectory(device);
 }
@@ -93,6 +110,7 @@ static bool saveFrame(int device, int index) {
 
 static bool format(int device) {
 	int port = portOf(device);
+	dirRead[port] = false;
 	uint8_t* b = buffer[port];
 	memset(b, 0, 128);
 	b[0] = 'M';
@@ -111,19 +129,35 @@ static bool format(int device) {
 	for (int i = 0; i < 20; i++) {
 		if (!sectorWrite(device, i + 16, b)) return false;
 	}
-	return sectorWrite(device, 63, buffer[port]) || true;
+	// Sector 63 is the write-test copy of the header, not the last broken-sector entry.
+	memset(b, 0, 128);
+	b[0] = 'M';
+	b[1] = 'C';
+	checksum(b);
+	if (!sectorWrite(device, 63, b)) return false;
+	dirRead[port] = true;
+	return true;
 }
 
 // ---- Low-level completions (A0 A7h-AAh): a card call the unit made ends with its event
 
 static void unitEnd(int port, uint32_t spec) {
+	if (spec != 0x0004) {
+		dirRead[port] = false;
+		if (transfer[port].file) transfer[port].file->error = EBUSY;
+	}
+	transfer[port].file = NULL;
+	loadFrames[port] = 0;
 	buOperation[port] = 0;
 	deliverEvent(EVENT_SWCARD, spec);
 }
 
+static void fileSectorDone(int port);
+
 void cardDone(void) {
 	int port = portOf(cardLastPort());
-	if (buOperation[port]) unitEnd(port, 0x0004);
+	if (buOperation[port] == 2 || buOperation[port] == 3) fileSectorDone(port);
+	else if (buOperation[port] == 1) unitEnd(port, 0x0004);
 }
 
 void cardFailed(void) {
@@ -146,8 +180,16 @@ void cardError(void) {
 	cardFailed();
 }
 
+static void resetCardEvents(void) {
+	undeliverEvent(EVENT_SWCARD, 0x0004);
+	undeliverEvent(EVENT_SWCARD, 0x8000);
+	undeliverEvent(EVENT_SWCARD, 0x2000);
+	undeliverEvent(EVENT_SWCARD, 0x0100);
+}
+
 int cardInfo(int device) {
 	int port = portOf(device);
+	if (buOperation[port]) return 0;
 	buOperation[port] = 1;
 	int r = cardInfoInternal(device);
 	if (!r) buOperation[port] = 0;
@@ -156,21 +198,19 @@ int cardInfo(int device) {
 
 // _card_load: the directory read again; its event when done (a card not formatted, the new card's). A
 // card read whole comes back when retail consoles finish reading its sectors 0-35, two frames each.
-static uint32_t loadSpec;
-static int loadFrames;
 static volatile uint32_t ticks;
 
 void cardTick(void) {
 	ticks++;
-	if (loadFrames && !--loadFrames) deliverEvent(EVENT_SWCARD, loadSpec);
+	for (int port = 0; port < 2; port++) {
+		if (loadFrames[port] && !--loadFrames[port]) unitEnd(port, loadSpec[port]);
+	}
 }
 
 int cardLoad(int device) {
 	int port = portOf(device);
-	undeliverEvent(EVENT_SWCARD, 0x0004);
-	undeliverEvent(EVENT_SWCARD, 0x8000);
-	undeliverEvent(EVENT_SWCARD, 0x2000);
-	undeliverEvent(EVENT_SWCARD, 0x0100);
+	if (buOperation[port]) return 0;
+	resetCardEvents();
 	uint8_t* b = buffer[port];
 	if (!sectorRead(device, 0, b)) {
 		deliverEvent(EVENT_SWCARD, 0x0100);
@@ -182,8 +222,9 @@ int cardLoad(int device) {
 			return 1;
 		}
 	}
-	loadSpec = loadDirectory(device) ? 0x0004 : 0x8000;
-	loadFrames = 74;
+	loadSpec[port] = loadDirectory(device) ? 0x0004 : 0x8000;
+	buOperation[port] = 4;
+	loadFrames[port] = 74;
 	return 1;
 }
 
@@ -222,9 +263,9 @@ static int sectorOf(int port, int first, uint32_t offset) {
 	return (block + 1) * 64 + (int) ((offset % 8192) / 128);
 }
 
-static int busOpen(struct File* f, const char* name, int mode) {
+static int __attribute__((section(".romtext.card"))) busOpen(struct File* f, const char* name, int mode) {
 	int port = portOf((int) f->deviceId);
-	if (!checkCard((int) f->deviceId)) {
+	if (buOperation[port] || !checkCard((int) f->deviceId)) {
 		f->error = EBUSY;
 		return -1;
 	}
@@ -234,16 +275,18 @@ static int busOpen(struct File* f, const char* name, int mode) {
 			f->error = EEXIST;
 			return -1;
 		}
-		int blocks = mode >> 16 ? mode >> 16 : 1;
+		unsigned blocks = (unsigned) mode >> 16;
+		if (!blocks) blocks = 1;
+		if (blocks > 15) { f->error = ENOSPC; return -1; }
 		int free[15], n = 0;
-		for (int i = 0; i < 15 && n < blocks; i++) {
+		for (int i = 0; i < 15 && (unsigned) n < blocks; i++) {
 			if ((dir[port][i].state & 0xf0) == 0xa0) free[n++] = i;
 		}
-		if (n < blocks) {
+		if ((unsigned) n < blocks) {
 			f->error = ENOSPC;
 			return -1;
 		}
-		for (int i = 0; i < blocks; i++) {
+		for (unsigned i = 0; i < blocks; i++) {
 			struct Frame* e = &dir[port][free[i]];
 			memset(e, 0, sizeof *e);
 			e->state = i == 0 ? 0x51 : i == blocks - 1 ? 0x53 : 0x52;
@@ -268,13 +311,52 @@ static int busOpen(struct File* f, const char* name, int mode) {
 	return 0;
 }
 
-static int busTransfer(struct File* f, uint8_t* data, int size, bool write) {
+static bool fileSectorStart(int port) {
+	struct File* f = transfer[port].file;
+	int device = (int) f->deviceId;
+	int sector = sectorOf(port, (int) f->lba, f->offset);
+	if (sector < 0) return false;
+	return buOperation[port] == 3 ? cardWriteSector(device, sector, transfer[port].data) : cardReadSector(device, sector, transfer[port].data);
+}
+
+static void fileSectorDone(int port) {
+	struct File* f = transfer[port].file;
+	f->offset += 128;
+	transfer[port].data += 128;
+	transfer[port].remaining -= 128;
+	if (!transfer[port].remaining) {
+		uint32_t fd = f->fd;
+		unitEnd(port, 0x0004);
+		deliverEvent(fd, 0x0004);
+	} else if (!fileSectorStart(port)) unitEnd(port, 0x8000);
+}
+
+static int __attribute__((section(".romtext.card"), long_call)) busTransfer(struct File* f, uint8_t* data, int size, bool write) {
 	int port = portOf((int) f->deviceId);
-	undeliverEvent(EVENT_SWCARD, 0x0004);
-	undeliverEvent(EVENT_SWCARD, 0x8000);
+	if (buOperation[port]) { f->error = EBUSY; return -1; }
+	resetCardEvents();
 	if (size < 0 || (size & 127) || (f->offset & 127)) {
 		f->error = EINVAL;
 		return -1;
+	}
+	if (f->offset > f->length) { f->error = EINVAL; return -1; }
+	if ((uint32_t) size > f->length - f->offset) size = (int) (f->length - f->offset);
+	if (f->flags & FILE_ASYNC) {
+		undeliverEvent(f->fd, 0x0004);
+		if (!size) { deliverEvent(EVENT_SWCARD, 0x0004); return 0; }
+		uint32_t sr = interruptsOff();
+		buOperation[port] = write ? 3 : 2;
+		transfer[port].file = f;
+		transfer[port].data = data;
+		transfer[port].remaining = size;
+		if (!fileSectorStart(port)) {
+			unitEnd(port, 0x8000);
+			interruptsBack(sr);
+			f->error = EBUSY;
+			return -1;
+		}
+		interruptsBack(sr);
+		return 0;
 	}
 	int done = 0;
 	for (; done < size && f->offset < f->length; done += 128, f->offset += 128) {
@@ -286,7 +368,6 @@ static int busTransfer(struct File* f, uint8_t* data, int size, bool write) {
 			return -1;
 		}
 	}
-	if (f->flags & FILE_ASYNC) deliverEvent(EVENT_SWCARD, 0x0004);
 	return done;
 }
 
@@ -299,14 +380,24 @@ static int busWrite(struct File* f, void* data, int size) {
 }
 
 static int busClose(struct File* f) {
+	// Do not let a recycled FCB redirect an in-flight save into a different file.
+	if (transfer[portOf((int) f->deviceId)].file == f) { f->error = EBUSY; return -1; }
 	return 0;
 }
 
-static int busErase(struct File* f, const char* name) {
+static int __attribute__((section(".romtext.card"))) busErase(struct File* f, const char* name) {
 	int port = portOf((int) f->deviceId);
-	if (!checkCard((int) f->deviceId)) return 0;
+	if (buOperation[port] || !checkCard((int) f->deviceId)) return 0;
 	int i = findFile(port, name);
 	if (i < 0) return 0;
+	// Validate the complete chain before modifying it; malformed loops must not
+	// hang the BIOS or partially erase a different file.
+	uint32_t visited = 0;
+	for (int at = i; at != -1; at = dir[port][at].next) {
+		if (at < 0 || at >= 15 || (visited & (1u << at))) return 0;
+		if (at != i && dir[port][at].state != 0x52 && dir[port][at].state != 0x53) return 0;
+		visited |= 1u << at;
+	}
 	while (i >= 0 && i < 15) {
 		struct Frame* e = &dir[port][i];
 		int next = e->next;
@@ -318,12 +409,14 @@ static int busErase(struct File* f, const char* name) {
 }
 
 static int busFormat(struct File* f) {
+	if (buOperation[portOf((int) f->deviceId)]) return 0;
 	return format((int) f->deviceId);
 }
 
 static int busRename(struct File* from, const char* oldName, struct File* to, const char* newName) {
+	if (from->deviceId != to->deviceId) return 0;
 	int port = portOf((int) from->deviceId);
-	if (!checkCard((int) from->deviceId)) return 0;
+	if (buOperation[port] || !checkCard((int) from->deviceId)) return 0;
 	int i = findFile(port, oldName);
 	if (i < 0 || findFile(port, newName) >= 0) return 0;
 	memset(dir[port][i].name, 0, sizeof dir[port][i].name);
@@ -341,7 +434,7 @@ static struct DirEntry* busNext(struct File* f, struct DirEntry* out) {
 		memset(out, 0, sizeof *out);
 		strncpy(out->name, e->name, 20);
 		out->size = (uint32_t) e->size;
-		out->lba = (uint32_t) listNext;
+		out->lba = (uint32_t) (listNext + 1) * 64;
 		out->attributes = 0x50;
 		listNext++;
 		return out;
