@@ -126,6 +126,8 @@ static GfxTexture* makeTexture(struct Glr* r, int w, int h, enum GfxFormat forma
 	return gfxCreateTexture(r->device, &(struct GfxTextureInfo) { w, h, format, usage, 1 });
 }
 
+static void prepareDraws(struct Glr* r);
+
 struct Glr* glrCreate(GfxDevice* device, int scale, char* error, size_t errorSize) {
 	struct Glr* r = calloc(1, sizeof *r);
 	if (!r) return NULL;
@@ -162,6 +164,7 @@ struct Glr* glrCreate(GfxDevice* device, int scale, char* error, size_t errorSiz
 		glrDestroy(r);
 		return NULL;
 	}
+	prepareDraws(r);
 	return r;
 }
 
@@ -281,6 +284,40 @@ static struct GfxState drawState(const struct Glr* r, int blend, int depth, int 
 		s.depthWrite = depth != DEPTH_TEST;
 	}
 	return s;
+}
+
+// Asks gfx to make the draw pipelines a game will want in the background (gfxPrepare), for VRAM's pass as
+// it is now. That's each kind (draw.frag's KIND) with and without PGXP's precision, plus the fetch program's,
+// most drawn first. Where blending or depth isn't dynamic state in the driver, only the most drawn blends
+// and depth tests are prepared, and the rest are made when first drawn. Vulkan only: on GL, preparing makes
+// Mesa start compiler threads that last as long as the display, and glr's GL programs come from gfx's
+// program binaries.
+static void prepareDraws(struct Glr* r) {
+	struct GfxCaps const* caps = gfxCaps(r->device);
+	if (caps->gl) return;
+	struct GfxLayout const layout = { { GFX_FORMAT_RGBA8 }, r->depth ? GFX_FORMAT_DEPTH_STENCIL : GFX_FORMAT_NONE, r->samples > 1 ? r->samples : 1 };
+	// Textured 4-, 8- and 15-bit, untextured, raw textured, and a line at 1x
+	static const int kinds[] = { 5, 9, 13, 0, 7, 11, 15, 32 };
+	static const int blends[] = { BLEND_NONE, BLEND_KEEP_MASKED, 0, 1 };
+	int const blendCount = caps->dynamicBlend ? 1 : (int) (sizeof blends / sizeof *blends);
+	int const depthCount = r->depth && !caps->dynamicState ? 2 : 1;
+	for (int precise = 0; precise <= 16; precise += 16) {
+		for (size_t k = 0; k < sizeof kinds / sizeof *kinds; k++) {
+			int const kind = kinds[k] | precise;
+			if ((kind & 32) && (r->scale > 1 || precise)) continue;
+			for (int depth = 0; depth < depthCount; depth++) {
+				for (int b = 0; b < blendCount; b++) {
+					struct GfxState const s = drawState(r, blends[b], depth, kind);
+					gfxPrepare(r->device, r->draw, &s, &layout);
+				}
+				if (r->fetch) {
+					// Semi-transparent runs test PGXP's depth but never write it
+					struct GfxState const s = drawState(r, BLEND_FETCH, depth == 0 ? DEPTH_FAR : DEPTH_TEST, kind);
+					gfxPrepare(r->device, r->fetch, &s, &layout);
+				}
+			}
+		}
+	}
 }
 
 // Uses the blit program for kind with blend (BLEND_NONE or BLEND_KEEP_MASKED), binding vram as its VRAM.
@@ -1048,6 +1085,7 @@ void glrOptions(struct Glr* r, int options) {
 	int was = r->options;
 	r->options = options;
 	if ((was ^ options) & (GLR_DEPTH | GLR_MSAA_MASK)) surfaces(r);
+	prepareDraws(r);
 }
 
 void glrStats(struct Glr* r, uint64_t stats[GLR_STATS]) {
