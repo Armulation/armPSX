@@ -963,16 +963,24 @@ static void glDrop(void* user, GfxDevice* device) {
 	if (egl) gfxEglRelease(egl);
 }
 
+// Ends gfx's turn at each picture on the shared context. The frontend's context only fences the picture
+// there (pictureShared), and the turn's streams can only be reused once the turn ends. In the frontend's
+// own context, gfxGlPresent ends the turn.
+static void glFrame(void* user, GfxDevice* device, void* renderer) {
+	gfxFlush(device);
+}
+
 // The frontend has made the context, or made it again, so the GPU renderer starts in it from VRAM as it is.
 static void hwReset(void) {
 	char error[256] = "";
 	glScale = scaleOption();
-	host = (struct GfxHost) { glMake, glDrop, NULL, NULL, NULL };
+	host = (struct GfxHost) { glMake, glDrop, NULL, glFrame, NULL };
 	egl = loadShowGl() ? gfxEglCreateShared(glProc, error, sizeof error) : NULL;
 	shared = egl && gpuGlStart(psx, &host, glScale, true, error, sizeof error);
 	if (!shared) {
 		gfxEglDestroy(egl);
 		egl = NULL;
+		host.frame = NULL;
 		if (!gpuGlStart(psx, &host, glScale, false, error, sizeof error)) {
 			log_cb(RETRO_LOG_ERROR, "armPSX: OpenGL renderer: %s; the software renderer's picture is shown\n", error);
 			return;
