@@ -39,6 +39,8 @@ static struct retro_hw_render_callback hw;
 // thread of its own and the picture is copied into the frontend's framebuffer here. Otherwise it runs
 // here, in the frontend's context.
 static bool shared;
+// Whether auto GPU only giving up for this game has been logged, so it's logged only once.
+static bool gpuOnlyToldOff;
 // The renderer's own context sharing the frontend's, for when it runs on a thread of its own (gfx-egl.h).
 // NULL when it uses the frontend's context on this thread.
 static struct GfxEgl* egl;
@@ -350,10 +352,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"a few edge pixels differ from the console.",
 		NULL, "video", { { "Accurate", NULL }, { "Fast", NULL }, { NULL, NULL } }, "Accurate" },
 	{ "armpsx_gpu_only", "Draw on the GPU Only", NULL,
-		"OpenGL and Vulkan. Off: the CPU draws each frame too, keeping VRAM as the console's for games that read it. "
-		"On: the CPU's drawing is left out, much faster on OpenGL and cooler on handhelds; VRAM comes back from the GPU "
-		"when a game, a save state, rewind or run-ahead reads it, slowly if every frame, with the enhancements' colors.",
-		NULL, "video", OFF_ON, "Off" },
+		"OpenGL and Vulkan. On: the CPU's drawing is left out, much faster on OpenGL and cooler on handhelds; what a game "
+		"reads of VRAM comes back from the GPU (with the enhancements' colors), all of it for a save state, rewind or "
+		"run-ahead, slowly if every frame. Auto: On until reading VRAM back costs over 1 ms a frame, then Off for the game. "
+		"Off: the CPU draws each frame too, keeping VRAM as the console's for games that read it.",
+		NULL, "video", { { "Auto", NULL }, { "On", NULL }, { "Off", NULL }, { NULL, NULL } }, "Auto" },
 	{ "armpsx_late_picture", "Picture a Frame Late", NULL,
 		"Software renderer: shows each picture a frame late, so it's drawn while the next frame runs, for a frame more "
 		"input lag. Upscaled: nearly twice the time to draw it. Always: at 1x too, the emulation not waiting for the "
@@ -731,7 +734,11 @@ static void glOptions(void) {
 	gpuGlPost(psx, glOptionsAt, (void*) (intptr_t) options);
 	// GPU only is allowed only where the renderer has a thread of its own, which can read VRAM back whenever
 	// a state is saved. That rules out the frontend's own GL context, which is current only in retro_run.
-	gpuSetGpuOnly(psx, isOn("armpsx_gpu_only") && (shared || hw.context_type == RETRO_HW_CONTEXT_VULKAN));
+	// The renderer needs a context or device of its own, which reads VRAM back whenever asked.
+	const char* only = option("armpsx_gpu_only");
+	psx->gpuOnlyAuto = !only || !strcmp(only, "Auto");
+	bool const wanted = !only || strcmp(only, "Off") != 0;
+	gpuSetGpuOnly(psx, wanted && !(psx->gpuOnlyAuto && psx->gpuOnlyGaveUp) && (shared || hw.context_type == RETRO_HW_CONTEXT_VULKAN));
 	pictureWhereShown();
 }
 
@@ -1244,6 +1251,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		stickCalibrationLoad(sticks);
 	}
 	psx = psxCreate();
+	gpuOnlyToldOff = false;
 	psx->picture565 = format == RETRO_PIXEL_FORMAT_RGB565;
 	rotationSet = ~0u;
 	const char* mode = option("armpsx_mode");
@@ -1658,6 +1666,10 @@ void retro_run(void) {
 	// If the renderer is in the frontend's own GL context, the frontend has drawn in it since the last frame
 	if (psx->gpuGl && !shared && hw.context_type != RETRO_HW_CONTEXT_NONE && hw.context_type != RETRO_HW_CONTEXT_VULKAN) gpuGlRun(psx, glForget, NULL);
 	psxRunFrame(psx);
+	if (psx->gpuOnlyGaveUp && !gpuOnlyToldOff) {
+		log_cb(RETRO_LOG_INFO, "armPSX: Draw on the GPU Only (Auto) is off for this game: reading VRAM back from the GPU took over 1 ms a frame\n");
+		gpuOnlyToldOff = true;
+	}
 	for (unsigned port = 0; port < 8; port++) {
 		const struct Pad* d = sioPlayer(psx, (int) port);
 		if (!d) break;

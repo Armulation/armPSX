@@ -243,11 +243,17 @@ struct Psx {
 	struct GpuGl* gpuGl;  // the GL renderer's side, drawing the picture as well
 	bool softPicture;  // the software renderer's picture made too, with the GL renderer on
 	// GPU only (gpuSetGpuOnly): with the GPU renderer on and a drawing thread, the software renderer
-	// doesn't draw. Its VRAM, which is the emulation's, falls behind (vramStale) until something reads it
-	// through gpuVram, such as the CPU or a save state. That reads the GPU renderer's VRAM back at 1x
-	// (counted in vramReadBacks).
-	bool gpuOnly, vramStale;
-	unsigned vramReadBacks;
+	// doesn't draw. Its VRAM, which is the emulation's, falls behind (vramStale) until something reads it,
+	// such as gpuVram for a save state. That reads the GPU renderer's VRAM back at 1x (counted in
+	// vramReadBacks). A CPU read (a transfer from VRAM) reads back only its rectangle (counted in
+	// vramRectReads), once for all the draws left out so far (vramLeftOut). In auto mode (gpuOnlyAuto) it
+	// gives up for good (gpuOnlyGaveUp) and the software renderer draws again if reading VRAM back took
+	// more than 1 ms a frame over 120 frames (readNs). That happens when a game reads VRAM often, or when
+	// rewind, run-ahead or netplay save states. Each read waits for the GPU, and reading all of VRAM is
+	// much slower than reading a rectangle.
+	bool gpuOnly, vramStale, gpuOnlyAuto, gpuOnlyGaveUp;
+	unsigned vramReadBacks, vramRectReads, vramLeftOut, rectRead[5], windowFrames;
+	int64_t readNs;
 	bool pictureOff;  // a frame the frontend won't show: no picture made
 	// Frame skip, Fast and Balanced: after each buffer the game draws, frameSkip more not drawn (-1:
 	// one when skipAdvice says so). Only drawings outside the buffer shown are left out, so a skipped

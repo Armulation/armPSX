@@ -121,3 +121,7 @@ extern FILE* glrLogFile;
 extern int glrFetch;
 // VRAM as drawn, at 1x (for tests).
 void glrReadVram(struct Glr*, uint16_t* vram);
+// Reads back just this rectangle (width up to 1024, height up to 512, wrapping round VRAM's edges) into
+// the same place in vram. It serves a CPU read of VRAM while the software renderer draws nothing (GPU
+// only).
+void glrReadVramRect(struct Glr*, uint16_t* vram, int x, int y, int width, int height);

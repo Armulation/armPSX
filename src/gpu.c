@@ -1743,6 +1743,7 @@ static void queueJob(struct Psx* p, int type, const uint32_t* w, int len, uint32
 	                   (type == JOB_COMMAND && (cc == 0x02 || (cc >= 0x20 && cc < 0xA0)));
 	if (draws && p->gpuOnly && p->gpuGl && !t->g.hires) {
 		p->vramStale = true;
+		++p->vramLeftOut;
 		return;
 	}
 	if (type == JOB_VRAM_WRITE) {
@@ -1898,6 +1899,40 @@ static void readVramBack(struct Glr* glr, void* vram) {
 	glrReadVram(glr, vram);
 }
 
+
+struct RectRead {
+	uint16_t* vram;
+	int x, y, w, h;
+};
+
+static void readRectBack(struct Glr* glr, void* arg) {
+	struct RectRead* r = arg;
+	glrReadVramRect(glr, r->vram, r->x, r->y, r->w, r->h);
+}
+
+// Returns VRAM for a CPU read (a transfer from VRAM). In GPU only, just the transfer's rectangle is read
+// back from the GPU renderer, once unless more was drawn since, and the rest is left out of date.
+static const uint16_t* vramForRead(struct Psx* p) {
+	struct GpuThread* t = p->gpuThread;
+	struct Gpu* g = &p->gpu;
+	if (!t || !p->gpuGl || !p->gpuOnly || !p->vramStale) return gpuVram(p);
+	// Sync so the drawing thread's VRAM has all the CPU's writes so far, whether the rectangle is read back
+	// or not
+	gpuSync(p);
+	unsigned const key[5] = { g->rwX, g->rwY, g->rwW, g->rwH, p->vramLeftOut };
+	if (memcmp(key, p->rectRead, sizeof key)) {
+		int64_t const from = nowNs();
+		// With an odd number of pixels, the last word's second pixel is past the end, so read it back too
+		int const w = (int) g->rwW + ((g->rwW * g->rwH) & 1);
+		struct RectRead r = { t->g.vram, (int) g->rwX, (int) g->rwY, w < 1024 ? w : 1024, (int) g->rwH };
+		gpuGlRun(p, readRectBack, &r);
+		memcpy(p->rectRead, key, sizeof key);
+		++p->vramRectReads;
+		p->readNs += nowNs() - from;
+	}
+	return t->g.vram;
+}
+
 const uint16_t* gpuVram(struct Psx* p) {
 	gpuSync(p);
 	struct GpuThread* t = p->gpuThread;
@@ -1905,12 +1940,14 @@ const uint16_t* gpuVram(struct Psx* p) {
 	// at 1x. The drawing thread also gets the GPU's current state (all commands done), since it may draw
 	// again.
 	if (t && p->vramStale) {
+		int64_t const from = nowNs();
 		if (p->gpuGl) gpuGlRun(p, readVramBack, t->g.vram);
 		gpuTakeState(&t->g, &p->gpu);
 		for (int i = 0; i < t->drawers - 1; i++) gpuTakeState(t->others[i], &p->gpu);
 		t->forget = true;
 		p->vramStale = false;
 		++p->vramReadBacks;
+		p->readNs += nowNs() - from;
 	}
 	return t ? t->g.vram : p->gpu.vram;
 }
@@ -1919,6 +1956,8 @@ void gpuSetGpuOnly(struct Psx* p, bool on) {
 	// When turned off, the drawing thread carries on from VRAM as the GPU renderer drew it
 	if (!on) gpuVram(p);
 	p->gpuOnly = on;
+	p->windowFrames = 0;
+	p->readNs = 0;
 }
 
 // The GL renderer's side: a GPU of its own taking the same commands, its drawing going to GL. Its
@@ -2862,7 +2901,7 @@ void gpuWrite(struct Psx* p, uint32_t address, uint32_t v) {
 static uint32_t readData(struct Psx* p) {
 	struct Gpu* g = &p->gpu;
 	if (g->inCommand == CMD_FBREAD) {
-		const uint16_t* vram = gpuVram(p);
+		const uint16_t* vram = vramForRead(p);
 		g->readBufferEx = 0;
 		for (int i = 0; i < 2; i++) {
 			g->readBufferEx |= (uint32_t) vram[(g->rwCurY & 511) * 1024 + (g->rwCurX & 1023)] << (i * 16);
@@ -3302,6 +3341,17 @@ static void setDrawers(struct Psx* p, int n) {
 void gpuFrameStarts(struct Psx* p) {
 	struct GpuThread* t = p->gpuThread;
 	if (t && t->autoDrawers) t->frameFrom = nowNs();
+	// With auto GPU only, check every 120 frames and give up if reading VRAM back took more than 1 ms a
+	// frame
+	if (p->gpuOnly && p->gpuOnlyAuto && ++p->windowFrames >= 120) {
+		bool const often = p->readNs > 120 * 1000000LL;
+		p->windowFrames = 0;
+		p->readNs = 0;
+		if (often) {
+			gpuSetGpuOnly(p, false);
+			p->gpuOnlyGaveUp = true;
+		}
+	}
 }
 
 // Auto, every 32 pictures: the other number of drawing threads tried for 32 pictures (one to two only

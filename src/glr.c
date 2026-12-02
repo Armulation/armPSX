@@ -1220,22 +1220,55 @@ void glrReadPicture(struct Glr* r, uint32_t* pixels) {
 	for (int i = 0; i < r->pictureW * r->pictureH; i++, c += 4) pixels[i] = (uint32_t) c[0] << 16 | (uint32_t) c[1] << 8 | c[2];
 }
 
-void glrReadVram(struct Glr* r, uint16_t* vram) {
+// Reads VRAM's rectangles back at 1x into the same places in vram. Each pixel comes from the middle of
+// its scaled-up pixel (which is what the GPU's words read), along with its mask bit.
+static void readVram1x(struct Glr* r, uint16_t* vram, const int rects[][4], int count) {
 	flush(r);
 	resolve(r);
 	endPass(r);
 	if (!r->vram1x) r->vram1x = makeTexture(r, 1024, 512, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET);
-	GfxReadback* rb = r->vram1x ? readback(r, 1024 * 512 * 4) : NULL;
-	if (!rb) return;
-	// Sample the middle of each scaled pixel, which is what the GPU's words read.
+	if (!r->vram1x) return;
 	gfxBeginPass(r->device, &(struct GfxPass) { .colors = { { r->vram1x, GFX_DISCARD, false, { 0 } } } });
 	useBlit(r, BLIT_VRAM1X, BLEND_NONE, r->target, GFX_NEAREST);
 	struct BlitConstants k = { { 0 }, 0 };
 	gfxConstants(r->device, &k, sizeof k);
-	gfxDraw(r->device, 3, 0);
+	for (int i = 0; i < count; i++) {
+		gfxScissor(r->device, rects[i][0], rects[i][1], rects[i][2], rects[i][3]);
+		gfxDraw(r->device, 3, 0);
+	}
 	gfxEndPass(r->device);
-	gfxReadTexture(r->device, rb, r->vram1x, 0, 0, 1024, 512);
-	const uint8_t* c = gfxReadbackWait(r->device, rb);
-	if (!c) return;
-	for (int i = 0; i < 1024 * 512; i++, c += 4) vram[i] = (uint16_t) (c[0] >> 3 | (c[1] >> 3) << 5 | (c[2] >> 3) << 10 | (c[3] >> 7) << 15);
+	for (int i = 0; i < count; i++) {
+		int const x = rects[i][0], y = rects[i][1], w = rects[i][2], h = rects[i][3];
+		GfxReadback* rb = readback(r, (size_t) w * (size_t) h * 4);
+		if (!rb) return;
+		gfxReadTexture(r->device, rb, r->vram1x, x, y, w, h);
+		const uint8_t* c = gfxReadbackWait(r->device, rb);
+		if (!c) return;
+		for (int row = 0; row < h; row++) {
+			uint16_t* out = vram + (y + row) * 1024 + x;
+			for (int column = 0; column < w; column++, c += 4) out[column] = (uint16_t) (c[0] >> 3 | (c[1] >> 3) << 5 | (c[2] >> 3) << 10 | (c[3] >> 7) << 15);
+		}
+	}
+}
+
+void glrReadVram(struct Glr* r, uint16_t* vram) {
+	static const int all[1][4] = { { 0, 0, 1024, 512 } };
+	readVram1x(r, vram, all, 1);
+}
+
+void glrReadVramRect(struct Glr* r, uint16_t* vram, int x, int y, int width, int height) {
+	// Past VRAM's right or bottom edge the rectangle wraps round, as the GPU reads it, so it can be up to
+	// four pieces
+	int rects[4][4], count = 0;
+	for (int dy = 0; dy < height;) {
+		int const y0 = (y + dy) & 511, rows = height - dy < 512 - y0 ? height - dy : 512 - y0;
+		for (int dx = 0; dx < width && count < 4;) {
+			int const x0 = (x + dx) & 1023, columns = width - dx < 1024 - x0 ? width - dx : 1024 - x0;
+			rects[count][0] = x0, rects[count][1] = y0, rects[count][2] = columns, rects[count][3] = rows;
+			count++;
+			dx += columns;
+		}
+		dy += rows;
+	}
+	readVram1x(r, vram, rects, count);
 }

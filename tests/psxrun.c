@@ -496,8 +496,12 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 		// PSXRUN_GPUONLY=1: only the GPU renderer draws, and VRAM is read back from it when something reads
-		// it (gpuSetGpuOnly). There's no software picture then.
-		if (getenv("PSXRUN_GPUONLY") && strcmp(getenv("PSXRUN_GPUONLY"), "0")) gpuSetGpuOnly(p, true);
+		// it (gpuSetGpuOnly). There's no software picture then. =auto works like the core's Auto, giving up
+		// if VRAM is read back on most frames.
+		if (getenv("PSXRUN_GPUONLY") && strcmp(getenv("PSXRUN_GPUONLY"), "0")) {
+			p->gpuOnlyAuto = !strcmp(getenv("PSXRUN_GPUONLY"), "auto");
+			gpuSetGpuOnly(p, true);
+		}
 		// PSXRUN_TEXTURES=dir, PSXRUN_TEXDUMP=dir: texture replacement and dump folders (PSXRUN_TEXPRELOAD=1: preloaded)
 		if (getenv("PSXRUN_TEXTURES") || getenv("PSXRUN_TEXDUMP")) gpuGlRun(p, glTexrep, texrepCreate(getenv("PSXRUN_TEXTURES"), getenv("PSXRUN_TEXDUMP"), getenv("PSXRUN_TEXPRELOAD") != NULL));
 		// PSX_GLOPTS=n: the renderer's GLR_* options
@@ -751,7 +755,10 @@ int main(int argc, char** argv) {
 	countReport();
 	if (p->libcryptMissing) fprintf(stderr, "LibCrypt disc without its .sbi: the game fails its copy check\n");
 	fprintf(stderr, "%d frames in %.2f s (%.1f fps), %.2f s CPU, pc %08x\n", frames, secs, (from > first ? frames - from + 1 : frames) / secs, cpu, p->cpu.pc);
-	if (p->gpuOnly) fprintf(stderr, "GPU only: VRAM read back from the GPU renderer %u times\n", p->vramReadBacks);
+	if (p->gpuOnly || p->gpuOnlyGaveUp) {
+		fprintf(stderr, "GPU only: VRAM read back from the GPU renderer %u times whole, %u rectangles%s\n", p->vramReadBacks, p->vramRectReads,
+		        p->gpuOnlyGaveUp ? "; given up (Auto)" : "");
+	}
 	if (timing) {
 		int const counted = from > first ? frames - from + 1 : frames;
 		fprintf(stderr, "timing: emulation thread %.3f ms CPU a frame, other threads %.3f ms", emulationCpu * 1e3 / counted, (cpu - emulationCpu) * 1e3 / counted);
