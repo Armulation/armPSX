@@ -685,12 +685,21 @@ void addCardDevice(void) {
 // since it went in, which the write clears), then its directory and broken-sector list (sectors 1-35)
 // read, the ports taking turns at each vertical blank. It returns when that is done, as retail
 // consoles do (about 75 frames).
+enum { BU_INIT_SPINS = 2000000 };  // some twenty frames of this loop with no step
+
 int busInit(void) {
  uint32_t sr;
  __asm__ volatile("mfc0 %0,$12" : "=r"(sr));
  if (!(sr&1)) return 0;
  cardLoad(0); cardLoad(0x10);
- while (*(volatile int*)&buOperation[0] || *(volatile int*)&buOperation[1]) {}
- for (uint32_t at=ticks; ticks-at<2;) {}
+ // The wait is the card driver's, a step each vertical blank: none without StartCARD, and it ends if
+ // the blanks stop coming (a game's own handler taking them). The loads go on when the driver does.
+ if (!cardDriverOn()) return 0;
+ uint32_t at=ticks, spins=0;
+ while (*(volatile int*)&buOperation[0] || *(volatile int*)&buOperation[1]) {
+  if (ticks!=at) { at=ticks; spins=0; }
+  else if (++spins>BU_INIT_SPINS) return 0;
+ }
+ for (at=ticks, spins=0; ticks-at<2;) if (++spins>BU_INIT_SPINS) break;
  return 0;
 }

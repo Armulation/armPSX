@@ -263,6 +263,10 @@ int cardLastPort(void) {
 	return cardDevice[cardLast];
 }
 
+bool cardDriverOn(void) {
+	return cardStarted;
+}
+
 int cardStatus(int port) {
 	return cardFlags[port & 1];
 }

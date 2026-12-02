@@ -369,6 +369,7 @@ void cardAllowNew(void);
 int cardLastPort(void);
 int cardStatus(int port);
 void cardTick(void);
+bool cardDriverOn(void);
 int cardWait(int port);
 
 /* card.c */
