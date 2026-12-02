@@ -357,6 +357,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"run-ahead, slowly if every frame. Auto: On until reading VRAM back costs over 1 ms a frame, then Off for the game. "
 		"Off: the CPU draws each frame too, keeping VRAM as the console's for games that read it.",
 		NULL, "video", { { "Auto", NULL }, { "On", NULL }, { "Off", NULL }, { NULL, NULL } }, "Auto" },
+	{ "armpsx_gl_thread", "OpenGL Renderer Thread", NULL,
+		"OpenGL. On: the renderer draws on a thread and GL context of its own beside the emulation, sharing the "
+		"frontend's where its EGL allows (Draw on the GPU Only needs it). Off: it draws in the frontend's own context, on "
+		"the emulation's thread, for a frontend whose shared contexts misbehave.",
+		NULL, "video", OFF_ON, "On" },
 	{ "armpsx_late_picture", "Picture a Frame Late", NULL,
 		"Software renderer: shows each picture a frame late, so it's drawn while the next frame runs, for a frame more "
 		"input lag. Upscaled: nearly twice the time to draw it. Always: at 1x too, the emulation not waiting for the "
@@ -488,6 +493,7 @@ static bool showOptions(void) {
 		{ "armpsx_crop", !gpu },
 		{ "armpsx_shader_accuracy", gpu },
 		{ "armpsx_gpu_only", gpu },
+		{ "armpsx_gl_thread", optionSet("armpsx_renderer", "OpenGL") },
 		{ "armpsx_filter", gpu },
 		{ "armpsx_dither", gpu },
 		{ "armpsx_true_color", gpu },
@@ -983,12 +989,19 @@ static void glFrame(void* user, GfxDevice* device, void* renderer) {
 	gfxFlush(device);
 }
 
-// The frontend has made the context, or made it again, so the GPU renderer starts in it from VRAM as it is.
-static void hwReset(void) {
+// Whether the renderer may have a thread and context of its own (OpenGL Renderer Thread).
+static bool glThreadOption(void) {
+	return !optionSet("armpsx_gl_thread", "Off");
+}
+static bool glThreaded;
+
+// Starts the GPU renderer in the frontend's context, from VRAM as it is. If the option and EGL allow, it
+// gets a thread of its own and a context sharing the frontend's (shared). Otherwise it uses the frontend's.
+static void glStart(void) {
 	char error[256] = "";
-	glScale = scaleOption();
+	glThreaded = glThreadOption();
 	host = (struct GfxHost) { glMake, glDrop, NULL, glFrame, NULL };
-	egl = loadShowGl() ? gfxEglCreateShared(glProc, error, sizeof error) : NULL;
+	egl = glThreaded && loadShowGl() ? gfxEglCreateShared(glProc, error, sizeof error) : NULL;
 	shared = egl && gpuGlStart(psx, &host, glScale, true, error, sizeof error);
 	if (!shared) {
 		gfxEglDestroy(egl);
@@ -1007,13 +1020,25 @@ static void hwReset(void) {
 	glOptions();
 }
 
-static void hwDestroy(void) {
+// The frontend has made the context, or made it again, so the GPU renderer starts in it.
+static void hwReset(void) {
+	glScale = scaleOption();
+	glStart();
+}
+
+// Stops the renderer (catching VRAM up) and frees its shared context and the framebuffer made for it in the
+// frontend's context.
+static void glStop(void) {
 	if (psx) gpuGlStop(psx);
 	gfxEglDestroy(egl);
 	egl = NULL;
 	if (showFb) fgl.DeleteFramebuffers(1, &showFb);
 	showFb = 0;
 	shared = false;
+}
+
+static void hwDestroy(void) {
+	glStop();
 }
 
 // The frontend's Vulkan device. gfx's Vulkan runs on it, and the picture is handed over with set_image
@@ -1700,6 +1725,10 @@ void retro_run(void) {
 				log_cb(RETRO_LOG_ERROR, "armPSX: renderer: %s\n", error);
 			}
 			glOptions();
+		} else if (hw.context_type != RETRO_HW_CONTEXT_VULKAN && glThreadOption() != glThreaded) {
+			// Restart the renderer on a thread of its own or in the frontend's context, as the option now says
+			glStop();
+			glStart();
 		}
 	}
 	// A buffer frame skip left out stays unshown (for at most 9 frames, should the game not flip again)
