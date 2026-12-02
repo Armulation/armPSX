@@ -1737,6 +1737,14 @@ static void queueJob(struct Psx* p, int type, const uint32_t* w, int len, uint32
 	if (p->gpuGl) glJob(p, type, w, len, cc);
 	struct GpuThread* t = p->gpuThread;
 	if (!t) return;
+	// In GPU only, commands that draw into VRAM (primitives, fills, copies) go to the GPU renderer alone.
+	// The CPU's writes and the commands that only set state still go to both.
+	bool const draws = type == JOB_QUAD || type == JOB_POLYLINE || type == JOB_POLYLINE_END ||
+	                   (type == JOB_COMMAND && (cc == 0x02 || (cc >= 0x20 && cc < 0xA0)));
+	if (draws && p->gpuOnly && p->gpuGl && !t->g.hires) {
+		p->vramStale = true;
+		return;
+	}
 	if (type == JOB_VRAM_WRITE) {
 		t->writes[t->writeCount++] = w[0];
 		if (t->writeCount == 16) flushWrites(p);
@@ -1884,9 +1892,33 @@ void gpuSync(struct Psx* p) {
 	t->waited += nowNs() - from;
 }
 
+static void gpuTakeState(struct Gpu* to, const struct Gpu* from);
+
+static void readVramBack(struct Glr* glr, void* vram) {
+	glrReadVram(glr, vram);
+}
+
 const uint16_t* gpuVram(struct Psx* p) {
 	gpuSync(p);
-	return p->gpuThread ? p->gpuThread->g.vram : p->gpu.vram;
+	struct GpuThread* t = p->gpuThread;
+	// In GPU only, once the drawing thread has left out some drawing, read VRAM back from the GPU renderer
+	// at 1x. The drawing thread also gets the GPU's current state (all commands done), since it may draw
+	// again.
+	if (t && p->vramStale) {
+		if (p->gpuGl) gpuGlRun(p, readVramBack, t->g.vram);
+		gpuTakeState(&t->g, &p->gpu);
+		for (int i = 0; i < t->drawers - 1; i++) gpuTakeState(t->others[i], &p->gpu);
+		t->forget = true;
+		p->vramStale = false;
+		++p->vramReadBacks;
+	}
+	return t ? t->g.vram : p->gpu.vram;
+}
+
+void gpuSetGpuOnly(struct Psx* p, bool on) {
+	// When turned off, the drawing thread carries on from VRAM as the GPU renderer drew it
+	if (!on) gpuVram(p);
+	p->gpuOnly = on;
 }
 
 // The GL renderer's side: a GPU of its own taking the same commands, its drawing going to GL. Its
@@ -2170,6 +2202,8 @@ bool gpuGlStart(struct Psx* p, const struct GfxHost* host, int scale, bool threa
 void gpuGlStop(struct Psx* p) {
 	struct GpuGl* gl = p->gpuGl;
 	if (!gl) return;
+	// Read VRAM back as the GPU renderer drew it, so the software renderer can carry on from there
+	if (p->vramStale) gpuVram(p);
 	if (gl->g.glr) gpuGlRun(p, glTeardown, &gl->host);
 	if (gl->threaded) {
 		pthread_mutex_lock(&gl->lock);
@@ -3027,7 +3061,7 @@ static void outputLine(struct Psx* p) {
 		uint32_t at = other ? (uint32_t) ((line ^ 1) * FB_WIDTH + (DRXBO - dmpa)) : offset;
 		uint32_t y = other && p->mode != MODE_EXACT ? (g->curLineY - g->fieldReadout + !g->fieldReadout) & 0x1FF : g->curLineY;
 		struct GpuThread* t = p->gpuThread;
-		if (p->pictureOff || (p->gpuGl && !p->softPicture)) {
+		if (p->pictureOff || (p->gpuGl && (!p->softPicture || p->gpuOnly))) {
 			if (t) {
 				t->forget = true;
 				t->lateReady = false;
@@ -3475,16 +3509,21 @@ static void glUploadAll(struct Glr* glr, void* arg) {
 #define GPU_STATE offsetof(struct Gpu, clut)
 #define GPU_STATE_SIZE (offsetof(struct Gpu, ditherLut) - GPU_STATE)
 
-// Another GPU drawing for this one (with its own VRAM, drawn lines and renderer) as this one is now.
-static void gpuPartner(struct Gpu* to, const struct Gpu* from) {
+// Puts another GPU that draws for this one (with its own VRAM, drawn lines and renderer) into this one's
+// current state. gpuPartner copies the VRAM as well.
+static void gpuTakeState(struct Gpu* to, const struct Gpu* from) {
 	bool drawPixels = to->drawPixels;
 	int8_t drawParity = to->drawParity;
 	struct Glr* glr = to->glr;
 	memcpy((char*) to + GPU_STATE, (const char*) from + GPU_STATE, GPU_STATE_SIZE);
-	memcpy(to->vram, from->vram, sizeof to->vramStore);
 	to->drawPixels = drawPixels;
 	to->drawParity = drawParity;
 	to->glr = glr;
+}
+
+static void gpuPartner(struct Gpu* to, const struct Gpu* from) {
+	gpuTakeState(to, from);
+	memcpy(to->vram, from->vram, sizeof to->vramStore);
 }
 
 // The GPU and VRAM. Loaded, the drawing thread's and the GL renderer's GPUs start again from them.
@@ -3496,7 +3535,8 @@ void gpuState(struct Psx* p, struct SaveState* s) {
 		glFlushWrites(gl);
 		glWait(gl);
 	}
-	stateBytes(s, s->load ? g->vramStore : (uint16_t*) gpuVram(p), sizeof g->vramStore);
+	// VRAM is only read back when saving, not when just working out the size
+	stateBytes(s, s->load || !s->data ? g->vramStore : (uint16_t*) gpuVram(p), sizeof g->vramStore);
 	bool drawPixels = g->drawPixels, roughTime = g->roughTime;
 	int8_t drawParity = g->drawParity;
 	struct Glr* glr = g->glr;
@@ -3507,6 +3547,7 @@ void gpuState(struct Psx* p, struct SaveState* s) {
 	g->roughTime = roughTime;
 	g->drawParity = drawParity;
 	g->glr = glr;
+	p->vramStale = false;
 	if (t) {
 		gpuSync(p);
 		t->forget = true;

@@ -242,6 +242,12 @@ struct Psx {
 	bool pictureLateAll;  // and not upscaled too
 	struct GpuGl* gpuGl;  // the GL renderer's side, drawing the picture as well
 	bool softPicture;  // the software renderer's picture made too, with the GL renderer on
+	// GPU only (gpuSetGpuOnly): with the GPU renderer on and a drawing thread, the software renderer
+	// doesn't draw. Its VRAM, which is the emulation's, falls behind (vramStale) until something reads it
+	// through gpuVram, such as the CPU or a save state. That reads the GPU renderer's VRAM back at 1x
+	// (counted in vramReadBacks).
+	bool gpuOnly, vramStale;
+	unsigned vramReadBacks;
 	bool pictureOff;  // a frame the frontend won't show: no picture made
 	// Frame skip, Fast and Balanced: after each buffer the game draws, frameSkip more not drawn (-1:
 	// one when skipAdvice says so). Only drawings outside the buffer shown are left out, so a skipped
@@ -399,6 +405,7 @@ void gpuReset(struct Psx* p);
 void gpuSync(struct Psx* p);
 void gpuFree(struct Psx* p);
 const uint16_t* gpuVram(struct Psx* p);
+void gpuSetGpuOnly(struct Psx* p, bool on);
 // The GPU renderer (glr.h) draws the picture at scale on a gfx device made by its host (Armulators'
 // gfx-host.h, which hosts the renderers of every emulator). It runs on a thread of its own (threaded)
 // or on the emulation's thread. The host's frame callback gets the renderer after each picture.
