@@ -928,6 +928,9 @@ static int scaleOption(void) {
 }
 
 static unsigned showFb;
+// The renderer thread's wrapper for what's attached to the frontend's framebuffer (shared). It's made
+// again for each picture and goes away with the renderer's device.
+static GfxTexture* frontendTarget;
 static struct {
 	void (*GenFramebuffers)(int, unsigned*);
 	void (*DeleteFramebuffers)(int, const unsigned*);
@@ -938,13 +941,15 @@ static struct {
 	void (*WaitSync)(void*, unsigned, uint64_t);
 	void (*DeleteSync)(void*);
 	void (*Flush)(void);
+	void (*GetFramebufferAttachmentParameteriv)(unsigned, unsigned, unsigned, int*);
 } fgl;
 
 #define FGL(name) (*(void**) &fgl.name = glProc("gl" #name), fgl.name != NULL)
 
 static bool loadShowGl(void) {
 	return FGL(GenFramebuffers) && FGL(DeleteFramebuffers) && FGL(BindFramebuffer) && FGL(FramebufferTexture2D) &&
-	       FGL(BlitFramebuffer) && FGL(FenceSync) && FGL(WaitSync) && FGL(DeleteSync) && FGL(Flush);
+	       FGL(BlitFramebuffer) && FGL(FenceSync) && FGL(WaitSync) && FGL(DeleteSync) && FGL(Flush) &&
+	       FGL(GetFramebufferAttachmentParameteriv);
 }
 
 // Makes the renderer's device: gfx's GL on the shared context, made current where the renderer runs, or
@@ -959,6 +964,7 @@ static void glForget(struct Glr* glr, void* arg) {
 }
 
 static void glDrop(void* user, GfxDevice* device) {
+	frontendTarget = NULL;
 	gfxDestroy(device);
 	if (egl) gfxEglRelease(egl);
 }
@@ -1100,59 +1106,95 @@ static void show(struct Glr* glr, void* arg) {
 		}
 		return;
 	}
-	GfxTexture* screen = gfxGlScreen(d, w, h);
+	GfxTexture* screen = gfxGlScreen(d, (unsigned) hw.get_current_framebuffer(), w, h);
 	if (screen) {
 		glrPictureInto(glr, screen);
-		gfxGlPresent(d, (unsigned) hw.get_current_framebuffer());
+		gfxGlPresent(d);
 	}
 }
 
 struct SharedPicture {
+	// From the frontend: its framebuffer's color attachment (0 if there's none the renderer can draw
+	// into), the picture's size, and a fence after the frontend's work so far.
+	unsigned attachment;
+	bool renderbuffer;
+	int width, height;
+	void* wait;
+	// From the renderer: the picture's texture when there's no attachment (for the frontend to copy), and
+	// a fence after the picture.
 	unsigned texture;
 	void* sync;
 };
 
-// Gives the frontend's context, which shares the renderer's objects, the picture's texture and the fence
-// it must wait for before reading it.
+// Runs on the renderer's thread and draws the picture straight into what's attached to the frontend's
+// framebuffer. Framebuffers aren't shared between contexts, but textures and renderbuffers are. It first
+// waits for the frontend's work so far, which read the last picture. With no attachment, it draws into a
+// texture of its own.
 static void pictureShared(struct Glr* glr, void* arg) {
 	struct SharedPicture* picture = arg;
-	GfxTexture* t = glrPictureTexture(glr);
-	picture->texture = t ? gfxGlTexture(t) : 0;
-	picture->sync = gfxGlFence(glrDevice(glr));
-}
-
-static void waitShared(struct Glr* glr, void* sync) {
-	gfxGlWait(glrDevice(glr), sync);
+	GfxDevice* d = glrDevice(glr);
+	gfxGlWait(d, picture->wait);
+	if (frontendTarget) gfxDestroyTexture(d, frontendTarget);
+	frontendTarget = picture->attachment ? gfxGlWrapTarget(d, picture->attachment, picture->renderbuffer, picture->width, picture->height, true) : NULL;
+	picture->texture = 0;
+	if (frontendTarget) {
+		glrPictureInto(glr, frontendTarget);
+	} else {
+		GfxTexture* t = glrPictureTexture(glr);
+		picture->texture = t ? gfxGlTexture(t) : 0;
+	}
+	picture->sync = gfxGlFence(d);
 }
 
 static void pictureLater(struct Glr* glr, void* later) {
 	glrPictureLater(glr, later != NULL);
 }
 
-// Has the picture made where it's shown, straight into the frontend's image or framebuffer, unless the
-// frontend's context reads it from the renderer's shared context.
+// Has the picture made where it's shown, straight into the frontend's image or framebuffer.
 static void pictureWhereShown(void) {
-	gpuGlPost(psx, pictureLater, shared ? NULL : (void*) 1);
+	gpuGlPost(psx, pictureLater, (void*) 1);
 }
 
 enum {
 	GL_READ_FRAMEBUFFER = 0x8CA8, GL_DRAW_FRAMEBUFFER = 0x8CA9, GL_FRAMEBUFFER = 0x8D40, GL_COLOR_ATTACHMENT0 = 0x8CE0,
 	GL_TEXTURE_2D = 0x0DE1, GL_COLOR_BUFFER_BIT = 0x4000, GL_NEAREST = 0x2600, GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117,
+	GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE = 0x8CD0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME = 0x8CD1, GL_TEXTURE = 0x1702,
+	GL_RENDERBUFFER = 0x8D41,
 };
 
-// The picture the renderer's thread finished, copied into the frontend's framebuffer bottom row
-// first; the renderer draws on once the copy is done.
+// Binds the frontend's framebuffer and returns its color attachment: a texture or renderbuffer name, or 0
+// for the window's own framebuffer (framebuffer 0) or no attachment.
+static unsigned frontendAttachment(unsigned framebuffer, bool* renderbuffer) {
+	int type = 0, name = 0;
+	fgl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+	if (framebuffer) fgl.GetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+	if (type != GL_TEXTURE && type != GL_RENDERBUFFER) return 0;
+	fgl.GetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+	*renderbuffer = type == GL_RENDERBUFFER;
+	return (unsigned) name;
+}
+
+// Shows the picture from the renderer's thread. Either the thread draws it into the frontend's framebuffer
+// and the frontend's commands wait for that on the GPU, or it's copied from the renderer's texture, bottom
+// row first.
 static void showShared(int w, int h) {
-	struct SharedPicture picture;
-	unsigned framebuffer = (unsigned) hw.get_current_framebuffer();
+	unsigned const framebuffer = (unsigned) hw.get_current_framebuffer();
+	struct SharedPicture picture = { 0 };
+	picture.attachment = frontendAttachment(framebuffer, &picture.renderbuffer);
+	picture.width = w, picture.height = h;
+	picture.wait = fgl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	fgl.Flush();
 	gpuGlRun(psx, pictureShared, &picture);
-	if (!picture.texture) return;
-	fgl.WaitSync(picture.sync, 0, UINT64_MAX);
-	fgl.DeleteSync(picture.sync);
-	fgl.BindFramebuffer(GL_READ_FRAMEBUFFER, showFb);
-	fgl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, picture.texture, 0);
-	fgl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
-	fgl.BlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	if (picture.sync) {
+		fgl.WaitSync(picture.sync, 0, UINT64_MAX);
+		fgl.DeleteSync(picture.sync);
+	}
+	if (picture.texture) {
+		fgl.BindFramebuffer(GL_READ_FRAMEBUFFER, showFb);
+		fgl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, picture.texture, 0);
+		fgl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+		fgl.BlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	}
 	fgl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
 }
 
@@ -1677,11 +1719,6 @@ void retro_run(void) {
 		if (shared) showShared(w, h);
 		else gpuGlRun(psx, show, &hw);
 		video_cb(pictureGiven ? RETRO_HW_FRAME_BUFFER_VALID : NULL, w, h, 0);
-		// (the renderer draws the next picture once the frontend has drawn this one)
-		if (shared) {
-			gpuGlPost(psx, waitShared, fgl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
-			fgl.Flush();
-		}
 		int n = spuSamples(audio);
 		if (n > 0) audio_batch_cb(audio, n);
 		return;
