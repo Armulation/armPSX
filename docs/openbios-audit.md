@@ -1,8 +1,9 @@
 # Open BIOS compatibility audit — 2026-11-30
 
-The first audit pass concentrates on the memory-card path used by Spyro the
-Dragon. It fixes reproducible defects and establishes tests that run the real
-replacement BIOS. It is not a claim of complete PlayStation BIOS compatibility.
+The first audit pass concentrates on the memory-card path a game uses to format
+a card, create a save, and write and read it. It fixes reproducible defects and
+establishes tests that run the real replacement BIOS. It is not a claim of
+complete PlayStation BIOS compatibility.
 
 ## Confirmed defects and fixes
 
@@ -23,9 +24,9 @@ Async setup masks interrupts while publishing the operation and buffer state.
 Metadata formatting leaves file-data blocks untouched, as tested on zero-filled
 and FF-filled cards in both slots.
 
-## Spyro verification
+## Save-cycle verification
 
-Used the user's existing **Spyro the Dragon (USA)** CHD and the built-in BIOS,
+Used a commercial game's disc and the built-in BIOS,
 with disposable cards. No retail BIOS was loaded. Tested:
 
 1. Boot with an unformatted card and explicitly select Format on the destructive
@@ -33,14 +34,13 @@ with disposable cards. No retail BIOS was loaded. Tested:
    formatter failure.
 2. Create the game's save file and start a new slot. The old build produced black
    output after this save flow in the scripted run; the patched build continued
-   through the intro and into Artisans.
-3. Rescue Nestor, return to his platform, and select the fairy's Save Game action.
+   through the intro and into the first level.
+3. Reach the game's first save point and select its Save Game action.
 4. Observe `GAME SAVED`, exit the emulator, and boot again with the resulting
-   raw memory-card image. The first slot shows the saved Artisans progress and
-   one rescued dragon.
+   raw memory-card image. The first slot shows the saved progress.
 
 The old build could display `FORMAT COMPLETE`. The demonstrated defect must
-therefore not be described simply as “Spyro cannot format”: formatting, creating
+therefore not be described simply as “the game cannot format”: formatting, creating
 the save file, asynchronous writes and subsequent reads are separate stages.
 
 The controlled card regressions use the same host emulator with the original
@@ -60,7 +60,7 @@ An additional generated-disc BIOS test checks an eight-sector read, a 128-sector
 read with every payload byte verified, and repeated seek/read/pause operations at
 16x with Instant seeking. The controller regression independently tests both
 seek commands, delayed acknowledgment, sector data/order, intentional sector
-discard, throughput and XA/raw-stream pacing. Spyro and MGS boot checks exercise
+discard, throughput and XA/raw-stream pacing. Two games' boot checks exercise
 the combined maximum settings. These supplement the memory-card groups below.
 
 ## Automated and platform validation
@@ -79,7 +79,7 @@ Passed on x86-64 and natively on Raspberry Pi 5/AArch64 with:
   on x86-64, plus the AArch64 fastmem signal-handler regression on Pi 5.
 
 Linux x86-64 and AArch64 libretro cores compile. Separate boot smoke runs use
-Crash Bandicoot 2 (USA), Tekken 3 (USA) and Gran Turismo (USA, Rev 1). These are
+three commercial games. These are
 boot checks, not full-game compatibility claims.
 
 ## Source provenance and distribution

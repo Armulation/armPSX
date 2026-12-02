@@ -45,4 +45,4 @@ external BIOS, SDK library or existing save. Run all groups in one process with
 See [the current compatibility audit](../docs/openbios-compatibility.md) and
 [all dispatch slots](../docs/openbios-dispatch.md) for verified behavior and
 remaining hardware/revision limits. The [first card audit](../docs/openbios-audit.md)
-retains the original Spyro save-cycle evidence.
+retains the original save-cycle evidence.

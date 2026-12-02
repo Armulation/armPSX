@@ -58,7 +58,7 @@ first element instead of recreating the retail bug that breaks driver removal.
 | Kernel IRQs | Default IRQ events used incorrect classes; inverted timer clock selection | Correct event routing, retain the documented timer-2 default-event alias, fix timer flags and explicit exception-exit return value | `kernel`, `api` |
 | Kernel allocation | Control blocks allocated in a private arena | Use the documented E000–FFFF kernel arena, keeping executable kernel RAM below DF80 | `api`, `kernel` |
 | Public libc | Host-like conversion/search semantics and mismatched memory/string results | Retail prefix/sign/end-pointer rules, private-buffer strtok, search-only lsearch and documented compare/move/string quirks; public free/realloc behavior isolated from internal helpers | `api` |
-| Formatted output | Limited formats and incomplete nested-call register clobbers | Upstream formatted-output engine; preserve all ABI caller-clobbered registers around B0 putchar | `api`; WipEout boot/menu |
+| Formatted output | Limited formats and incomplete nested-call register clobbers | Upstream formatted-output engine; preserve all ABI caller-clobbered registers around B0 putchar | `api`; a game's boot/menu |
 | General devices | Action-based devices unsupported; missing I/O-abort recovery and circular-input services | Route non-filesystem I/O through DCB actions; implement abort recovery, scan/input/circular helpers and line editing; fix errno, signed getc, putc count and SEEK_END behavior | `devices`, `api` |
 | GPU ABI | Wrong/undefined return values, missing caller-stack updates and wrong sync bit | Explicit assembly wrappers for documented argument-stack effects, preserved GP1 return register, correct GPU results and ready bit | `api` |
 | Boot/browser | No card manager or audio player without a bootable game | Original card copy/delete/recover/format interface with confirmation; audio play/pause/stop/track selection; data-disc reboot action | `browser`, `audio` |
@@ -92,14 +92,13 @@ because known signatures match.
 - Generated CD tests cover normal/accelerated reads, both async read commands,
   all three sector sizes, error persistence, simultaneous CD/other-channel DMA,
   and a swap between ISOs with different roots/file extents.
-- Existing local games reach: MGS's opening sequence at 16x/Instant, Spyro's
-  save creation and Artisans intro, WipEout USA's menus, Azure Dreams's title/save
-  menus, and WipEout 2097 Europe's startup/menu flow. These are bounded boot/menu
-  checks, not complete-game certifications. Spyro 2 Europe reaches its menu but
-  the local image lacks SBI/subchannel protection data, limiting that check.
+- Games tested here reach their opening sequences (one at 16x/Instant), create
+  and load saves, and reach their title, save and start-up menus. These are bounded
+  boot/menu checks, not complete-game certifications. One protected European game
+  reaches its menu, but the image tested lacks its SBI/subchannel data, limiting
+  that check.
 
-Logs, baseline substitution results, screenshots and dispatch JSON are in
-`/home/jake/armPSX-test-results/bios-complete/`. No existing save was overwritten.
+No existing save was overwritten.
 
 ## Follow-up: recoverable metadata and browser gaps
 
@@ -129,7 +128,7 @@ that every unidentified compatibility issue has been resolved:
 - **Save previews:** parse SC headers, 16-colour palettes and all one/two/three
   icon frames from the selected save. Render ASCII and supported Shift-JIS title
   glyphs with the existing free fonts; malformed headers fall back to filenames.
-  Artwork comes from the user's card, with no retail shell assets bundled.
+  Artwork comes from the save on the card, with no retail shell assets bundled.
   Two/three-frame animation follows the documented PAL cadence and the nearest
   NTSC frame durations. The original browser now draws into alternating VRAM
   pages and switches after completion at vblank, avoiding refresh tearing.
@@ -148,8 +147,7 @@ simulate removal during multi-record operations and compare preserved payloads.
 Browser tests drive the emulated pad, inspect rendered palette colours over
 multiple animation periods and check a Shift-JIS title glyph. Single-frame and
 two-frame icons use NTSC; three-frame icons are also exercised in PAL.
-Screenshots are also inspected visually. Logs and before/after results are in
-`/home/jake/armPSX-test-results/bios-followup/`.
+Screenshots are also inspected visually.
 
 Follow-up validation:
 
@@ -163,16 +161,14 @@ Follow-up validation:
   warning-free. Host and AArch64 cores compile.
 - Existing live BIOS/controller switching, CD-speed and native fastmem-handler
   tests pass; the host progressive-GPU regressions also pass.
-- On the final native Pi build, Spyro USA recognizes an existing one-dragon/1%
-  disposable test save and reaches Artisans after the load-menu input; MGS USA
-  reaches the submarine opening at 20,000 frames; WipEout USA reaches its class
-  selection menu. These remain bounded checks, not full playthrough claims.
+- On the final native Pi build, a game loads an existing disposable test save and
+  reaches its first level, another reaches its opening at 20,000 frames, and a third
+  reaches its selection menu. These remain bounded checks, not full playthrough claims.
 
 ## Game regression fix: card patch continuation
 
-A 32-game native Pi sweep against the user's PS1-on-PSP BIOS exposed fatal
-OpenBIOS exceptions in FFVII USA Disc 1, Resident Evil 2 Dual Shock USA Disc 1
-and Gradius Gaiden Japan Rev 1. A diagnostic RAM watch in FFVII showed game code
+A 32-game native Pi sweep against a retail BIOS exposed fatal OpenBIOS
+exceptions in three games. A diagnostic RAM watch in one of them showed game code
 writing `0x40000000` to `B0Table+0x9c4` (`0x1238`), replacing the instruction
 that saved S3 in DeliverEvent. This was a latent error in the recognized card
 patch counterpatch, exposed by the audit's changed kernel layout.
@@ -193,12 +189,10 @@ commercial BIOS or game. All 27 CTest groups and all four host execution
 configurations pass (298,233 assertions per complete run).
 
 On native Pi, the three affected games complete 12,000-frame reruns without
-fatal exceptions: FFVII reaches its menu, RE2 advances beyond the failed card
-check to a memory-card selection prompt, and Gradius runs its attract sequence.
+fatal exceptions: one reaches its menu, one advances beyond the failed card check
+to a memory-card selection prompt, and one runs its attract sequence.
 The same inputs and disposable-card setup are used as the failing/reference
 runs. These are bounded regression checks, not complete save/playthrough claims.
-Detailed logs and comparisons are in
-`/home/jake/armPSX-test-results/bios-game-fixes/`.
 
 ## Known limits and remaining compatibility research
 
@@ -223,7 +217,7 @@ Detailed logs and comparisons are in
    a drive/controller concern; LibCrypt uses game code and subchannel Q data.
    A CHD lacking that data needs the matching lawful image/subchannel metadata
    (often supplied through SBI), not a generic BIOS decryption function. The
-   Spyro 2 Europe warning above is a concrete example. PS2/arcade security systems
+   protected European game above is a concrete example. PS2/arcade security systems
    require their own hardware implementations; they are not retail PS1 services.
 6. The browser is an original English interface, not a reproduction of Sony's
    graphical shell or every revision's localized menu. Its documented card and
@@ -231,7 +225,7 @@ Detailed logs and comparisons are in
    artwork, exact menu reproduction and localized navigation are not supplied.
    Unsupported title glyphs use a placeholder.
 
-OpenBIOS's compatibility file lists historic Azure Dreams and WipEout reports;
+OpenBIOS's compatibility file lists two historic game reports;
 the linked upstream issues are closed. They were used as regression candidates,
 not evidence that current upstream or armPSX necessarily has the same defects.
 Open licensing and retained notices do not make the reference a certified

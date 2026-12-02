@@ -164,7 +164,7 @@ ALWAYS uint16_t texel(struct Gpu* g, bool draw, int texMode, uint32_t u, uint32_
 
 ALWAYS bool skipDisplayedField(const struct Gpu* g) {
 	// Exact mode must preserve the console's field writes and their timing even
-	// when the frontend is shown a progressive picture (Mega Man Legends 2's menus).
+	// when the frontend is shown a progressive picture (menus drawn a field at a time).
 	return (g->displayMode & 0x24) == 0x24 && !g->drawDisplayed && (!g->progressive || !g->roughTime);
 }
 
