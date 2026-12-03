@@ -19,7 +19,7 @@
 static const struct retro_core_option_v2_definition* definitions;
 static struct retro_hw_render_callback hw;
 static struct Gles* frontend;
-static char folder[] = "/tmp/magpsx-hardware-unload-XXXXXX";
+static char folder[] = "/tmp/armpsx-hardware-unload-XXXXXX";
 static bool threaded;
 static void* display;
 static void* context;
@@ -84,8 +84,8 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_GET_VARIABLE: {
 		struct retro_variable* v = data;
 		v->value = NULL;
-		if (!strcmp(v->key, "magpsx_renderer")) v->value = "OpenGL";
-		else if (!strcmp(v->key, "magpsx_card1")) v->value = "Off";
+		if (!strcmp(v->key, "armpsx_renderer")) v->value = "OpenGL";
+		else if (!strcmp(v->key, "armpsx_card1")) v->value = "Off";
 		else for (const struct retro_core_option_v2_definition* d = definitions; d && d->key; d++) {
 			if (!strcmp(v->key, d->key)) { v->value = d->default_value; break; }
 		}
@@ -188,8 +188,8 @@ int main(void) {
 	for (unsigned i = 0; i < sizeof files / sizeof *files; i++) {
 		snprintf(path, sizeof path, "%s/%s", folder, files[i]); unlink(path);
 	}
-	snprintf(path, sizeof path, "%s/magPSX/cache", folder); rmdir(path);
-	snprintf(path, sizeof path, "%s/magPSX", folder); rmdir(path);
+	snprintf(path, sizeof path, "%s/armPSX/cache", folder); rmdir(path);
+	snprintf(path, sizeof path, "%s/armPSX", folder); rmdir(path);
 	rmdir(folder);
 	puts("PASS: five hardware game unloads join the shared renderer thread before context destruction");
 	return 0;

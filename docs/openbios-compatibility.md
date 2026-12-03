@@ -1,6 +1,6 @@
 # Open BIOS compatibility audit — 2026-12-01
 
-The initial pass compares magPSX v1.1 (`0cfe839`) with the public retail PS1 BIOS
+The initial pass compares armPSX v1.1 (`0cfe839`) with the public retail PS1 BIOS
 interfaces and PCSX-Redux OpenBIOS. It implements the concrete gaps below.
 It does **not** certify every game, every retail ROM revision or real-hardware
 cycle accuracy. [The dispatch inventory](openbios-dispatch.md) records all 320
@@ -30,7 +30,7 @@ already bundled OFL Chakra Petch font. No commercial BIOS, Sony font, logo,
 boot audio, leaked SDK or disassembly was used to implement this pass.
 
 The target is a replacement for the **retail PS1 game-facing kernel**, with
-later documented services available. Kernel identity remains magPSX's own.
+later documented services available. Kernel identity remains armPSX's own.
 PAL/NTSC follows content at reset and leaves external BIOS images alone.
 Stable, documented libc quirks are reproduced at public entry points, while
 internal filesystem validation uses normal C helpers. Undefined stack garbage,
@@ -201,7 +201,7 @@ runs. These are bounded regression checks, not complete save/playthrough claims.
    security hardware and SCPH-5903 Video CD functionality are not implemented.
    The normal dummy console is intentional; the dispatch inventory identifies
    A0(98)'s physical-terminal limitation rather than claiming that device works.
-2. **Multitap card hardware:** BIOS cache identities are safe, but magPSX's SIO
+2. **Multitap card hardware:** BIOS cache identities are safe, but armPSX's SIO
    currently exposes only the two primary card images. B–D sub-card read/write
    compatibility cannot be claimed without extending that hardware/frontend and
    save-state support. This is separate from the repaired BIOS cache handling.
@@ -227,6 +227,6 @@ runs. These are bounded regression checks, not complete save/playthrough claims.
 
 OpenBIOS's compatibility file lists two historic game reports;
 the linked upstream issues are closed. They were used as regression candidates,
-not evidence that current upstream or magPSX necessarily has the same defects.
+not evidence that current upstream or armPSX necessarily has the same defects.
 Open licensing and retained notices do not make the reference a certified
 clean-room implementation or provide a legal guarantee.

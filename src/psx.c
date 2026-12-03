@@ -22,7 +22,7 @@ static size_t psxBytes(void) {
 static struct Psx* psxAlloc(void) {
 #if defined(__aarch64__) && defined(__linux__)
 	const char* fast = getenv("PSX_FASTMEM");
-	int fd = fast && !strcmp(fast, "0") ? -1 : (int) syscall(SYS_memfd_create, "magpsx", 1u /* MFD_CLOEXEC */);
+	int fd = fast && !strcmp(fast, "0") ? -1 : (int) syscall(SYS_memfd_create, "armpsx", 1u /* MFD_CLOEXEC */);
 	if (fd >= 0) {
 		void* m = ftruncate(fd, (off_t) psxBytes()) ? MAP_FAILED : mmap(NULL, psxBytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 		if (m != MAP_FAILED) {
@@ -117,7 +117,7 @@ bool psxLoadBios(struct Psx* p, const char* path) {
 void psxReset(struct Psx* p) {
 	// Only our replacement ROM uses this marker. Select its browser/intro region
 	// after the disc has established PAL/NTSC, preserving external BIOS bytes.
-	if (!memcmp(p->bios + 0x108, "magPSX open BIOS", 16)) p->bios[0x7ff50] = p->pal ? 'E' : 'A';
+	if (!memcmp(p->bios + 0x108, "armPSX open BIOS", 16)) p->bios[0x7ff50] = p->pal ? 'E' : 'A';
 	cpuReset(p);
 	jitFlush(p);
 	GTE_Power();

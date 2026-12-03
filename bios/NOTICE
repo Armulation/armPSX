@@ -1,4 +1,4 @@
-magPSX open BIOS
+armPSX open BIOS
 Copyright (c) 2026 Magnominus
 SPDX-License-Identifier: GPL-2.0-or-later
 The project license is provided in ../LICENSE.

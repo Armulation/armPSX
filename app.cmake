@@ -1,16 +1,16 @@
-# What the standalone app (Magulators' app/) is for this core: its names, Android package, look and the
+# What the standalone app (Armulators' app/) is for this core: its names, Android package, look and the
 # games it opens. CMake writes them into app-info.h for the C code.
-set(APP_ID magpsx)
-set(APP_NAME magPSX)
-set(APP_WORDMARK MAGPSX)
+set(APP_ID armpsx)
+set(APP_NAME armPSX)
+set(APP_WORDMARK ARMPSX)
 set(APP_ACCENT Gray)
-set(APP_JAVA_PACKAGE org.magpsx.app)
-set(APP_JAVA_CLASS Magpsx)
+set(APP_JAVA_PACKAGE org.armpsx.app)
+set(APP_JAVA_CLASS Armpsx)
 # Its version, and how it's built: the CMake option that turns it on, and its target.
 set(APP_VERSION 1.1)
-set(APP_BUILD_OPTION MAGPSX_APP)
-set(APP_BUILD_TARGET magpsx-app)
-set(APP_BUILD_ARGS -DMAGPSX_VULKAN=ON)
+set(APP_BUILD_OPTION ARMPSX_APP)
+set(APP_BUILD_TARGET armpsx-app)
+set(APP_BUILD_ARGS -DARMPSX_VULKAN=ON)
 # For the desktop: what it is, and the files it opens.
 set(APP_COMMENT "PlayStation emulator")
 set(APP_MIME application/x-cue application/x-chd application/zip application/x-7z-compressed)

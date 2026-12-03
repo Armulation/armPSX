@@ -1,4 +1,4 @@
-# image.py magpsx-bios.bin bios-image.c: writes the BIOS image as C arrays, its zero runs left out.
+# image.py armpsx-bios.bin bios-image.c: writes the BIOS image as C arrays, its zero runs left out.
 import sys
 
 data = open(sys.argv[1], 'rb').read()

@@ -13,7 +13,7 @@
 
 #define CHECK(test, message) do { if (!(test)) { fprintf(stderr, "FAIL: %s\n", message); exit(1); } } while (0)
 
-static char folder[] = "/tmp/magpsx-bios-options-XXXXXX";
+static char folder[] = "/tmp/armpsx-bios-options-XXXXXX";
 static const struct retro_core_option_v2_definition* definitions;
 static const char* selected = "Auto";
 static const char* crop = "0";
@@ -26,7 +26,7 @@ static void logging(enum retro_log_level level, const char* fmt, ...) {
 	va_start(args, fmt);
 	vsnprintf(line, sizeof line, fmt, args);
 	va_end(args);
-	if (strstr(line, "magPSX: open BIOS")) openLoads++;
+	if (strstr(line, "armPSX: open BIOS")) openLoads++;
 }
 
 static bool environment(unsigned command, void* data) {
@@ -46,9 +46,9 @@ static bool environment(unsigned command, void* data) {
 		return true;
 	case RETRO_ENVIRONMENT_GET_VARIABLE: {
 		struct retro_variable* variable = data;
-		if (!strcmp(variable->key, "magpsx_bios")) variable->value = selected;
-		else if (!strcmp(variable->key, "magpsx_crop_top")) variable->value = crop;
-		else if (!strcmp(variable->key, "magpsx_card1")) variable->value = "Libretro save";
+		if (!strcmp(variable->key, "armpsx_bios")) variable->value = selected;
+		else if (!strcmp(variable->key, "armpsx_crop_top")) variable->value = crop;
+		else if (!strcmp(variable->key, "armpsx_card1")) variable->value = "Libretro save";
 		else {
 			variable->value = NULL;
 			for (const struct retro_core_option_v2_definition* d = definitions; d && d->key; d++) {
@@ -182,8 +182,8 @@ int main(void) {
 		unlink(path);
 	}
 	/* The core may create its empty cache directories in the system folder. */
-	snprintf(path, sizeof path, "%s/magPSX/cache", folder); rmdir(path);
-	snprintf(path, sizeof path, "%s/magPSX", folder); rmdir(path);
+	snprintf(path, sizeof path, "%s/armPSX/cache", folder); rmdir(path);
+	snprintf(path, sizeof path, "%s/armPSX", folder); rmdir(path);
 	rmdir(folder);
 	puts("PASS: live BIOS switching, reset boundaries, JIT invalidation, memory-card preservation, and reload");
 	return 0;

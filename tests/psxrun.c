@@ -342,7 +342,7 @@ int main(int argc, char** argv) {
 	static char unzipped[4096], zipFolder[256];
 	if (image && ((n > 4 && !strcasecmp(image + n - 4, ".zip")) || (n > 3 && !strcasecmp(image + n - 3, ".7z")))) {
 		char error[256];
-		snprintf(zipFolder, sizeof zipFolder, "/dev/shm/magpsx-zip-%d", (int) getpid());
+		snprintf(zipFolder, sizeof zipFolder, "/dev/shm/armpsx-zip-%d", (int) getpid());
 		uint64_t used = 0;
 		// PSXRUN_ZIP=compressed: into RAM in LZ4 blocks
 		if (getenv("PSXRUN_ZIP") && !strcmp(getenv("PSXRUN_ZIP"), "compressed") &&

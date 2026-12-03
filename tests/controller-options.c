@@ -14,7 +14,7 @@
 
 #define CHECK(test, message) do { if (!(test)) { fprintf(stderr, "FAIL: %s\n", message); exit(1); } } while (0)
 
-static char folder[] = "/tmp/magpsx-controller-options-XXXXXX";
+static char folder[] = "/tmp/armpsx-controller-options-XXXXXX";
 static const struct retro_core_option_v2_definition* definitions;
 static const char* selected = "Auto";
 static const char* crop = "0";
@@ -33,7 +33,7 @@ static void logging(enum retro_log_level level, const char* fmt, ...) {
 	va_start(args, fmt);
 	vsnprintf(line, sizeof line, fmt, args);
 	va_end(args);
-	if (strstr(line, "magPSX: open BIOS")) openLoads++;
+	if (strstr(line, "armPSX: open BIOS")) openLoads++;
 }
 
 static bool environment(unsigned command, void* data) {
@@ -53,13 +53,13 @@ static bool environment(unsigned command, void* data) {
 		return true;
 	case RETRO_ENVIRONMENT_GET_VARIABLE: {
 		struct retro_variable* variable = data;
-		if (!strcmp(variable->key, "magpsx_analog_start")) variable->value = startAnalog;
-		else if (!strcmp(variable->key, "magpsx_analog_combo")) variable->value = comboTiming;
-		else if (!strcmp(variable->key, "magpsx_region")) variable->value = region;
-		else if (!strcmp(variable->key, "magpsx_stick_calibration")) variable->value = "Off";
-		else if (!strcmp(variable->key, "magpsx_bios")) variable->value = selected;
-		else if (!strcmp(variable->key, "magpsx_crop_top")) variable->value = crop;
-		else if (!strcmp(variable->key, "magpsx_card1")) variable->value = "Libretro save";
+		if (!strcmp(variable->key, "armpsx_analog_start")) variable->value = startAnalog;
+		else if (!strcmp(variable->key, "armpsx_analog_combo")) variable->value = comboTiming;
+		else if (!strcmp(variable->key, "armpsx_region")) variable->value = region;
+		else if (!strcmp(variable->key, "armpsx_stick_calibration")) variable->value = "Off";
+		else if (!strcmp(variable->key, "armpsx_bios")) variable->value = selected;
+		else if (!strcmp(variable->key, "armpsx_crop_top")) variable->value = crop;
+		else if (!strcmp(variable->key, "armpsx_card1")) variable->value = "Libretro save";
 		else {
 			variable->value = NULL;
 			for (const struct retro_core_option_v2_definition* d = definitions; d && d->key; d++) {
@@ -193,7 +193,7 @@ int main(void) {
 	const unsigned dualanalog = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 3);
 	const unsigned digital = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 4);
 	for (const struct retro_core_option_v2_definition* d = definitions; d && d->key; d++) {
-		if (!strcmp(d->key, "magpsx_analog_start")) CHECK(!strcmp(d->default_value, "Off"), "DualShock's advertised startup default is Digital");
+		if (!strcmp(d->key, "armpsx_analog_start")) CHECK(!strcmp(d->default_value, "Off"), "DualShock's advertised startup default is Digital");
 	}
 	retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
 	CHECK(retro_load_game(&game), "load generated test content");
@@ -283,8 +283,8 @@ int main(void) {
 	for (unsigned i = 0; i < sizeof files / sizeof *files; i++) {
 		snprintf(path, sizeof path, "%s/%s", folder, files[i]); unlink(path);
 	}
-	snprintf(path, sizeof path, "%s/magPSX/cache", folder); rmdir(path);
-	snprintf(path, sizeof path, "%s/magPSX", folder); rmdir(path);
+	snprintf(path, sizeof path, "%s/armPSX/cache", folder); rmdir(path);
+	snprintf(path, sizeof path, "%s/armPSX", folder); rmdir(path);
 	rmdir(folder);
 	puts("PASS: live DualShock selection, serial stick bytes, analog/digital messages, game lock, held-combo debounce, and reload");
 	return 0;

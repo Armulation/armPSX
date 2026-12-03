@@ -2,10 +2,10 @@
 
 ## Core options: parity with SwanStation's list
 
-What each of SwanStation's libretro options does for the player, and where magPSX stands. Only the
+What each of SwanStation's libretro options does for the player, and where armPSX stands. Only the
 option list was read, never its code.
 
-| Area | SwanStation options | magPSX now | Plan |
+| Area | SwanStation options | armPSX now | Plan |
 |---|---|---|---|
 | CPU | Execution mode (interpreter, cached interpreter, recompiler) | Recompiler or Interpreter option | done |
 | CPU | Overclocking 50-290% | CPU clock 50-400% (all modes, recompiler and interpreter) | done |

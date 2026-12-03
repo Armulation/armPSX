@@ -3,7 +3,7 @@
 from pathlib import Path
 from PIL import Image,ImageDraw,ImageFont
 root=Path(__file__).resolve().parent
-font=ImageFont.truetype(str(root/'../magulators/app/fonts/ChakraPetch-Bold.ttf'),11)
+font=ImageFont.truetype(str(root/'../armulators/app/fonts/ChakraPetch-Bold.ttf'),11)
 rows=[]
 for c in range(32,127):
  im=Image.new('1',(8,12)); ImageDraw.Draw(im).text((0,-1),chr(c),font=font,fill=1)

@@ -1,4 +1,4 @@
-/* magPSX: Mednafen's mdec.cpp converted to C (plain IDCT, no save states yet). */
+/* armPSX: Mednafen's mdec.cpp converted to C (plain IDCT, no save states yet). */
 /******************************************************************************/
 /* Mednafen Sony PS1 Emulation Module                                         */
 /******************************************************************************/
@@ -783,7 +783,7 @@ uint32_t MDEC_Read(const int64_t timestamp, uint32_t A)
 }
 
 
-// magPSX's side: the MDEC runs on the CPU's clock, in 128-cycle steps as Mednafen's DMA update drives
+// armPSX's side: the MDEC runs on the CPU's clock, in 128-cycle steps as Mednafen's DMA update drives
 // it; the DMA channels move words between steps (dma.c).
 
 static int64_t mdecLast;
