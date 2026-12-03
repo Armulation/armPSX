@@ -109,12 +109,14 @@ enum { GLR_TIME_DRAWS, GLR_TIME_SYNCS, GLR_TIME_WRITES, GLR_TIME_PICTURE, GLR_TI
 void glrGpuTimes(struct Glr*, uint64_t nanoseconds[GLR_TIMES]);
 // How it draws: GLR_* together (0: as the GPU does).
 enum { GLR_BILINEAR = 1, GLR_SCALED_DITHER = 2, GLR_NO_DITHER = 4, GLR_TRUE_COLOR = 8, GLR_CHROMA = 16, GLR_DOWNSAMPLE = 32, GLR_JINC2 = 64, GLR_XBR = 128, GLR_DEPTH = 256,
-       GLR_MSAA_SHIFT = 9, GLR_MSAA_MASK = 3 << 9, GLR_HIGH_TEXTURES = 2048, GLR_FAST = 4096, GLR_TIGHT_PASSES = 8192, GLR_MSAA_TRANSIENT = 16384 };  // MSAA: 2, 4 or 8 samples (1-3 << GLR_MSAA_SHIFT), or fewer if that's all the GPU has. GLR_HIGH_TEXTURES: 16-bit textures are read at scale, which keeps replaced textures' detail. GLR_FAST: colours and texture coordinates are interpolated the way the host GPU does it, not stepped the way the console does
+       GLR_MSAA_SHIFT = 9, GLR_MSAA_MASK = 3 << 9, GLR_HIGH_TEXTURES = 2048, GLR_FAST = 4096, GLR_TIGHT_PASSES = 8192, GLR_MSAA_TRANSIENT = 16384,
+       GLR_WHOLE_PASSES = 32768 };  // MSAA: 2, 4 or 8 samples (1-3 << GLR_MSAA_SHIFT), or fewer if that's all the GPU has. GLR_HIGH_TEXTURES: 16-bit textures are read at scale, which keeps replaced textures' detail. GLR_FAST: colours and texture coordinates are interpolated the way the host GPU does it, not stepped the way the console does
 // GLR_TIGHT_PASSES: each VRAM pass covers only the part of VRAM it draws in, not all of it, so a tiler loads
 // and stores just that part. GLR_MSAA_TRANSIENT (with MSAA, and it turns on tight passes too): the
 // multisampled VRAM lives for one pass and never goes to memory, because a tiler keeps it in its tiles. It is
 // seeded from VRAM's image when the pass begins and resolved into it when the pass ends. An edge's samples
 // are merged at that point, so blending over the edge later sees the merged color.
+// Both are the default on Mali, and GLR_WHOLE_PASSES turns them off there.
 void glrOptions(struct Glr*, int options);
 // Where primitives are listed as they come (for tests), or NULL.
 extern FILE* glrLogFile;

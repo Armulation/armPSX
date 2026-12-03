@@ -85,6 +85,9 @@ struct Glr {
 	// pass's area in VRAM pixels (x0, y0, x1, y1).
 	bool tight, transient;
 	int32_t area[4];
+	// Mali keeps a pass's targets in its tiles, so tight passes and transient MSAA are on there unless
+	// GLR_WHOLE_PASSES says otherwise.
+	bool mali;
 	GfxTexture* depth;  // the PGXP depth buffer at scale, with the draw target's sample count (NULL: none)
 	int32_t depthClip[4];  // the drawing area its depth is for. A new area starts with no depth
 	bool passOpen;
@@ -136,6 +139,8 @@ struct Glr* glrCreate(GfxDevice* device, int scale, char* error, size_t errorSiz
 	struct Glr* r = calloc(1, sizeof *r);
 	if (!r) return NULL;
 	r->device = device;
+	r->mali = strstr(gfxCaps(device)->renderer, "Mali") != NULL;
+	r->tight = r->mali;
 	r->scale = scale < 1 ? 1 : scale > 16 ? 16 : scale;
 	r->vertices = malloc(VERTICES * sizeof *r->vertices);
 	r->staging = malloc(1024 * 512 * 4);
@@ -1066,7 +1071,8 @@ static void surfaces(struct Glr* r) {
 	endPass(r);
 	int samples = r->options & GLR_MSAA_MASK ? 1 << ((r->options & GLR_MSAA_MASK) >> GLR_MSAA_SHIFT) : 1;
 	while (samples > 1 && samples > gfxCaps(r->device)->maxSamples) samples >>= 1;
-	bool const transient = samples > 1 && (r->options & GLR_MSAA_TRANSIENT);
+	bool const tiler = r->mali && !(r->options & GLR_WHOLE_PASSES);
+	bool const transient = samples > 1 && ((r->options & GLR_MSAA_TRANSIENT) || tiler);
 	bool const depth = r->options & GLR_DEPTH, again = samples != (r->samples ? r->samples : 1) || transient != r->transient;
 	int32_t const w = 1024 * r->scale, h = 512 * r->scale;
 	if (again && r->msaa) {
@@ -1084,7 +1090,7 @@ static void surfaces(struct Glr* r) {
 	}
 	r->samples = samples;
 	r->transient = transient && r->msaa;
-	r->tight = r->transient || (r->options & GLR_TIGHT_PASSES);
+	r->tight = r->transient || (r->options & GLR_TIGHT_PASSES) || tiler;
 	if (depth && !r->depth) {
 		r->depth = gfxCreateTexture(r->device, &(struct GfxTextureInfo) { w, h, GFX_FORMAT_DEPTH_STENCIL, GFX_TEXTURE_TARGET, samples });
 		memset(r->depthClip, 0, sizeof r->depthClip);
@@ -1160,7 +1166,7 @@ void glrOptions(struct Glr* r, int options) {
 	flush(r);
 	int was = r->options;
 	r->options = options;
-	if ((was ^ options) & (GLR_DEPTH | GLR_MSAA_MASK | GLR_MSAA_TRANSIENT | GLR_TIGHT_PASSES)) surfaces(r);
+	if ((was ^ options) & (GLR_DEPTH | GLR_MSAA_MASK | GLR_MSAA_TRANSIENT | GLR_TIGHT_PASSES | GLR_WHOLE_PASSES)) surfaces(r);
 	prepareDraws(r);
 }
 
