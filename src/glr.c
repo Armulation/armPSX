@@ -81,6 +81,10 @@ struct Glr {
 	GfxTexture* msaa;
 	uint32_t unresolved[512 / TILE_H];
 	int samples;
+	// Tight passes (GLR_TIGHT_PASSES) and transient MSAA (GLR_MSAA_TRANSIENT, with msaa). area is the open
+	// pass's area in VRAM pixels (x0, y0, x1, y1).
+	bool tight, transient;
+	int32_t area[4];
 	GfxTexture* depth;  // the PGXP depth buffer at scale, with the draw target's sample count (NULL: none)
 	int32_t depthClip[4];  // the drawing area its depth is for. A new area starts with no depth
 	bool passOpen;
@@ -220,6 +224,58 @@ static void endPass(struct Glr* r) {
 	if (!r->passOpen) return;
 	gfxEndPass(r->device);
 	r->passOpen = false;
+}
+
+static void useBlit(struct Glr* r, int kind, int blend, GfxTexture* source, enum GfxFilter filter);
+static void blitRect(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h, int32_t sx, int32_t sy, bool mask);
+
+// Opens VRAM's pass so it covers at least the rectangle x0, y0 to x1, y1 (VRAM pixels). With tight passes,
+// a pass works in one area of VRAM and a tiler loads and stores only that area. A rectangle outside it ends
+// the pass, and the next pass covers both, in whole tiles. With transient MSAA the multisampled VRAM lasts
+// for the pass. It's seeded from VRAM's image when the pass begins and resolved into the image when the
+// pass ends. The seeding goes through the sample copy, because the pass can't read the image it resolves
+// into.
+static void vramPassOver(struct Glr* r, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+	if (!r->tight) {
+		vramPass(r);
+		return;
+	}
+	x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0, x1 = x1 > 1024 ? 1024 : x1, y1 = y1 > 512 ? 512 : y1;
+	if (x1 <= x0 || y1 <= y0) x0 = y0 = 0, x1 = 1024, y1 = 512;
+	if (r->passOpen) {
+		int32_t const* a = r->area;
+		if (x0 >= a[0] && y0 >= a[1] && x1 <= a[2] && y1 <= a[3]) return;
+		x0 = x0 < a[0] ? x0 : a[0], y0 = y0 < a[1] ? y0 : a[1], x1 = x1 > a[2] ? x1 : a[2], y1 = y1 > a[3] ? y1 : a[3];
+		endPass(r);
+	}
+	x0 &= ~(TILE_W - 1), y0 &= ~(TILE_H - 1);
+	x1 = (x1 + TILE_W - 1) & ~(TILE_W - 1), y1 = (y1 + TILE_H - 1) & ~(TILE_H - 1);
+	int const s = r->scale;
+	// Copy VRAM's image into the sample copy where the pass is. That only ever makes what textures read
+	// fresher.
+	if (r->transient) gfxCopyTexture(r->device, r->sample, x0 * s, y0 * s, r->target, x0 * s, y0 * s, (x1 - x0) * s, (y1 - y0) * s);
+	struct GfxPass pass = { .colors = { { r->msaa ? r->msaa : r->target, r->transient ? GFX_DISCARD : GFX_LOAD, r->transient, { 0 } } } };
+	if (r->transient) pass.resolves[0] = r->target;
+	if (r->depth) pass.depth = (struct GfxTarget) { r->depth, GFX_LOAD, false, { 0 } };
+	pass.area[0] = x0 * s, pass.area[1] = y0 * s, pass.area[2] = (x1 - x0) * s, pass.area[3] = (y1 - y0) * s;
+	gfxBeginPass(r->device, &pass);
+	gfxBlendColor(r->device, (const float[4]) { 0.5f, 0.5f, 0.5f, 0.5f });
+	r->passOpen = true;
+	r->area[0] = x0, r->area[1] = y0, r->area[2] = x1, r->area[3] = y1;
+	if (r->transient) {
+		useBlit(r, BLIT_COPY, BLEND_NONE, r->sample, GFX_NEAREST);
+		blitRect(r, x0, y0, x1 - x0, y1 - y0, x0, y0, false);
+	}
+}
+
+// vramPassOver for the rectangle around a set of pieces (from pieces()).
+static void vramPassOverPieces(struct Glr* r, const int32_t p[][4], int n) {
+	int32_t x0 = 1024, y0 = 512, x1 = 0, y1 = 0;
+	for (int i = 0; i < n; i++) {
+		x0 = p[i][0] < x0 ? p[i][0] : x0, y0 = p[i][1] < y0 ? p[i][1] : y0;
+		x1 = p[i][0] + p[i][2] > x1 ? p[i][0] + p[i][2] : x1, y1 = p[i][1] + p[i][3] > y1 ? p[i][1] + p[i][3] : y1;
+	}
+	vramPassOver(r, x0, y0, x1, y1);
 }
 
 void glrForget(struct Glr* r) {
@@ -398,6 +454,11 @@ static void depthCleared(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t
 static void resolve(struct Glr* r) {
 	if (!r->msaa) return;
 	flush(r);
+	// A transient pass resolves when it ends
+	if (r->transient) {
+		endPass(r);
+		return;
+	}
 	int32_t x, y, w, h, s = r->scale;
 	if (!tilesTaken(r->unresolved, &x, &y, &w, &h)) return;
 	timed(r, GLR_TIME_SYNCS, true);
@@ -435,7 +496,12 @@ static void flush(struct Glr* r) {
 		return;
 	}
 	memcpy(at, r->vertices, bytes);
-	vramPass(r);
+	int32_t x0 = 1024, y0 = 512, x1 = 0, y1 = 0;
+	for (int i = 0; i < r->runCount; i++) {
+		const int32_t* c = r->runs[i].clip;
+		x0 = c[0] < x0 ? c[0] : x0, y0 = c[1] < y0 ? c[1] : y0, x1 = c[2] > x1 ? c[2] : x1, y1 = c[3] > y1 ? c[3] : y1;
+	}
+	vramPassOver(r, x0, y0, x1, y1);
 	r->stats[GLR_FLUSHES]++;
 	r->stats[GLR_VERTICES] += (uint64_t) r->vertexCount;
 	r->stats[GLR_DRAWS] += (uint64_t) r->runCount;
@@ -878,10 +944,11 @@ static int pieces(int32_t x, int32_t y, int32_t w, int32_t h, int32_t out[4][4])
 // For VRAM written other than by drawing, resets the depth to the farthest.
 static void depthCleared(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h) {
 	if (!r->depth) return;
-	vramPass(r);
 	int s = r->scale;
 	int32_t p[4][4];
-	for (int i = pieces(x, y, w, h, p); i-- > 0;) gfxClearRect(r->device, -1, p[i][0] * s, p[i][1] * s, p[i][2] * s, p[i][3] * s, (const float[4]) { 1, 0, 0, 0 });
+	int const n = pieces(x, y, w, h, p);
+	vramPassOverPieces(r, p, n);
+	for (int i = n; i-- > 0;) gfxClearRect(r->device, -1, p[i][0] * s, p[i][1] * s, p[i][2] * s, p[i][3] * s, (const float[4]) { 1, 0, 0, 0 });
 }
 
 void glrFill(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color, int skip) {
@@ -896,13 +963,14 @@ void glrFill(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t
 		return;
 	}
 	flush(r);
-	vramPass(r);
 	int s = r->scale;
+	int32_t p[4][4];
+	int const n = pieces(x, y, w, h, p);
+	vramPassOverPieces(r, p, n);
 	float const value[4] = { ((float) (color & 0xF8) + 0.25f) / 255.0f, ((float) (color >> 8 & 0xF8) + 0.25f) / 255.0f,
 		                     ((float) (color >> 16 & 0xF8) + 0.25f) / 255.0f, 0 };
-	int32_t p[4][4];
 	timed(r, GLR_TIME_WRITES, true);
-	for (int i = pieces(x, y, w, h, p); i-- > 0;) {
+	for (int i = n; i-- > 0;) {
 		gfxClearRect(r->device, 0, p[i][0] * s, p[i][1] * s, p[i][2] * s, p[i][3] * s, value);
 		markDirty(r, p[i][0], p[i][1], p[i][0] + p[i][2], p[i][1] + p[i][3]);
 	}
@@ -914,11 +982,12 @@ void glrFill(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t
 static void copyPart(struct Glr* r, int32_t sx, int32_t sy, int32_t dx, int32_t dy, int32_t w, int32_t h, bool maskSet, bool maskEval) {
 	needSample(r, sx, sy, w, h);
 	flush(r);
-	vramPass(r);
-	useBlit(r, BLIT_COPY, maskEval ? BLEND_KEEP_MASKED : BLEND_NONE, r->sample, GFX_NEAREST);
 	int32_t p[4][4];
+	int const n = pieces(dx, dy, w, h, p);
+	vramPassOverPieces(r, p, n);
+	useBlit(r, BLIT_COPY, maskEval ? BLEND_KEEP_MASKED : BLEND_NONE, r->sample, GFX_NEAREST);
 	timed(r, GLR_TIME_WRITES, true);
-	for (int i = pieces(dx, dy, w, h, p); i-- > 0;) {
+	for (int i = n; i-- > 0;) {
 		blitRect(r, p[i][0], p[i][1], p[i][2], p[i][3], (sx + p[i][0] - (dx & 1023)) & 1023, (sy + p[i][1] - (dy & 511)) & 511, maskSet);
 		markDirty(r, p[i][0], p[i][1], p[i][0] + p[i][2], p[i][1] + p[i][3]);
 	}
@@ -968,6 +1037,8 @@ void glrUpload(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_
 	if (glrLogFile) fprintf(glrLogFile, "upload %d,%d %dx%d%s\n", x, y, w, h, maskEval ? " masked" : "");
 	r->stats[GLR_UPLOADS]++;
 	flush(r);
+	// gfx can't end a transient pass for a moment, because its samples would be lost, so end it here
+	if (r->transient) endPass(r);
 	int32_t p[4][4];
 	int n = pieces(x, y, w, h, p);
 	// At 1x the words go straight into VRAM's image. Otherwise they go through a pass, which scales them
@@ -980,7 +1051,7 @@ void glrUpload(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_
 	}
 	depthCleared(r, x, y, w, h);
 	if (!direct) {
-		vramPass(r);
+		vramPassOverPieces(r, p, n);
 		useBlit(r, BLIT_WORDS, maskEval ? BLEND_KEEP_MASKED : BLEND_NONE, r->sample, GFX_NEAREST);
 		for (int i = 0; i < n; i++) blitRect(r, p[i][0], p[i][1], p[i][2], p[i][3], 0, 0, false);
 	}
@@ -995,7 +1066,8 @@ static void surfaces(struct Glr* r) {
 	endPass(r);
 	int samples = r->options & GLR_MSAA_MASK ? 1 << ((r->options & GLR_MSAA_MASK) >> GLR_MSAA_SHIFT) : 1;
 	while (samples > 1 && samples > gfxCaps(r->device)->maxSamples) samples >>= 1;
-	bool const depth = r->options & GLR_DEPTH, again = samples != (r->samples ? r->samples : 1);
+	bool const transient = samples > 1 && (r->options & GLR_MSAA_TRANSIENT);
+	bool const depth = r->options & GLR_DEPTH, again = samples != (r->samples ? r->samples : 1) || transient != r->transient;
 	int32_t const w = 1024 * r->scale, h = 512 * r->scale;
 	if (again && r->msaa) {
 		gfxDestroyTexture(r->device, r->msaa);
@@ -1006,17 +1078,20 @@ static void surfaces(struct Glr* r) {
 		r->depth = NULL;
 	}
 	if (again && samples > 1) {
-		r->msaa = gfxCreateTexture(r->device, &(struct GfxTextureInfo) { w, h, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET, samples });
+		unsigned const usage = GFX_TEXTURE_TARGET | (transient ? GFX_TEXTURE_TRANSIENT : 0);
+		r->msaa = gfxCreateTexture(r->device, &(struct GfxTextureInfo) { w, h, GFX_FORMAT_RGBA8, usage, samples });
 		if (!r->msaa) samples = 1;
 	}
 	r->samples = samples;
+	r->transient = transient && r->msaa;
+	r->tight = r->transient || (r->options & GLR_TIGHT_PASSES);
 	if (depth && !r->depth) {
 		r->depth = gfxCreateTexture(r->device, &(struct GfxTextureInfo) { w, h, GFX_FORMAT_DEPTH_STENCIL, GFX_TEXTURE_TARGET, samples });
 		memset(r->depthClip, 0, sizeof r->depthClip);
 	}
-	if (again && r->msaa) {
+	if (again && r->msaa && !r->transient) {
 		memset(r->unresolved, 0, sizeof r->unresolved);
-		vramPass(r);
+		vramPassOver(r, 0, 0, 1024, 512);
 		useBlit(r, BLIT_COPY, BLEND_NONE, r->target, GFX_NEAREST);
 		blitRect(r, 0, 0, 1024, 512, 0, 0, false);
 	}
@@ -1070,10 +1145,11 @@ void glrUploaded(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int3
 	if (!replacement(r, w, h, hash)) return;
 	// The words' semi-transparency bits come from the words texture: at 1x it's not been filled
 	if (r->scale == 1) {
+		if (r->transient) endPass(r);
 		stage(r, vram, x, y, w, h);
 		gfxUploadTexture(r->device, r->words, x, y, w, h, r->staging, 0);
 	}
-	vramPass(r);
+	vramPassOver(r, x, y, x + w, y + h);
 	useBlit(r, BLIT_REPLACEMENT, BLEND_NONE, r->replaced[0].texture, r->replaced[0].filtered ? GFX_LINEAR : GFX_NEAREST);
 	blitRect(r, x, y, w, h, w * r->scale, h * r->scale, false);
 	markDirty(r, x, y, x + w, y + h);
@@ -1084,7 +1160,7 @@ void glrOptions(struct Glr* r, int options) {
 	flush(r);
 	int was = r->options;
 	r->options = options;
-	if ((was ^ options) & (GLR_DEPTH | GLR_MSAA_MASK)) surfaces(r);
+	if ((was ^ options) & (GLR_DEPTH | GLR_MSAA_MASK | GLR_MSAA_TRANSIENT | GLR_TIGHT_PASSES)) surfaces(r);
 	prepareDraws(r);
 }
 
