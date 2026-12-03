@@ -11,7 +11,7 @@
 #include "libretro.h"
 
 #define CHECK(c, msg) do { if (!(c)) { fprintf(stderr, "FAIL: %s\n", msg); exit(1); } } while (0)
-static char folder[] = "/tmp/armpsx-cd-speed-XXXXXX";
+static char folder[] = "/tmp/magpsx-cd-speed-XXXXXX";
 static const struct retro_core_option_v2_definition* definitions;
 static const char *readSpeed = "1x", *seekSpeed = "1x";
 
@@ -24,9 +24,9 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_GET_VARIABLE: {
 		struct retro_variable* v = data;
 		v->value = NULL;
-		if (!strcmp(v->key, "armpsx_cd_read")) v->value = readSpeed;
-		else if (!strcmp(v->key, "armpsx_cd_seek")) v->value = seekSpeed;
-		else if (!strcmp(v->key, "armpsx_bios")) v->value = "Open BIOS";
+		if (!strcmp(v->key, "magpsx_cd_read")) v->value = readSpeed;
+		else if (!strcmp(v->key, "magpsx_cd_seek")) v->value = seekSpeed;
+		else if (!strcmp(v->key, "magpsx_bios")) v->value = "Open BIOS";
 		else for (const struct retro_core_option_v2_definition* d = definitions; d && d->key; d++) {
 			if (!strcmp(d->key, v->key)) { v->value = d->default_value; break; }
 		}
@@ -49,13 +49,13 @@ static void options(const char* exe) {
 	retro_set_input_poll(poll); retro_set_input_state(input); retro_init();
 	bool read16 = false, old10 = false, instant = false;
 	for (const struct retro_core_option_v2_definition* d = definitions; d && d->key; d++) {
-		if (!strcmp(d->key, "armpsx_cd_read")) {
+		if (!strcmp(d->key, "magpsx_cd_read")) {
 			CHECK(!strcmp(d->default_value, "1x"), "normal read speed remains default");
 			for (unsigned i = 0; d->values[i].value; i++) {
 				read16 |= !strcmp(d->values[i].value, "16x"); old10 |= !strcmp(d->values[i].value, "10x");
 			}
 		}
-		if (!strcmp(d->key, "armpsx_cd_seek")) {
+		if (!strcmp(d->key, "magpsx_cd_seek")) {
 			CHECK(!strcmp(d->default_value, "1x"), "normal seek speed remains default");
 			for (unsigned i = 0; d->values[i].value; i++) instant |= !strcmp(d->values[i].value, "Instant");
 		}
@@ -187,8 +187,8 @@ int main(void) {
 	(void) readSectors(disc, 16, 0x80, 0, true);
 	discClose(disc);
 	unlink(exe); unlink(bin); unlink(cue);
-	char cache[512]; snprintf(cache, sizeof cache, "%s/armPSX/cache", folder); rmdir(cache);
-	snprintf(cache, sizeof cache, "%s/armPSX", folder); rmdir(cache); rmdir(folder);
+	char cache[512]; snprintf(cache, sizeof cache, "%s/magPSX/cache", folder); rmdir(cache);
+	snprintf(cache, sizeof cache, "%s/magPSX", folder); rmdir(cache); rmdir(folder);
 	puts("PASS: CD options, legacy 10x values, seek timing and ACK/completion ordering");
 	return 0;
 }

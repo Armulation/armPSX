@@ -18,7 +18,7 @@ struct App app;
 static const struct retro_core_option_v2_definition* definitions;
 static const char* renderer = "Vulkan";
 static const char* resolution = "1x";
-static char folder[] = "/tmp/armpsx-vulkan-test-XXXXXX";
+static char folder[] = "/tmp/magpsx-vulkan-test-XXXXXX";
 static unsigned hardwareFrames, widthSeen, heightSeen, directFrames;
 static Uint64 readbackTicks;
 static uint32_t top, bottom;
@@ -42,10 +42,10 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_GET_VARIABLE: {
 		struct retro_variable* var = data;
 		var->value = NULL;
-		if (!strcmp(var->key, "armpsx_renderer")) var->value = renderer;
-		else if (!strcmp(var->key, "armpsx_resolution")) var->value = resolution;
-		else if (!strcmp(var->key, "armpsx_colors")) var->value = "16-bit";
-		else if (!strcmp(var->key, "armpsx_card1") || !strcmp(var->key, "armpsx_card2")) var->value = "Off";
+		if (!strcmp(var->key, "magpsx_renderer")) var->value = renderer;
+		else if (!strcmp(var->key, "magpsx_resolution")) var->value = resolution;
+		else if (!strcmp(var->key, "magpsx_colors")) var->value = "16-bit";
+		else if (!strcmp(var->key, "magpsx_card1") || !strcmp(var->key, "magpsx_card2")) var->value = "Off";
 		else for (const struct retro_core_option_v2_definition* d = definitions; d && d->key; d++) {
 			if (!strcmp(var->key, d->key)) { var->value = d->default_value; break; }
 		}
@@ -59,7 +59,7 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
 	case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
-	case ARMULATORS_ENVIRONMENT_VULKAN_SHARING:
+	case MAGULATORS_ENVIRONMENT_VULKAN_SHARING:
 		return hwVulkanEnvironment(command, data);
 	case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: return hwResize(&((struct retro_system_av_info*) data)->geometry);
 	case RETRO_ENVIRONMENT_SET_GEOMETRY:
@@ -91,7 +91,7 @@ static void video(const void* data, unsigned width, unsigned height, size_t pitc
 		hwBegin();
 		bool copied = hwPresent(texture, width, height);
 		if (!copied) {
-			CHECK(!getenv("ARMULATORS_REQUIRE_GPU_PRESENT"), "GPU-only presentation is required");
+			CHECK(!getenv("MAGULATORS_REQUIRE_GPU_PRESENT"), "GPU-only presentation is required");
 			CHECK(!hwCanPresent(), "failed image imports disable GPU sharing");
 			CHECK(hwRead(width, height), "CPU presentation survives a rejected image import");
 			SDL_DestroyTexture(texture);
@@ -152,9 +152,9 @@ int main(void) {
 		CHECK(hwVulkanRunning() == !strcmp(renderer, "Vulkan"), "selected backend is active");
 		for (unsigned i = 0; i < 5; i++) {
 			resolution = scales[i]; optionsForget(); hardwareFrames = directFrames = 0; readbackTicks = 0;
-			unsigned frames = getenv("ARMPSX_READBACK_BENCH") ? 24 : 4;
+			unsigned frames = getenv("MAGPSX_READBACK_BENCH") ? 24 : 4;
 			for (unsigned frame = 0; frame < frames; frame++) { hwBegin(); draw(); retro_run(); hwEnd(); }
-			if (getenv("ARMULATORS_REQUIRE_GPU_PRESENT") && !getenv("ARMULATORS_VULKAN_READBACK"))
+			if (getenv("MAGULATORS_REQUIRE_GPU_PRESENT") && !getenv("MAGULATORS_VULKAN_READBACK"))
 				CHECK(directFrames == hardwareFrames, "every frame uses GPU-only presentation");
 			unsigned scale = (unsigned) atoi(resolution);
 			fprintf(stderr, "%s %s: %ux%u top=%06x bottom=%06x readback=%.3f ms/frame\n", renderer, resolution, widthSeen, heightSeen, top, bottom,
@@ -164,14 +164,14 @@ int main(void) {
 			CHECK((bottom & 0x0000F8) == 0x0000F8 && !(bottom & 0xF8F800), "blue bottom retains color and orientation");
 		}
 		if (!strcmp(renderer, "Vulkan")) {
-			if (getenv("ARMULATORS_TEST_RENDERER_RECREATE")) {
+			if (getenv("MAGULATORS_TEST_RENDERER_RECREATE")) {
 				hwRendererGoing();
 				SDL_DestroyRenderer(app.renderer);
 				app.renderer = SDL_CreateRenderer(app.window, -1, SDL_RENDERER_ACCELERATED);
 				CHECK(app.renderer, "recreate the SDL renderer while Vulkan stays alive");
 				hwRendererReady();
 				hwBegin(); draw(); retro_run(); hwEnd();
-				if (getenv("ARMULATORS_REQUIRE_GPU_PRESENT") && !getenv("ARMULATORS_VULKAN_READBACK"))
+				if (getenv("MAGULATORS_REQUIRE_GPU_PRESENT") && !getenv("MAGULATORS_VULKAN_READBACK"))
 					CHECK(hwCanPresent(), "GPU presentation resumes with the new SDL renderer");
 			}
 			bufferedDelay = -1; previousGreen = false;

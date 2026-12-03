@@ -80,7 +80,7 @@ romStart:
 	/* 0xbfc00100: the kernel's date, then who made it. */
 	.word 0x20261128
 	.word 0x00000003
-	.ascii "armPSX open BIOS (GPL-2.0-or-later)"
+	.ascii "magPSX open BIOS (GPL-2.0-or-later)"
 	.byte 0
 
 	.section .bootvector, "ax", @progbits

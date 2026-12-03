@@ -307,7 +307,7 @@ void psxDestroy(struct Psx* p);
 int psxMode(const char* name);
 void psxPgxp(const char* modes);
 bool psxLoadBios(struct Psx* p, const char* path);
-// armPSX's own BIOS (bios/), built in
+// magPSX's own BIOS (bios/), built in
 void psxOpenBios(struct Psx* p);
 void psxReset(struct Psx* p);
 void psxRunFrame(struct Psx* p);

@@ -1,11 +1,11 @@
-# armPSX open BIOS
+# magPSX open BIOS
 
 This directory builds a replacement BIOS from source. Its implementation is
 GPL-2.0-or-later, with PCSX-Redux OpenBIOS (MIT) references and adaptations noted
 in the source. The kanji font is the public-domain Shinonome font; the custom
 intro uses Chakra Petch (OFL-1.1) lettering and generated audio. The original
 card/audio browser uses the same font; `shell-font.py` can regenerate its
-committed bitmap header with Pillow and the initialized armulators submodule.
+committed bitmap header with Pillow and the initialized magulators submodule.
 
 `NOTICE` contains the third-party notices and is embedded verbatim in the ROM,
 so a core containing the BIOS also contains those notices. The project GPL
@@ -23,7 +23,7 @@ BIOS dump is an input to this build or to the automated card tests.
 ./bios/build.sh
 ```
 
-This uses the `armpsx-mips` Docker image, builds a 512 KiB ROM, and regenerates
+This uses the `magpsx-mips` Docker image, builds a 512 KiB ROM, and regenerates
 `src/bios-image.c`. `bios.ld` limits kernel RAM to addresses below `0xdf80`;
 cold device/browser/library services use ROM code to preserve that limit.
 Kernel control blocks use the separate fixed E000–FFFF arena. Both generated files must accompany BIOS source changes.
@@ -31,7 +31,7 @@ Kernel control blocks use the separate fixed E000–FFFF arena. Both generated f
 ## Memory-card regression tests
 
 ```sh
-cmake -S . -B build-card -DARMPSX_VULKAN=OFF
+cmake -S . -B build-card -DMAGPSX_VULKAN=OFF
 cmake --build build-card --target openbios-card-test cd-speed-test
 ctest --test-dir build-card --output-on-failure
 ```

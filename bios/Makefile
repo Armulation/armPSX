@@ -1,5 +1,5 @@
-# armPSX's open BIOS, built with a MIPS (R3000) cross compiler: ./build.sh runs this in a container.
-.DEFAULT_GOAL := armpsx-bios.bin
+# magPSX's open BIOS, built with a MIPS (R3000) cross compiler: ./build.sh runs this in a container.
+.DEFAULT_GOAL := magpsx-bios.bin
 CC = mipsel-linux-gnu-gcc
 OBJCOPY = mipsel-linux-gnu-objcopy
 CFLAGS = -march=r3000 -mtune=r3000 -msoft-float -mno-abicalls -fno-pic -G0 -mno-gpopt -mlong-calls -Os -std=gnu11 -ffreestanding -fno-pie \
@@ -10,7 +10,7 @@ OBJECTS = $(patsubst %,out/%.o,$(SOURCES))
 # Compiler flags and RAM/ROM section placement are part of every object.
 $(OBJECTS): Makefile
 
-armpsx-bios.bin: out/bios.elf
+magpsx-bios.bin: out/bios.elf
 	$(OBJCOPY) -O binary --gap-fill 0 $< $@
 	truncate -s 524288 $@
 	@echo "kernel ends at $$(mipsel-linux-gnu-nm out/bios.elf | grep ' __bss_end$$' | cut -c1-8) (limit 0000df80)"
@@ -40,7 +40,7 @@ out/intro.c.o: intro.c intro/data.h kernel.h
 	$(OBJCOPY) --rename-section .text=.romtext.intro --rename-section .rodata=.romdata.intro $@.tmp $@
 
 clean:
-	rm -f out/*.o out/bios.elf armpsx-bios.bin
+	rm -f out/*.o out/bios.elf magpsx-bios.bin
 
 # API compatibility and device implementations need no writable code.
 out/xprintf.c.o out/shell.c.o out/compatibility.c.o out/cdasync.c.o out/cdrom.c.o out/file.c.o out/card.c.o: out/%.o: % kernel.h

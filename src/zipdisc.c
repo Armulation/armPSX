@@ -256,7 +256,7 @@ void zipRemoveStale(const char* base) {
 	while ((e = readdir(d))) {
 		int pid;
 		char rest;
-		if (sscanf(e->d_name, "armpsx-zip-%d%c", &pid, &rest) != 1 || pid <= 0) continue;
+		if (sscanf(e->d_name, "magpsx-zip-%d%c", &pid, &rest) != 1 || pid <= 0) continue;
 		if (pid == (int) getpid() || !(kill(pid, 0) && errno == ESRCH)) continue;
 		char path[4096];
 		snprintf(path, sizeof path, "%s/%s", base, e->d_name);
@@ -267,7 +267,7 @@ void zipRemoveStale(const char* base) {
 
 // The disc unpacked into RAM: its files, each in BLOCK-sized blocks compressed with LZ4
 enum { BLOCK = 65536 };
-#define MEM_FOLDER "/armpsx-zip-memory"
+#define MEM_FOLDER "/magpsx-zip-memory"
 
 struct MemFile {
 	char path[1100];

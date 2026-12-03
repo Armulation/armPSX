@@ -144,7 +144,7 @@ static void draw(int track) {
  command(0xe4000000 | (backY+239)<<10 | 319);
  command(0xe5000000 | backY<<11);
  command(0x020f0b08); GPU_DATA=backY<<16; GPU_DATA=240u<<16|320;
- text(12,8,"armPSX Open BIOS",0xf0d8c0);
+ text(12,8,"magPSX Open BIOS",0xf0d8c0);
  if (page==0) {
   static const char* const items[]={"Memory card 1","Memory card 2","Audio CD","Boot game disc"};
   for (int i=0;i<4;i++) { if (home==i) rectangle(8,43+i*24,304,20,0x5b3520); text(16,46+i*24,items[i],0xffffff); }

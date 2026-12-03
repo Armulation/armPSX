@@ -1,4 +1,4 @@
-/* armPSX: Mednafen's cdc.cpp converted to C (file-level state, no save states yet). */
+/* magPSX: Mednafen's cdc.cpp converted to C (file-level state, no save states yet). */
 /******************************************************************************/
 /* Mednafen Sony PS1 Emulation Module                                         */
 /******************************************************************************/
@@ -1798,7 +1798,7 @@ static int32_t CalcSeekTime(int32_t initial, int32_t target, bool motor_on, bool
  if(P->cdSeekSpeed == 0)
   return 1;
 
- // armPSX's option: seeks faster
+ // magPSX's option: seeks faster
  ret /= P->cdSeekSpeed;
  if(ret < 1) ret = 1;
 
@@ -2685,7 +2685,7 @@ static const CDC_CTEntry Commands[0x20] =
 
 
 
-// armPSX's side
+// magPSX's side
 
 void cdromReset(struct Psx* p) {
  P = p;

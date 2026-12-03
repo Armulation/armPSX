@@ -506,7 +506,7 @@ static GLuint shader(struct Gl* gl, GLenum type, const char* source, char* error
 	return s;
 }
 
-// Compiled programs kept on disk (glesCacheDir) by their sources and the driver, as armN64 keeps them:
+// Compiled programs kept on disk (glesCacheDir) by their sources and the driver, as magN64 keeps them:
 // some drivers (Android's) take long to compile and keep nothing themselves.
 static bool cachePath(struct Gl* gl, const char* vertex, const char* fragment, char* path, size_t size) {
 	if (!glesCacheDirectory()[0] || !gl->ProgramBinary) return false;

@@ -13,7 +13,7 @@
 #define SPU16(a) REG16(0xbf801c00 + (a))
 
 enum { FRAMES = 480, FADE_IN = 6, SHOWN = 180, REVEAL = 195, FADE_OUT = 390, HIDDEN = 438 };
-// ARMPSX white, "Open BIOS" a blue grey (SUB_COLOUR times the texture's greys, 0x80 for 1: #b8b8c8), a
+// MAGPSX white, "Open BIOS" a blue grey (SUB_COLOUR times the texture's greys, 0x80 for 1: #b8b8c8), a
 // band every BAND_FRAMES, each brightening over BAND_FADE.
 enum { SUB_COLOUR = 0x685f5f, BAND = 6, BAND_FRAMES = 2, BAND_FADE = 8, GAP = 10 };
 // ARM comes down and PSX up as they fade in, DRIFT pixels each, meeting as the chord arrives.
