@@ -123,8 +123,6 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	info->timing.sample_rate = 44100;
 }
 
-static const char* option(const char* key);
-
 // The disc image in memory when that's asked for.
 static bool hasExtension(const char* path, const char* ext);
 
@@ -139,7 +137,7 @@ static void showMessage(const char* text, unsigned frames) {
 }
 
 static bool openArchive(const char* path) {
-	const char* where = option("arq_psx_archives");
+	const char* where = optionValue(environ_cb, "arq_psx_archives");
 	enum ArchiveMode mode = !where ? ARCHIVE_RAM : !strcmp(where, "In Place") ? ARCHIVE_IN_PLACE :
 	                        !strcmp(where, "RAM, compressed") ? ARCHIVE_RAM_COMPRESSED : !strcmp(where, "Storage") ? ARCHIVE_STORAGE : ARCHIVE_RAM;
 	const char* folder = NULL;
@@ -160,7 +158,7 @@ static bool openArchive(const char* path) {
 }
 
 static void preload(void) {
-	const char* value = option("arq_psx_cd_preload");
+	const char* value = optionValue(environ_cb, "arq_psx_cd_preload");
 	// (a disc unpacked into RAM is there already)
 	if (archive && (archiveMode(archive) == ARCHIVE_RAM || archiveMode(archive) == ARCHIVE_RAM_COMPRESSED)) return;
 	if (psx->disc && value && !strcmp(value, "On") && !discPreload(psx->disc)) {
@@ -422,7 +420,7 @@ static struct retro_core_option_v2_category categories[] = {
 static struct retro_core_options_v2 options = { categories, optionDefinitions };
 
 static bool optionSet(const char* key, const char* value) {
-	const char* v = option(key);
+	const char* v = optionValue(environ_cb, key);
 	return v && !strcmp(v, value);
 }
 
@@ -521,7 +519,7 @@ static void setKind(struct Pad* d, unsigned kind) {
 }
 
 static bool analogStart(void) {
-	const char* value = option("arq_psx_analog_start");
+	const char* value = optionValue(environ_cb, "arq_psx_analog_start");
 	return value && strcmp(value, "Off");
 }
 
@@ -577,7 +575,7 @@ static void loadBios(char region) {
 	static const char* const japan[] = { "scph5500.bin", "SCPH5500.BIN", "scph7000.bin", "scph1000.bin", "SCPH1000.BIN", "scph100.bin", NULL };
 	static const char* const any[] = { "psxonpsp660.bin", "PSXONPSP660.BIN", "scph5501.bin", "scph5502.bin", "scph5500.bin", NULL };
 	const char* dir = NULL;
-	const char* selected = option("arq_psx_bios");
+	const char* selected = optionValue(environ_cb, "arq_psx_bios");
 	snprintf(activeBios, sizeof activeBios, "%s", selected ? selected : "Auto");
 	const char* chosen[2] = { activeBios, NULL };
 	if (chosen[0] && !strcmp(chosen[0], "Auto")) chosen[0] = NULL;
@@ -601,14 +599,8 @@ static void loadBios(char region) {
 	log_cb(RETRO_LOG_WARN, "arqPSX: no BIOS in the system folder (scph5501.bin, scph5502.bin, scph5500.bin, ...), so the open BIOS\n");
 }
 
-// A core option's value, or NULL.
-static const char* option(const char* key) {
-	struct retro_variable v = { key, NULL };
-	return environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) ? v.value : NULL;
-}
-
 static int cdSpeed(const char* key, bool seek) {
-	const char* value = option(key);
+	const char* value = optionValue(environ_cb, key);
 	if (seek && value && !strcmp(value, "Instant")) return 0;
 	int speed = value ? atoi(value) : 1;
 	// Accept legacy configurations returned by frontends after removing 10x from the menu.
@@ -617,7 +609,7 @@ static int cdSpeed(const char* key, bool seek) {
 }
 
 static bool isOn(const char* key) {
-	const char* value = option(key);
+	const char* value = optionValue(environ_cb, key);
 	return value && !strcmp(value, "On");
 }
 
@@ -628,7 +620,7 @@ static const struct { const char* name; float ratio; int32_t q16; } widescreens[
 };
 
 static int widescreen(void) {
-	const char* value = option("arq_psx_widescreen");
+	const char* value = optionValue(environ_cb, "arq_psx_widescreen");
 	for (int i = 0; value && i < (int) (sizeof widescreens / sizeof *widescreens); i++) {
 		if (!strcmp(value, widescreens[i].name)) return i;
 	}
@@ -638,10 +630,10 @@ static int widescreen(void) {
 // The picture's aspect ratio for a width by height picture (the widescreen hack's, when it's on).
 static float aspect(int width, int height) {
 	int wide = widescreen();
-	const char* movie = option("arq_psx_movie_4_3");
+	const char* movie = optionValue(environ_cb, "arq_psx_movie_4_3");
 	bool movie43 = (psx->gpu.displayMode & 0x10) && !(movie && !strcmp(movie, "Off"));
 	if (wide >= 0 && !movie43) return widescreens[wide].ratio;
-	const char* value = option("arq_psx_aspect");
+	const char* value = optionValue(environ_cb, "arq_psx_aspect");
 	if (value && !strcmp(value, "16:9")) return 16.0f / 9.0f;
 	if (value && !strcmp(value, "Native pixels")) return (float) width / (float) height;
 	return 4.0f / 3.0f;
@@ -681,21 +673,21 @@ static void pictureWhereShown(void);
 static void glOptions(void) {
 	if (!psx || !psx->gpuGl) return;
 	textureFolders();
-	const char* filter = option("arq_psx_filter");
-	const char* dither = option("arq_psx_dither");
+	const char* filter = optionValue(environ_cb, "arq_psx_filter");
+	const char* dither = optionValue(environ_cb, "arq_psx_dither");
 	int options = (filter && !strcmp(filter, "Bilinear") ? GLR_BILINEAR : 0) | (filter && !strcmp(filter, "JINC2") ? GLR_JINC2 : 0) | (filter && !strcmp(filter, "xBR") ? GLR_XBR : 0) | (!dither || !strcmp(dither, "Scaled") ? GLR_SCALED_DITHER : 0) |
 	              (dither && !strcmp(dither, "Off") ? GLR_NO_DITHER : 0) | (isOn("arq_psx_true_color") ? GLR_TRUE_COLOR | GLR_NO_DITHER : 0) |
 	              (isOn("arq_psx_chroma") ? GLR_CHROMA : 0) | (isOn("arq_psx_downsample") ? GLR_DOWNSAMPLE : 0) |
 	              (isOn("arq_psx_pgxp_depth") ? GLR_DEPTH : 0) | (isOn("arq_psx_texture_replace") ? GLR_HIGH_TEXTURES : 0) |
 	              (optionSet("arq_psx_shader_accuracy", "Fast") ? GLR_FAST : 0);
-	const char* msaa = option("arq_psx_msaa");
+	const char* msaa = optionValue(environ_cb, "arq_psx_msaa");
 	int samples = msaa ? atoi(msaa) : 0;
 	options |= (samples == 2 ? 1 : samples == 4 ? 2 : samples == 8 ? 3 : 0) << GLR_MSAA_SHIFT;
 	gpuGlPost(psx, glOptionsAt, (void*) (intptr_t) options);
 	// GPU only is allowed only where the renderer has a thread of its own, which can read VRAM back whenever
 	// a state is saved. That rules out the frontend's own GL context, which is current only in retro_run.
 	// The renderer needs a context or device of its own, which reads VRAM back whenever asked.
-	const char* only = option("arq_psx_gpu_only");
+	const char* only = optionValue(environ_cb, "arq_psx_gpu_only");
 	psx->gpuOnlyAuto = !only || !strcmp(only, "Auto");
 	bool const wanted = !only || strcmp(only, "Off") != 0;
 	gpuSetGpuOnly(psx, wanted && !(psx->gpuOnlyAuto && psx->gpuOnlyGaveUp) && (shared || hw.context_type == RETRO_HW_CONTEXT_VULKAN));
@@ -745,7 +737,7 @@ static const uint8_t* smoothChroma(const uint8_t* frame, int w, int h, int* pitc
 static unsigned rotationSet = ~0u;  // the rotation asked of the frontend for this game (~0: none yet)
 
 static void rotation(void) {
-	const char* value = option("arq_psx_rotation");
+	const char* value = optionValue(environ_cb, "arq_psx_rotation");
 	unsigned r = !value ? 0 : !strcmp(value, "90 clockwise") ? 3 : !strcmp(value, "180") ? 2 : !strcmp(value, "90 counterclockwise") ? 1 : 0;
 	if (r != rotationSet && environ_cb(RETRO_ENVIRONMENT_SET_ROTATION, &r)) rotationSet = r;
 }
@@ -762,7 +754,7 @@ static void soundBufferStatus(bool active, unsigned occupancy, bool underrunLike
 }
 
 static void frameSkip(void) {
-	const char* value = option("arq_psx_frame_skip");
+	const char* value = optionValue(environ_cb, "arq_psx_frame_skip");
 	int n = !value || !strcmp(value, "Off") ? 0 : !strcmp(value, "Auto") ? -1 : atoi(value);
 	struct retro_audio_buffer_status_callback status = { n < 0 ? soundBufferStatus : NULL };
 	if (!environ_cb(RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK, &status) && n < 0) n = 0;
@@ -779,7 +771,7 @@ static void liveOptions(void) {
 	// Reset Stick Calibration acts as it's set, then goes back to Off (or, where the frontend can't do
 	// that, acts again only after being set to Off).
 	static bool resetSet;
-	const char* value = option("arq_psx_stick_calibration_reset");
+	const char* value = optionValue(environ_cb, "arq_psx_stick_calibration_reset");
 	bool const reset = value && !strcmp(value, "Reset");
 	if (reset && !resetSet) {
 		struct retro_variable off = { "arq_psx_stick_calibration_reset", "Off" };
@@ -790,34 +782,34 @@ static void liveOptions(void) {
 	resetSet = reset;
 	rotation();
 	frameSkip();
-	const char* late = option("arq_psx_late_picture");
+	const char* late = optionValue(environ_cb, "arq_psx_late_picture");
 	psx->pictureLateAll = late && !strcmp(late, "Always");
 	psx->pictureLate = psx->pictureLateAll || !late || !strcmp(late, "Upscaled") || !strcmp(late, "On");
 	glOptions();
 	static const char* const crops[4] = { "arq_psx_crop_top", "arq_psx_crop_bottom", "arq_psx_crop_left", "arq_psx_crop_right" };
 	for (int i = 0; i < 4; i++) {
-		const char* value = option(crops[i]);
+		const char* value = optionValue(environ_cb, crops[i]);
 		int n = value ? atoi(value) : 0;
 		if (i < 2) psx->cropLines[i] = n;
 		else psx->cropDots[i - 2] = n;
 	}
-	const char* audio = option("arq_psx_cd_audio");
+	const char* audio = optionValue(environ_cb, "arq_psx_cd_audio");
 	psx->cdMute = audio && !strcmp(audio, "Off");
-	const char* clock = option("arq_psx_clock");
+	const char* clock = optionValue(environ_cb, "arq_psx_clock");
 	psx->cpuClock = clock && atoi(clock) >= 50 ? atoi(clock) : 100;
 	int wide = widescreen();
 	GTE_SetWidescreen(wide >= 0 ? widescreens[wide].q16 : 0);
 	char modes[64] = "";
-	const char* pgxp = option("arq_psx_pgxp");
+	const char* pgxp = optionValue(environ_cb, "arq_psx_pgxp");
 	if (pgxp && strcmp(pgxp, "Off")) {
 		snprintf(modes, sizeof modes, "%s%s%s%s", !strcmp(pgxp, "Memory") ? "memory" : "cpu",
-		         isOn("arq_psx_pgxp_cache") ? ",cache" : "", option("arq_psx_pgxp_perspective") && !strcmp(option("arq_psx_pgxp_perspective"), "Off") ? "" : ",perspective",
+		         isOn("arq_psx_pgxp_cache") ? ",cache" : "", optionValue(environ_cb, "arq_psx_pgxp_perspective") && !strcmp(optionValue(environ_cb, "arq_psx_pgxp_perspective"), "Off") ? "" : ",perspective",
 		         isOn("arq_psx_pgxp_culling") ? ",culling" : "");
 	}
 	psxPgxp(modes);
 	// Change ROMs at a frame boundary, then reset the CPU and flush translated BIOS
 	// code. Keep the loaded disc and memory cards; they belong to the running game.
-	const char* bios = option("arq_psx_bios");
+	const char* bios = optionValue(environ_cb, "arq_psx_bios");
 	if (!bios) bios = "Auto";
 	if (activeBios[0] && strcmp(activeBios, bios)) {
 		loadBios(psx->region);
@@ -830,7 +822,7 @@ static void liveOptions(void) {
 // (card 1 is the frontend's save RAM unless set otherwise). Written a second after the game last
 // wrote to them.
 static void openCard(int n, const char* game) {
-	const char* setting = option(n ? "arq_psx_card2" : "arq_psx_card1");
+	const char* setting = optionValue(environ_cb, n ? "arq_psx_card2" : "arq_psx_card1");
 	struct Memcard* c = &psx->sio.card[n];
 	cardPath[n][0] = 0;
 	cardWait[n] = 0;
@@ -890,8 +882,8 @@ static void* glProc(const char* name) {
 }
 
 static int scaleOption(void) {
-	struct retro_variable v = { "arq_psx_resolution", NULL };
-	return environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value ? atoi(v.value) : 1;
+	const char* resolution = optionValue(environ_cb, "arq_psx_resolution");
+	return resolution ? atoi(resolution) : 1;
 }
 
 static unsigned showFb;
@@ -1212,8 +1204,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 	memset(analogHeld, 0, sizeof analogHeld);
 	memset(analogSeen, 0, sizeof analogSeen);
 	// The picture in 16 bits unless 24 are asked for: half the bytes for the frontend to take
-	struct retro_variable colors = { "arq_psx_colors", NULL };
-	bool full = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &colors) && colors.value && !strcmp(colors.value, "24-bit");
+	const char* colors = optionValue(environ_cb, "arq_psx_colors");
+	bool full = colors && !strcmp(colors, "24-bit");
 	enum retro_pixel_format format = full ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565;
 	if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
 		format = RETRO_PIXEL_FORMAT_XRGB8888;
@@ -1233,12 +1225,12 @@ bool retro_load_game(const struct retro_game_info* game) {
 	gpuOnlyToldOff = false;
 	psx->picture565 = format == RETRO_PIXEL_FORMAT_RGB565;
 	rotationSet = ~0u;
-	const char* mode = option("arq_psx_mode");
+	const char* mode = optionValue(environ_cb, "arq_psx_mode");
 	if (mode) psx->mode = psxMode(mode);
-	if (!strcmp(option("arq_psx_cpu") ? option("arq_psx_cpu") : "", "Interpreter")) jitFree(psx);
+	if (!strcmp(optionValue(environ_cb, "arq_psx_cpu") ? optionValue(environ_cb, "arq_psx_cpu") : "", "Interpreter")) jitFree(psx);
 	psx->cdReadSpeed = cdSpeed("arq_psx_cd_read", false);
 	psx->cdSeekSpeed = cdSpeed("arq_psx_cd_seek", true);
-	if (option("arq_psx_draw_threads")) psx->gpuWorkers = !strcmp(option("arq_psx_draw_threads"), "2") ? 2 : !strcmp(option("arq_psx_draw_threads"), "Auto") ? 0 : 1;
+	if (optionValue(environ_cb, "arq_psx_draw_threads")) psx->gpuWorkers = !strcmp(optionValue(environ_cb, "arq_psx_draw_threads"), "2") ? 2 : !strcmp(optionValue(environ_cb, "arq_psx_draw_threads"), "Auto") ? 0 : 1;
 	liveOptions();
 	snprintf(gamePath, sizeof gamePath, "%s", game->path);
 	if (archiveIs(game->path) && !openArchive(game->path)) return false;
@@ -1266,7 +1258,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		preload();
 		psx->region = discRegion(psx->disc);
 	}
-	const char* region = option("arq_psx_region");
+	const char* region = optionValue(environ_cb, "arq_psx_region");
 	if (region && strcmp(region, "Auto")) psx->region = !strcmp(region, "PAL") ? 'E' : !strcmp(region, "NTSC-J") ? 'I' : 'A';
 	psx->pal = psx->region == 'E';
 	psx->gpu.progressive = isOn("arq_psx_progressive");
@@ -1278,7 +1270,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	sioFormatCard(&psx->sio.card[0]);
 	openCard(0, game->path);
 	openCard(1, game->path);
-	const char* tap = option("arq_psx_multitap");
+	const char* tap = optionValue(environ_cb, "arq_psx_multitap");
 	psx->sio.tap[0].on = tap && (!strcmp(tap, "Port 1") || !strcmp(tap, "Both"));
 	psx->sio.tap[1].on = tap && (!strcmp(tap, "Port 2") || !strcmp(tap, "Both"));
 	for (int i = 0; i < 8; i++) {
@@ -1288,10 +1280,10 @@ bool retro_load_game(const struct retro_game_info* game) {
 		d->analogMode = analogStart();
 		memset(d->axes, 128, sizeof d->axes);
 	}
-	const char* ram = option("arq_psx_ram");
+	const char* ram = optionValue(environ_cb, "arq_psx_ram");
 	psxRam8(psx, ram && !strcmp(ram, "8 MB"));
 	// The software renderer upscaled (to 4x), with one drawing thread
-	const char* drawing = option("arq_psx_renderer");
+	const char* drawing = optionValue(environ_cb, "arq_psx_renderer");
 	if (!drawing || !strcmp(drawing, "Software")) {
 		int scale = scaleOption();
 		psx->softScale = scale < 1 ? 1 : scale > 4 ? 4 : scale;
@@ -1301,13 +1293,12 @@ bool retro_load_game(const struct retro_game_info* game) {
 	giveMemoryMap();
 	psx->fastBoot = psx->disc && isOn("arq_psx_fast_boot");
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble)) rumble.set_rumble_state = NULL;
-	struct retro_variable renderer = { "arq_psx_renderer", NULL };
+	const char* renderer = optionValue(environ_cb, "arq_psx_renderer");
 	hw.context_type = RETRO_HW_CONTEXT_NONE;
-	bool got = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &renderer) && renderer.value;
-	if (got && !strcmp(renderer.value, "OpenGL") && !askContext()) {
+	if (renderer && !strcmp(renderer, "OpenGL") && !askContext()) {
 		log_cb(RETRO_LOG_WARN, "arqPSX: the frontend has no OpenGL context for the core; the software renderer draws\n");
 	}
-	if (got && !strcmp(renderer.value, "Vulkan") && !askVulkan()) {
+	if (renderer && !strcmp(renderer, "Vulkan") && !askVulkan()) {
 		log_cb(RETRO_LOG_WARN, "arqPSX: the frontend has no Vulkan context for the core; the software renderer draws\n");
 	}
 	showOptions();
@@ -1355,12 +1346,12 @@ static int startFrames, startPulse, swapLocal = -1;
 
 static bool controlSwap(void) {
 	if (swapLocal >= 0) return swapLocal;
-	const char* swap = option("arq_psx_control_swap");
+	const char* swap = optionValue(environ_cb, "arq_psx_control_swap");
 	return swap && !strcmp(swap, "D-Pad / Left Stick");
 }
 
 static void controlHotkeys(void) {
-	const char* hotkeys = option("arq_psx_swap_hotkeys");
+	const char* hotkeys = optionValue(environ_cb, "arq_psx_swap_hotkeys");
 	if (!hotkeys) hotkeys = "Start + D-Pad";
 	startCombo = !strncmp(hotkeys, "Start", 5);
 	hotkeyL3 = strstr(hotkeys, "L3") != NULL;
@@ -1419,7 +1410,7 @@ static uint16_t readPad(unsigned port) {
 		int y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
 		buttons = (buttons & ~0xF0) | (y < -16384 ? 1 << 4 : 0) | (x > 16384 ? 1 << 5 : 0) | (y > 16384 ? 1 << 6 : 0) | (x < -16384 ? 1 << 7 : 0);
 	}
-	const char* dpad = option("arq_psx_analog_dpad");
+	const char* dpad = optionValue(environ_cb, "arq_psx_analog_dpad");
 	if (dpad && !strcmp(dpad, "On") && !(d->dualShock && d->analogMode) && !d->dualAnalog) {
 		int x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
 		int y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
@@ -1434,8 +1425,8 @@ static uint16_t readPad(unsigned port) {
 // A stick's axis from the frontend (-32768 to 32767) as the DualShock gives it (0-255): within the
 // deadzone centred, beyond it scaled to the full travel and by the sensitivity.
 static uint8_t axisByte(int32_t v) {
-	const char* dz = option("arq_psx_deadzone");
-	const char* sens = option("arq_psx_sensitivity");
+	const char* dz = optionValue(environ_cb, "arq_psx_deadzone");
+	const char* sens = optionValue(environ_cb, "arq_psx_sensitivity");
 	int32_t dead = dz ? atoi(dz) * 32767 / 100 : 0, scale = sens ? atoi(sens) : 100;
 	if (dead || scale != 100) {
 		int32_t m = v < 0 ? -v : v;
@@ -1472,9 +1463,9 @@ static void readSticks(unsigned port, struct Pad* d) {
 // A DualShock's Analog button: L3 and R3 together, immediately or after the chosen hold.
 static void readDualShock(unsigned port, struct Pad* d) {
 	readSticks(port, d);
-	struct retro_variable combo = { "arq_psx_analog_combo", NULL };
-	bool on = !environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &combo) || !combo.value || strcmp(combo.value, "Off");
-	unsigned delay = combo.value && !strcmp(combo.value, "Hold 1 second") ? (psx->pal ? 50 : 60) : 1;
+	const char* combo = optionValue(environ_cb, "arq_psx_analog_combo");
+	bool on = !combo || strcmp(combo, "Off");
+	unsigned delay = combo && !strcmp(combo, "Hold 1 second") ? (psx->pal ? 50 : 60) : 1;
 	if (on && (d->buttons & 6) == 6) {
 		if (analogHeld[port] < 60) analogHeld[port]++;
 	} else analogHeld[port] = 0;
@@ -1544,12 +1535,12 @@ static void readGun(unsigned port, struct Pad* d) {
 	bool offscreen = input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN);
 	aimX[port] = (float) (x + 32767) / 65534.0f;
 	aimY[port] = offscreen ? -1.0f : (float) (y + 32767) / 65534.0f;
-	const char* scale = option("arq_psx_guncon_scale");
+	const char* scale = optionValue(environ_cb, "arq_psx_guncon_scale");
 	if (scale && atoi(scale) != 100) {
 		int64_t v = (int64_t) x * atoi(scale) / 100;
 		x = (int) (v < -32767 ? -32767 : v > 32767 ? 32767 : v);
 	}
-	const char* scaleY = option("arq_psx_guncon_scale_y");
+	const char* scaleY = optionValue(environ_cb, "arq_psx_guncon_scale_y");
 	if (scaleY && atoi(scaleY) != 100) {
 		int64_t v = (int64_t) y * atoi(scaleY) / 100;
 		y = (int) (v < -32767 ? -32767 : v > 32767 ? 32767 : v);
@@ -1604,7 +1595,7 @@ static void padRumble(void) {
 		uint8_t large, small;
 		sioPadRumble(d, &large, &small);
 		// The bias: the large motor's weakest speed (a real one barely turns at low values)
-		const char* bias = option("arq_psx_rumble_bias");
+		const char* bias = optionValue(environ_cb, "arq_psx_rumble_bias");
 		int b = bias ? atoi(bias) * 255 / 100 : 0;
 		if (large) large = (uint8_t) (b + large * (255 - b) / 255);
 		if (large != was[port][0]) rumble.set_rumble_state(port, RETRO_RUMBLE_STRONG, (uint16_t) (large * 257));
@@ -1727,7 +1718,7 @@ void retro_run(void) {
 	}
 	// (upscaled, all of it scale times as many pixels)
 	int scale = gpuPictureScale(psx);
-	const char* crop = option("arq_psx_crop");
+	const char* crop = optionValue(environ_cb, "arq_psx_crop");
 	if (crop && !strcmp(crop, "Borders")) {
 		int x, y;
 		gpuDisplayArea(psx, &x, &y, &w, &h);
