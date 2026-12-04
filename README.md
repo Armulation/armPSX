@@ -27,7 +27,8 @@ picture a frame late, drawing it while the next frame runs.
   differs from a real console, arqPSX follows the hardware.
 - PGXP (precise geometry for the GPU renderer) is Beetle PSX's `pgxp/` (by iCatButler and the Beetle
   PSX team, GPL-2.0-or-later) in `src/pgxp`, with its GTE, CPU and GPU hooks ported from Beetle PSX.
-- CHD support uses libchdr (BSD-3-Clause) in `deps/libchdr`, and PBP blocks its miniz (MIT).
+- Discs and archives are read with Arqulators' disc and archive code (from the `arqulators` submodule;
+  `disc.h`, `archive.h`), with libchdr (BSD-3-Clause) for CHDs and its miniz (MIT) for PBP blocks.
 - The GLES context code (`src/gles.c`) comes from arqN64.
 - The GPU renderer (`src/glr.c`) draws with Arqulators' gfx, from the `arqulators` submodule, on Vulkan
   or OpenGL. Its shaders (`src/shaders`) are compiled as it builds with glslang (Khronos; licenses in
@@ -44,7 +45,8 @@ picture a frame late, drawing it while the next frame runs.
 The GPU renderer takes gfx from the `arqulators` submodule, and needs a C++ compiler as well as C (for
 the Vulkan Memory Allocator).
 
-This builds `psxrun`, a command-line runner, and two libretro cores. The core
+This builds `psxrun`, a command-line runner, `lrshot` (Arqulators' runner for any libretro core), and two
+libretro cores. The core
 uses a BIOS from the system folder when there is one: `scph5501.bin` (USA), `scph5502.bin` (Europe)
 or `scph5500.bin` (Japan). Without one, or with the BIOS option set to Open BIOS, it runs its own.
 `bios/build.sh` rebuilds that (with Docker) into `bios/arq_psx-bios.bin` and `src/bios-image.c`.
@@ -54,8 +56,9 @@ See [the BIOS documentation](bios/README.md) for source provenance, bundled noti
 - `arq_psx_libretro.so` leaves `.zip` and `.7z` files to RetroArch, which unpacks them, so
   achievements identify the disc inside (a `.chd` or `.pbp`; RetroArch unpacks only one file, so a
   zipped `.cue` loses its `.bin`).
-- `arq_psx_archives_libretro.so` takes `.zip` and `.7z` unopened and unpacks the whole disc itself,
-  into RAM (optionally LZ4-compressed) or storage. Achievements can't identify a disc in an archive.
+- `arq_psx_archives_libretro.so` takes `.zip` and `.7z` unopened, and as its Archives option says
+  reads the disc in place (a `.zip`'s; a `.7z` goes to RAM) or unpacks it into RAM (optionally
+  LZ4-compressed) or storage. Achievements can't identify a disc in an archive.
 
     ./build/psxrun scph5501.bin 3600 game.chd
     ./build/psxrun open 3600 game.chd

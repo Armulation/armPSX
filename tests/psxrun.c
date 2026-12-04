@@ -20,7 +20,7 @@
 #include "gles.h"
 #include "glr.h"
 #include "texrep.h"
-#include "zipdisc.h"
+#include "archive.h"
 
 // psxrun bios frames [exe]: runs headless (bios "open" is the built-in one); PSXRUN_SHOTS=dir/prefix saves pictures at PSXRUN_AT=frame,frame...
 // PSXRUN_PRESS="from-to:buttons,..." holds pad 1 buttons (hex, pad order: 0x0008 Start, 0x4000 Cross,
@@ -348,11 +348,6 @@ static void glTexrep(struct Glr* glr, void* t) {
 	glrTexrep(glr, t);
 }
 
-static char zipFolderAtExit[256];
-static void removeUnzipped(void) {
-	zipRemove(zipFolderAtExit);
-}
-
 int main(int argc, char** argv) {
 	if (argc < 3) {
 		fprintf(stderr, "usage: psxrun bios frames [exe]\n");
@@ -366,23 +361,22 @@ int main(int argc, char** argv) {
 	}
 	const char* image = argc > 3 ? argv[3] : NULL;
 	size_t n = image ? strlen(image) : 0;
-	// A disc in a .zip or .7z: unpacked into /dev/shm for the run
-	static char unzipped[4096], zipFolder[256];
-	if (image && ((n > 4 && !strcasecmp(image + n - 4, ".zip")) || (n > 3 && !strcasecmp(image + n - 3, ".7z")))) {
-		char error[256];
-		snprintf(zipFolder, sizeof zipFolder, "/dev/shm/arq_psx-zip-%d", (int) getpid());
-		uint64_t used = 0;
-		// PSXRUN_ZIP=compressed: into RAM in LZ4 blocks
-		if (getenv("PSXRUN_ZIP") && !strcmp(getenv("PSXRUN_ZIP"), "compressed") &&
-		    zipUnpackCompressed(image, ~0ull, unzipped, sizeof unzipped, error, sizeof error, &used)) {
-			fprintf(stderr, "zip: %u MB compressed\n", (unsigned) (used >> 20));
-		} else if (!zipUnpack(image, zipFolder, unzipped, sizeof unzipped, error, sizeof error)) {
+	// A disc in a .zip or .7z: unpacked into RAM for the run (PSXRUN_ZIP=compressed: LZ4-compressed;
+	// =inplace: read in place; =storage: unpacked to /tmp)
+	struct Archive* archive = NULL;
+	if (image && archiveIs(image)) {
+		const char* how = getenv("PSXRUN_ZIP") ? getenv("PSXRUN_ZIP") : "";
+		enum ArchiveMode mode = !strcmp(how, "compressed") ? ARCHIVE_RAM_COMPRESSED : !strcmp(how, "inplace") ? ARCHIVE_IN_PLACE :
+		                        !strcmp(how, "storage") ? ARCHIVE_STORAGE : ARCHIVE_RAM;
+		char error[512], text[512];
+		archive = archiveOpen(image, mode, NULL, error, sizeof error);
+		if (!archive) {
 			fprintf(stderr, "%s: %s\n", image, error);
 			return 1;
 		}
-		snprintf(zipFolderAtExit, sizeof zipFolderAtExit, "%s", zipFolder);
-		atexit(removeUnzipped);
-		image = unzipped;
+		archiveDescribe(archive, text, sizeof text);
+		fprintf(stderr, "zip: %s\n", text);
+		image = archiveImage(archive);
 		n = strlen(image);
 	}
 	if (image && !(n > 4 && !strcasecmp(image + n - 4, ".exe"))) {

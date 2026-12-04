@@ -11,6 +11,7 @@
 #include <unistd.h>
 #endif
 #include "psx.h"
+#include "disc.h"
 #include "pgxp/pgxp_main.h"
 
 static size_t psxBytes(void) {
@@ -55,6 +56,8 @@ void psxDestroy(struct Psx* p) {
 }
 
 struct Psx* psxCreate(void) {
+	// Discs read as the PlayStation reads them (Arqulators' disc.h)
+	discSetPlayStation(true);
 	struct Psx* p = psxAlloc();
 	GTE_Init();
 	PGXP_Init();

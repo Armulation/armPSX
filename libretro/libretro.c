@@ -5,7 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <unistd.h>
 #include "libretro.h"
 #include "options.h"
@@ -18,7 +17,7 @@
 #include "gles.h"
 #include "glr.h"
 #include "texrep.h"
-#include "zipdisc.h"
+#include "archive.h"
 
 static retro_environment_t environ_cb;
 static retro_video_refresh_t video_cb;
@@ -88,13 +87,13 @@ void retro_get_system_info(struct retro_system_info* info) {
 	// The archives build takes .zip and .7z unopened, so a zipped .cue keeps its .bin (RetroArch
 	// would unpack the .cue alone); achievements can't identify a disc in one
 	info->library_name = "arqPSX Archives";
-	info->valid_extensions = "zip|7z|cue|chd|ccd|pbp|ecm|mds|m3u|exe";
+	info->valid_extensions = "zip|7z|cue|chd|ccd|iso|pbp|ecm|mds|m3u|exe";
 	info->block_extract = true;
 #else
 	// RetroArch unpacks archives itself, so achievements identify the disc inside (one file: a .chd
 	// or .pbp)
 	info->library_name = "arqPSX";
-	info->valid_extensions = "cue|chd|ccd|pbp|ecm|mds|m3u|exe";
+	info->valid_extensions = "cue|chd|ccd|iso|pbp|ecm|mds|m3u|exe";
 	info->block_extract = false;
 #endif
 }
@@ -129,9 +128,9 @@ static const char* option(const char* key);
 // The disc image in memory when that's asked for.
 static bool hasExtension(const char* path, const char* ext);
 
-// A disc's files from a .zip or .7z, unpacked when it's loaded (RAM: a memory-backed folder) and removed after
-static char zipFolder[4096];
-static bool zipInRam;
+// A disc in a .zip or .7z: read in place or unpacked when it's loaded (Arqulators' archive.h), as the
+// Archives option says, and closed (its unpacked files removed) after
+static struct Archive* archive;
 
 static void showMessage(const char* text, unsigned frames) {
 	struct retro_message message = { text, frames };
@@ -139,82 +138,31 @@ static void showMessage(const char* text, unsigned frames) {
 	log_cb(RETRO_LOG_INFO, "arqPSX: %s\n", text);
 }
 
-// (also when the frontend exits without unloading the game)
-static void zipRemoveAtExit(void) {
-	if (zipFolder[0]) zipRemove(zipFolder);
-}
-
-static bool unzipDisc(const char* archive) {
-	static bool atExit;
-	if (!atExit) atexit(zipRemoveAtExit);
-	atExit = true;
-	uint64_t size = 0;
-	if (!zipSize(archive, &size)) {
-		showMessage("Can't read this archive", 300);
+static bool openArchive(const char* path) {
+	const char* where = option("arq_psx_archives");
+	enum ArchiveMode mode = !where ? ARCHIVE_RAM : !strcmp(where, "In Place") ? ARCHIVE_IN_PLACE :
+	                        !strcmp(where, "RAM, compressed") ? ARCHIVE_RAM_COMPRESSED : !strcmp(where, "Storage") ? ARCHIVE_STORAGE : ARCHIVE_RAM;
+	const char* folder = NULL;
+	if (mode == ARCHIVE_STORAGE && (!environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) || !folder)) folder = NULL;
+	char error[512];
+	archive = archiveOpen(path, mode, folder, error, sizeof error);
+	if (!archive) {
+		showMessage(error, 600);
 		return false;
 	}
-	// A .7z's disc is decoded whole into memory first, wherever it then goes
-	uint64_t decode = hasExtension(archive, ".7z") ? size : 0, spare = 256ull << 20, available = zipMemoryAvailable();
-	static const char* const later = " Achievements can't identify a disc in an archive; as a CHD it would start at once and be identified (chdman createcd)";
+	snprintf(gamePath, sizeof gamePath, "%s", archiveImage(archive));
 	char text[512];
-	const char* where = option("arq_psx_zip");
-	bool ram = !where || strcmp(where, "Storage");
-	if (decode + spare > available || (ram && decode + size + spare > available)) {
-		snprintf(text, sizeof text, "Not enough RAM for this archive's disc (it needs %u MB, %u MB are free). Convert it to CHD%s",
-		         (unsigned) ((decode + (ram ? size : 0)) >> 20), (unsigned) (available >> 20), ram ? ", or unpack archives to storage" : "");
-		showMessage(text, 600);
-		return false;
-	}
-	if (where && !strcmp(where, "RAM, compressed")) {
-		// Compressed as it's unpacked (LZ4), stopping when the room runs out
-		uint64_t used = 0, limit = available - decode - spare;
-		char error[256];
-		if (zipUnpackCompressed(archive, limit, gamePath, sizeof gamePath, error, sizeof error, &used)) {
-			zipInRam = true;
-			snprintf(text, sizeof text, "Disc unpacked into RAM, compressed to %u of %u MB.%s", (unsigned) (used >> 20), (unsigned) (size >> 20), later);
-			showMessage(text, 600);
-			return true;
-		}
-		if (error[0]) {
-			snprintf(text, sizeof text, "Archive: %s. Convert it to CHD, or unpack archives to storage", error);
-			showMessage(text, 600);
-			return false;
-		}
-		// (an archived CHD: as it is, into RAM)
-	}
-	const char* base = "/dev/shm";
-	if (ram) {
-		struct statvfs shm;
-		uint64_t shmFree = !statvfs("/dev/shm", &shm) ? (uint64_t) shm.f_bavail * shm.f_frsize : 0;
-		if (size > shmFree) {
-			snprintf(text, sizeof text, "Not enough RAM for this archive's disc (it needs %u MB, %u MB are free). Convert it to CHD, or unpack archives to storage",
-			         (unsigned) (size >> 20), (unsigned) (shmFree >> 20));
-			showMessage(text, 600);
-			return false;
-		}
-	} else if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &base) || !base) {
-		base = "/tmp";
-	}
-	zipRemoveStale(base);
-	snprintf(zipFolder, sizeof zipFolder, "%s/arq_psx-zip-%d", base, (int) getpid());
-	zipRemove(zipFolder);
-	char error[256];
-	if (!zipUnpack(archive, zipFolder, gamePath, sizeof gamePath, error, sizeof error)) {
-		snprintf(text, sizeof text, "Archive: %s", error);
-		showMessage(text, 300);
-		zipFolder[0] = 0;
-		return false;
-	}
-	zipInRam = ram;
-	snprintf(text, sizeof text, "Disc unpacked into %s.%s", ram ? "RAM" : "storage", later);
+	archiveDescribe(archive, text, sizeof text);
+	strncat(text, " Achievements can't identify a disc in an archive; as a CHD it would start at once and be identified (chdman createcd)",
+	        sizeof text - strlen(text) - 1);
 	showMessage(text, 600);
 	return true;
 }
 
 static void preload(void) {
 	const char* value = option("arq_psx_cd_preload");
-	// (a zipped disc unpacked into RAM is there already)
-	if (zipInRam) return;
+	// (a disc unpacked into RAM is there already)
+	if (archive && (archiveMode(archive) == ARCHIVE_RAM || archiveMode(archive) == ARCHIVE_RAM_COMPRESSED)) return;
 	if (psx->disc && value && !strcmp(value, "On") && !discPreload(psx->disc)) {
 		log_cb(RETRO_LOG_WARN, "arqPSX: not enough memory to preload the disc; it's read as it goes\n");
 	}
@@ -309,10 +257,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_psx_cd_seek", "CD Seek Speed", NULL, "Faster seeks between files. Instant removes the drive seek delay. Applies when a game next starts.", NULL, "cdrom",
 		{ { "1x", NULL }, { "2x", NULL }, { "4x", NULL }, { "8x", NULL }, { "16x", NULL }, { "Instant", NULL }, { NULL, NULL } }, "1x" },
 #ifdef ARQ_PSX_ARCHIVES
-	{ "arq_psx_zip", "Unpack Archives To", NULL,
-		"Where a disc in a .zip or .7z goes before it plays. RAM refuses a disc it has no room for; "
-		"Compressed RAM needs about a quarter less. A CHD inside goes to RAM as it is.",
-		NULL, "cdrom", { { "RAM", NULL }, { "RAM, compressed", "Compressed RAM" }, { "Storage", NULL }, { NULL, NULL } }, "RAM" },
+	{ "arq_psx_archives", "Archives", NULL,
+		"How a disc in a .zip or .7z is read. In Place reads it from the archive as it is (a .7z, or a CHD "
+		"inside, goes to RAM). RAM refuses a disc it has no room for; Compressed RAM needs about a quarter "
+		"less. A CHD inside goes to RAM as it is.",
+		NULL, "cdrom", { { "In Place", NULL }, { "RAM", NULL }, { "RAM, compressed", "Compressed RAM" }, { "Storage", NULL }, { NULL, NULL } }, "RAM" },
 #endif
 	{ "arq_psx_cd_preload", "Preload Disc into RAM", NULL,
 		"Reads the whole disc image into memory first, for slow cards and drives. Applies when a game next "
@@ -614,7 +563,10 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {
 	showOptions();
 }
 
-void retro_init(void) {}
+void retro_init(void) {
+	// Discs read as the PlayStation reads them (also for the app's achievements before a game loads)
+	discSetPlayStation(true);
+}
 
 void retro_deinit(void) {}
 
@@ -713,6 +665,8 @@ static void textureFolders(void) {
 	if (now == was || !environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir) return;
 	was = now;
 	const char* name = strrchr(gamePath, '/') ? strrchr(gamePath, '/') + 1 : gamePath;
+	// (a disc read from an archive, "Game.zip#Game.cue": the image's own name)
+	if (strrchr(name, '#')) name = strrchr(name, '#') + 1;
 	int length = strrchr(name, '.') ? (int) (strrchr(name, '.') - name) : (int) strlen(name);
 	char replaceDir[4096], dumpDir[4096];
 	snprintf(replaceDir, sizeof replaceDir, "%s/arq_psx/textures/%.*s", dir, length, name);
@@ -1287,8 +1241,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (option("arq_psx_draw_threads")) psx->gpuWorkers = !strcmp(option("arq_psx_draw_threads"), "2") ? 2 : !strcmp(option("arq_psx_draw_threads"), "Auto") ? 0 : 1;
 	liveOptions();
 	snprintf(gamePath, sizeof gamePath, "%s", game->path);
-	zipInRam = false;
-	if ((hasExtension(game->path, ".zip") || hasExtension(game->path, ".7z")) && !unzipDisc(game->path)) return false;
+	if (archiveIs(game->path) && !openArchive(game->path)) return false;
 	if (hasExtension(game->path, ".exe")) {
 		FILE* f = fopen(game->path, "rb");
 		if (!f) return false;
@@ -1385,9 +1338,8 @@ void retro_unload_game(void) {
 	psxDestroy(psx);
 	psx = NULL;
 	activeBios[0] = 0;
-	if (zipFolder[0]) zipRemove(zipFolder);
-	zipFolder[0] = 0;
-	zipFreeCompressed();
+	archiveClose(archive);
+	archive = NULL;
 }
 
 unsigned retro_get_region(void) {

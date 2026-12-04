@@ -11,27 +11,22 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
+# Arqulators, from the arqulators submodule (git submodule update --init): the discs and archives
+# (disc.h, archive.h) with libchdr, the code generators, libretro's pieces, gfx and the app
+if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/CMakeLists.txt)
+	message(FATAL_ERROR "arqPSX builds with the arqulators submodule: git submodule update --init")
+endif()
+# (lrshot, which runs any libretro core headless, beside psxrun)
+set(ARQULATORS_TOOLS ON)
+add_subdirectory(arqulators)
+
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|arm.*)$")
 	set(JIT_SOURCE src/jit.c)
 else()
 	set(JIT_SOURCE src/jit_none.c)
 endif()
-# (miniz's deflate writes the dumped textures' PNGs)
-set(MINIZ_DEFLATE_APIS ON CACHE BOOL "" FORCE)
-# (and its archive reader zipped discs)
-set(MINIZ_ARCHIVE_APIS ON CACHE BOOL "" FORCE)
-add_subdirectory(deps/libchdr EXCLUDE_FROM_ALL)
-
-# arq_psx, the standalone app: Arqulators' (arqulators/app, the only part that needs the submodule)
-# with the core linked in, named by app.cmake
+# arq_psx, the standalone app: Arqulators' (arqulators/app) with the core linked in, named by app.cmake
 option(ARQ_PSX_APP "Build arq_psx, the standalone SDL2 app" OFF)
-
-# The LZMA SDK's 7z decoder (deps/7zip), for discs in .7z files; the app has Arqulators' copy (the same
-# files) in its archive library
-if(NOT ARQ_PSX_APP)
-	file(GLOB SEVENZIP_SOURCES deps/7zip/*.c)
-	set_source_files_properties(${SEVENZIP_SOURCES} PROPERTIES COMPILE_OPTIONS -w)
-endif()
 
 add_library(arq_psx STATIC
 	src/bios-image.c
@@ -39,7 +34,6 @@ add_library(arq_psx STATIC
 	src/cdrom.c
 	src/cheat.c
 	src/cpu.c
-	src/disc.c
 	src/dma.c
 	src/gles.c
 	src/glr.c
@@ -56,30 +50,24 @@ add_library(arq_psx STATIC
 	src/psx.c
 	src/sio.c
 	src/texrep.c
-	src/zipdisc.c
-	deps/lz4/lz4.c
-	${SEVENZIP_SOURCES}
 	src/spu.c
 	src/timers.c
 )
 target_include_directories(arq_psx PUBLIC src)
-# PGXP (Beetle PSX's pgxp/) logs through libretro's log interface; PBP blocks inflate with libchdr's miniz
-# (and texture replacement's PNGs)
-target_include_directories(arq_psx PRIVATE libretro deps/libchdr/deps/miniz-3.1.1 deps/lz4 deps/7zip)
+# PGXP (Beetle PSX's pgxp/) logs through libretro's log interface; texture replacement writes PNGs with
+# libchdr's miniz
+target_include_directories(arq_psx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/deps/libchdr/deps/miniz-3.1.1)
 find_package(Threads REQUIRED)
-target_link_libraries(arq_psx PUBLIC chdr-static miniz m Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(arq_psx PUBLIC arqulators-disc arqulators-emit arqulators-libretro miniz m Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(arq_psx PRIVATE -O2)
 # Hidden: inside the libretro core its functions call each other directly, not through the PLT
 set_target_properties(arq_psx PROPERTIES C_VISIBILITY_PRESET hidden)
 # GCC's -O2 cost model won't vectorize the scanline output's 16- to 32-bit widening
 set_source_files_properties(src/gpu.c src/cdrom.c PROPERTIES COMPILE_OPTIONS $<$<C_COMPILER_ID:GNU>:-fvect-cost-model=dynamic>)
 
-# The GPU renderer (src/glr.c) draws with Arqulators' gfx on Vulkan or GL. gfx comes from the arqulators
-# submodule (arqulators/cmake/gfx.cmake, set up with git submodule update --init). Its shaders are compiled
-# to SPIR-V, and to GLSL for GL, during the build. gfx needs C++ for AMD's Vulkan Memory Allocator.
-if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/cmake/gfx.cmake)
-	message(FATAL_ERROR "The GPU renderer takes gfx from the arqulators submodule: git submodule update --init")
-endif()
+# The GPU renderer (src/glr.c) draws with Arqulators' gfx on Vulkan or GL (arqulators/cmake/gfx.cmake). Its
+# shaders are compiled to SPIR-V, and to GLSL for GL, during the build. gfx needs C++ for AMD's Vulkan Memory
+# Allocator.
 enable_language(CXX)
 include(arqulators/cmake/gfx.cmake)
 arqulators_gfx()
@@ -98,17 +86,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	target_link_libraries(psxrun rt)
 endif()
 
-add_library(arq_psx_libretro SHARED libretro/libretro.c libretro/options.c shared/libretro/stick.c)
-target_include_directories(arq_psx_libretro PRIVATE libretro shared/libretro)
-target_link_libraries(arq_psx_libretro arq_psx)
+add_library(arq_psx_libretro SHARED libretro/libretro.c)
+target_link_libraries(arq_psx_libretro arq_psx arqulators-libretro)
 set_target_properties(arq_psx_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 
 # arq_psx_archives, the same core taking .zip and .7z unopened: a zipped .cue keeps its .bin, at the cost of
 # achievements identifying the disc (built with arq_psx for each release)
-add_library(arq_psx_archives_libretro SHARED libretro/libretro.c libretro/options.c shared/libretro/stick.c)
+add_library(arq_psx_archives_libretro SHARED libretro/libretro.c)
 target_compile_definitions(arq_psx_archives_libretro PRIVATE ARQ_PSX_ARCHIVES)
-target_include_directories(arq_psx_archives_libretro PRIVATE libretro shared/libretro)
-target_link_libraries(arq_psx_archives_libretro arq_psx)
+target_link_libraries(arq_psx_archives_libretro arq_psx arqulators-libretro)
 set_target_properties(arq_psx_archives_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 
 # A public-libretro-API regression using generated test ROMs (no user BIOS or games).
@@ -136,7 +122,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 if(ARQ_PSX_APP)
-	add_subdirectory(arqulators)
 	set(APP_VULKAN_ARGS)
 	if(ARQ_PSX_LINKER_LANGUAGE STREQUAL "CXX")
 		set(APP_VULKAN_ARGS VULKAN_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/deps/vulkan/include)
@@ -153,7 +138,7 @@ if(ARQ_PSX_APP)
 			pkg_check_modules(SDL2 REQUIRED sdl2)
 			set(SDL2_LIBRARY ${SDL2_LINK_LIBRARIES})
 		endif()
-		add_executable(vulkan-frontend-test EXCLUDE_FROM_ALL tests/vulkan-frontend.c libretro/options.c
+		add_executable(vulkan-frontend-test EXCLUDE_FROM_ALL tests/vulkan-frontend.c
 			arqulators/app/hw.c arqulators/app/vulkan.c)
 		target_include_directories(vulkan-frontend-test PRIVATE
 			$<TARGET_PROPERTY:arq_psx-app,INCLUDE_DIRECTORIES>)
