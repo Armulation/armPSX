@@ -5,8 +5,8 @@ speed that suits low-end ARM devices. Work in progress.
 
 It has three modes: Fast (the default, timing like PCSX-ReARMed's), Balanced (like SwanStation's) and
 Exact (Mednafen's). The CPU runs in an interpreter or, on x86-64 and AArch64, a recompiler. The
-picture comes from the software renderer, at up to 4 times the resolution, or from the OpenGL or
-Vulkan renderer at up to 8 times. Upscaled, they draw the picture only; the emulation's VRAM stays
+picture comes from the software renderer, at up to 4 times the resolution, or from the GPU renderer,
+on Vulkan or OpenGL, at up to 8 times. Upscaled, they draw the picture only; the emulation's VRAM stays
 the software renderer's, at the console's resolution. The software renderer upscaled can show each
 picture a frame late, drawing it while the next frame runs.
 
@@ -25,18 +25,24 @@ picture a frame late, drawing it while the next frame runs.
   LibCrypt .sbi and .ppf patches beside them) are arqPSX's own. CPU timing follows Mednafen's model.
 - Where hardware tests ([ps1-tests](https://github.com/JaCzekanski/ps1-tests)) show Mednafen
   differs from a real console, arqPSX follows the hardware.
-- PGXP (precise geometry for the GL renderer) is Beetle PSX's `pgxp/` (by iCatButler and the Beetle
+- PGXP (precise geometry for the GPU renderer) is Beetle PSX's `pgxp/` (by iCatButler and the Beetle
   PSX team, GPL-2.0-or-later) in `src/pgxp`, with its GTE, CPU and GPU hooks ported from Beetle PSX.
 - CHD support uses libchdr (BSD-3-Clause) in `deps/libchdr`, and PBP blocks its miniz (MIT).
-- The GLES context code (`src/gles.c`) comes from arqN64, and the GL done with Vulkan (`shared/vkgl`) from
-  Arqulators.
-- The Vulkan renderer's shaders are compiled with glslang (Khronos; licenses in `deps/glslang`), and
-  the Vulkan headers in `deps/vulkan` are Apache-2.0 OR MIT.
+- The GLES context code (`src/gles.c`) comes from arqN64.
+- The GPU renderer (`src/glr.c`) draws with Arqulators' gfx, from the `arqulators` submodule, on Vulkan
+  or OpenGL. Its shaders (`src/shaders`) are compiled as it builds with glslang (Khronos; licenses in
+  `arqulators/deps/glslang`), and turned into GLSL for OpenGL with SPIRV-Cross (Apache-2.0). The
+  Vulkan headers in `arqulators/deps/vulkan` are Apache-2.0 OR MIT, and gfx's memory comes from AMD's
+  Vulkan Memory Allocator (MIT).
 
 ## Building
 
+    git submodule update --init
     cmake -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build
+
+The GPU renderer takes gfx from the `arqulators` submodule, and needs a C++ compiler as well as C (for
+the Vulkan Memory Allocator).
 
 This builds `psxrun`, a command-line runner, and two libretro cores. The core
 uses a BIOS from the system folder when there is one: `scph5501.bin` (USA), `scph5502.bin` (Europe)

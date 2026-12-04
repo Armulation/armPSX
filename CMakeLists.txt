@@ -74,29 +74,25 @@ set_target_properties(arq_psx PROPERTIES C_VISIBILITY_PRESET hidden)
 # GCC's -O2 cost model won't vectorize the scanline output's 16- to 32-bit widening
 set_source_files_properties(src/gpu.c src/cdrom.c PROPERTIES COMPILE_OPTIONS $<$<C_COMPILER_ID:GNU>:-fvect-cost-model=dynamic>)
 
-# Vulkan: the GL renderer's GL done with Vulkan (Arqulators' vkgl, copied into shared/vkgl and
-# compared by tools/check-shared.sh), its shaders compiled by glslang, built in from ARQ_PSX_GLSLANG_DIR.
-option(ARQ_PSX_VULKAN "Build the Vulkan renderer" ON)
-set(ARQ_PSX_GLSLANG_DIR "${CMAKE_SOURCE_DIR}/deps/glslang" CACHE PATH "glslang's source")
-if(ARQ_PSX_APP AND ARQ_PSX_VULKAN AND NOT EXISTS ${ARQ_PSX_GLSLANG_DIR}/glslang/MachineIndependent/ShaderLang.cpp)
-	message(FATAL_ERROR "Vulkan app builds need the glslang dependency; initialize the repository submodules")
+# The GPU renderer (src/glr.c) draws with Arqulators' gfx on Vulkan or GL. gfx comes from the arqulators
+# submodule (arqulators/cmake/gfx.cmake, set up with git submodule update --init). Its shaders are compiled
+# to SPIR-V, and to GLSL for GL, during the build. gfx needs C++ for AMD's Vulkan Memory Allocator.
+if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/cmake/gfx.cmake)
+	message(FATAL_ERROR "The GPU renderer takes gfx from the arqulators submodule: git submodule update --init")
 endif()
-if(ARQ_PSX_VULKAN AND EXISTS ${ARQ_PSX_GLSLANG_DIR}/glslang/MachineIndependent/ShaderLang.cpp)
-	enable_language(CXX)
-	set(GLSLANG_DIR ${ARQ_PSX_GLSLANG_DIR})
-	include(shared/vkgl/glslang.cmake)
-	target_sources(arq_psx PRIVATE shared/vkgl/vkgl.c)
-	set_source_files_properties(shared/vkgl/vkgl.c PROPERTIES COMPILE_DEFINITIONS VKGL_NAME="arqPSX")
-	target_include_directories(arq_psx PUBLIC shared/vkgl deps/vulkan/include)
-	target_compile_definitions(arq_psx PUBLIC ARQ_PSX_VULKAN)
-	target_link_libraries(arq_psx PUBLIC glslang)
-	set(ARQ_PSX_LINKER_LANGUAGE CXX)
-else()
-	set(ARQ_PSX_LINKER_LANGUAGE C)
-endif()
+enable_language(CXX)
+include(arqulators/cmake/gfx.cmake)
+arqulators_gfx()
+arqulators_spirv(arq_psx src/shaders/draw.vert src/shaders/draw.frag src/shaders/blit.vert src/shaders/blit.frag)
+# draw.frag built a second time as fetch_draw.frag.h, reading VRAM's image under each pixel it draws
+# (framebuffer fetch)
+arqulators_spirv(arq_psx src/shaders/draw.frag DEFINES FETCH PREFIX fetch_)
+target_link_libraries(arq_psx PUBLIC arqulators-gfx)
+set(ARQ_PSX_LINKER_LANGUAGE CXX)
 
 add_executable(psxrun tests/psxrun.c)
 set_target_properties(psxrun PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+target_include_directories(psxrun PRIVATE libretro)
 target_link_libraries(psxrun arq_psx)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	target_link_libraries(psxrun rt)
@@ -143,7 +139,7 @@ if(ARQ_PSX_APP)
 	add_subdirectory(arqulators)
 	set(APP_VULKAN_ARGS)
 	if(ARQ_PSX_LINKER_LANGUAGE STREQUAL "CXX")
-		set(APP_VULKAN_ARGS VULKAN_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/deps/vulkan/include)
+		set(APP_VULKAN_ARGS VULKAN_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/deps/vulkan/include)
 	endif()
 	arqulators_app(arq_psx-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
 		SOURCES libretro/libretro.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/libretro
@@ -151,6 +147,12 @@ if(ARQ_PSX_APP)
 	target_compile_definitions(arq_psx-app PRIVATE ARQ_PSX_ARCHIVES)
 	set_target_properties(arq_psx-app PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 	if(ARQ_PSX_LINKER_LANGUAGE STREQUAL "CXX" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		# Find SDL the same way arqulators_app does, since arqulators_app doesn't pass on what it found.
+		if(NOT SDL2_LIBRARY)
+			find_package(PkgConfig REQUIRED)
+			pkg_check_modules(SDL2 REQUIRED sdl2)
+			set(SDL2_LIBRARY ${SDL2_LINK_LIBRARIES})
+		endif()
 		add_executable(vulkan-frontend-test EXCLUDE_FROM_ALL tests/vulkan-frontend.c libretro/options.c
 			arqulators/app/hw.c arqulators/app/vulkan.c)
 		target_include_directories(vulkan-frontend-test PRIVATE

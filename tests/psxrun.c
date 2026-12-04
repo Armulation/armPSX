@@ -270,7 +270,7 @@ static void saveVram(const uint16_t* pixels, const char* path) {
 static void saveGlPicture(struct Glr* glr, void* arg) {
 	const char* path = arg;
 	int w, h;
-	glrPictureFramebuffer(glr, &w, &h);
+	glrPictureSize(glr, &w, &h);
 	uint32_t* pixels = malloc((size_t) w * h * 4);
 	FILE* f = pixels ? fopen(path, "wb") : NULL;
 	if (f) {
@@ -293,7 +293,7 @@ struct ReadPicture { uint32_t* pixels; size_t size; };
 static void readGlPicture(struct Glr* glr, void* arg) {
 	struct ReadPicture* picture = arg;
 	int w, h;
-	glrPictureFramebuffer(glr, &w, &h);
+	glrPictureSize(glr, &w, &h);
 	size_t size = (size_t) w * h * sizeof *picture->pixels;
 	if (size > picture->size) {
 		uint32_t* pixels = realloc(picture->pixels, size);
@@ -308,8 +308,36 @@ static double milliseconds(struct timespec a, struct timespec b) {
 }
 
 static void finishGl(struct Glr* glr, void* arg) {
-	void (*finish)(void) = (void*) glesProc(arg, "glFinish");
-	if (finish) finish();
+	(void) arg;
+	gfxFinish(glrDevice(glr));
+}
+
+static void deviceName(struct Glr* glr, void* name) {
+	snprintf(name, 256, "%s", gfxCaps(glrDevice(glr))->renderer);
+}
+
+// PSXRUN_GPUTIME=1 reports the GL renderer's GPU time per frame (from its timer queries), and the CPU
+// time of the emulation's thread and of everything else (the renderer, the driver), from PSXRUN_FROM on.
+// PSXRUN_GPUTIME=2 also splits the GPU time by kind of work (glrGpuTimes), where the timers can overlap.
+struct GpuTime {
+	bool on;
+	uint64_t nanoseconds, frames, parts[GLR_TIMES];
+};
+
+static void gpuTimeOn(struct Glr* glr, void* arg) {
+	((struct GpuTime*) arg)->on = glrTiming(glr, true);
+}
+
+static void gpuTimeRead(struct Glr* glr, void* arg) {
+	struct GpuTime* t = arg;
+	glrGpuTime(glr, true, &t->nanoseconds, &t->frames);
+	glrGpuTimes(glr, t->parts);
+}
+
+static double threadCpu(void) {
+	struct timespec t;
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+	return (double) t.tv_sec + t.tv_nsec / 1e9;
 }
 
 static void glOptions(struct Glr* glr, void* options) {
@@ -443,30 +471,52 @@ int main(int argc, char** argv) {
 		p->pcRing = calloc(256, 4);
 		p->pcStop = strtoul(getenv("PSXRUN_PCSTOP"), NULL, 16);
 	}
-	// PSX_RENDERER=gl (or vulkan, its GL done with Vulkan): the GL renderer draws a picture as well (PSX_SCALE times), saved next to the
-	// software one (prefix-gl-frame.ppm); PSXRUN_GLVRAM=file saves its VRAM at the end. PSXRUN_SHADER_CACHE=dir keeps
-	// compiled programs there.
-	struct Gles* gles = NULL;
+	// PSX_RENDERER=gl or vulkan: the GPU renderer also draws a picture (at PSX_SCALE times) on gfx's GL or
+	// Vulkan, saved next to the software one (prefix-gl-frame.ppm). PSXRUN_GLVRAM=file saves its VRAM at
+	// the end. PSXRUN_SHADER_CACHE=dir keeps compiled programs and pipelines in dir.
 	if (getenv("PSXRUN_SHADER_CACHE")) glesCacheDir(getenv("PSXRUN_SHADER_CACHE"));
 	const char* renderer = getenv("PSX_RENDERER");
 	if (renderer && (!strcmp(renderer, "gl") || !strcmp(renderer, "vulkan"))) {
 		char error[256] = "";
-		glesUseVulkan(!strcmp(renderer, "vulkan"));
-		gles = glesCreateContext(error, sizeof error);
+		// PSXRUN_FETCH=1 or 0: on GPUs that can read what they draw over, blend semi-transparency in the
+		// shader always, or only where the blend unit can't (glrFetch). Unset, it does what suits the API.
+		if (getenv("PSXRUN_FETCH")) glrFetch = atoi(getenv("PSXRUN_FETCH"));
 		// The renderer on a thread of its own unless PSX_GL_THREAD=0
 		bool threaded = !getenv("PSX_GL_THREAD") || strcmp(getenv("PSX_GL_THREAD"), "0");
 		p->softPicture = shots != NULL;
-		if (gles && threaded) glesRelease(gles);
-		if (!gles || !gpuGlStart(p, gles, getenv("PSX_SCALE") ? atoi(getenv("PSX_SCALE")) : 1, threaded, error, sizeof error)) {
-			fprintf(stderr, "GL renderer: %s\n", error);
+		// The renderer's device is gfx on psxrun's own EGL context with no window, or on its own Vulkan
+		// device (PSXRUN_VALIDATION=1 adds the validation layer and counts its errors). Each frame is
+		// flushed, as it would be when a frontend shows it.
+		static struct GfxOwnHost own;
+		own = (struct GfxOwnHost) { .vulkan = !strcmp(renderer, "vulkan"), .application = "psxrun", .cacheDirectory = getenv("PSXRUN_SHADER_CACHE"),
+			                        .validation = getenv("PSXRUN_VALIDATION") && strcmp(getenv("PSXRUN_VALIDATION"), "0") };
+		struct GfxHost host = gfxOwnHost(&own);
+		if (!gpuGlStart(p, &host, getenv("PSX_SCALE") ? atoi(getenv("PSX_SCALE")) : 1, threaded, error, sizeof error)) {
+			fprintf(stderr, "GPU renderer: %s\n", error);
 			return 1;
+		}
+		// PSXRUN_GPUONLY=1: only the GPU renderer draws, and VRAM is read back from it when something reads
+		// it (gpuSetGpuOnly). There's no software picture then. =auto works like the core's Auto, giving up
+		// if VRAM is read back on most frames.
+		if (getenv("PSXRUN_GPUONLY") && strcmp(getenv("PSXRUN_GPUONLY"), "0")) {
+			p->gpuOnlyAuto = !strcmp(getenv("PSXRUN_GPUONLY"), "auto");
+			gpuSetGpuOnly(p, true);
 		}
 		// PSXRUN_TEXTURES=dir, PSXRUN_TEXDUMP=dir: texture replacement and dump folders (PSXRUN_TEXPRELOAD=1: preloaded)
 		if (getenv("PSXRUN_TEXTURES") || getenv("PSXRUN_TEXDUMP")) gpuGlRun(p, glTexrep, texrepCreate(getenv("PSXRUN_TEXTURES"), getenv("PSXRUN_TEXDUMP"), getenv("PSXRUN_TEXPRELOAD") != NULL));
 		// PSX_GLOPTS=n: the renderer's GLR_* options
 		if (getenv("PSX_GLOPTS")) gpuGlRun(p, glOptions, (void*) (intptr_t) atoi(getenv("PSX_GLOPTS")));
-		fprintf(stderr, "GL renderer on %s\n", glesRenderer(gles));
+		char name[256];
+		gpuGlRun(p, deviceName, name);
+		fprintf(stderr, "GPU renderer on %s\n", name);
 	}
+	struct GpuTime gpuTime = { 0 };
+	bool timing = p->gpuGl && getenv("PSXRUN_GPUTIME") && strcmp(getenv("PSXRUN_GPUTIME"), "0");
+	if (timing) {
+		gpuGlRun(p, gpuTimeOn, &gpuTime);
+		if (!gpuTime.on) fprintf(stderr, "no GPU timers on this renderer\n");
+	}
+	double emulationCpu = threadCpu();
 	// PSXRUN_PROF=n: profiles from frame n on (1: the whole run)
 	int profFrom = getenv("PSXRUN_PROF") ? atoi(getenv("PSXRUN_PROF")) : 0;
 	if (profFrom) jitCompiled = profCompiled;
@@ -552,6 +602,8 @@ int main(int argc, char** argv) {
 			if (getenv("PSXRUN_COUNT")) countStart();
 			start = clock();
 			clock_gettime(CLOCK_MONOTONIC, &wallStart);
+			emulationCpu = threadCpu();
+			if (gpuTime.on) gpuGlRun(p, gpuTimeOn, &gpuTime);
 		}
 		p->sio.pad[0].buttons = pressed(getenv("PSXRUN_PRESS"), i);
 		if (p->sio.pad[0].gun) {
@@ -584,7 +636,7 @@ int main(int argc, char** argv) {
 			}
 		}
 		struct Glr* glr = gpuGlFrame(p);
-		if (finish && glr) gpuGlRun(p, finishGl, gles);
+		if (finish && glr) gpuGlRun(p, finishGl, NULL);
 		if (timings) clock_gettime(CLOCK_MONOTONIC, &t2);
 		if (readback && glr) gpuGlRun(p, readGlPicture, &readPicture);
 		if (timings) {
@@ -622,7 +674,7 @@ int main(int argc, char** argv) {
 			if (strstr(list, key)) {
 				char path[512];
 				snprintf(path, sizeof path, "%s-%05d.ppm", shots, i);
-				savePpm(p, path);
+				if (!p->gpuOnly) savePpm(p, path);
 				if (glr) {
 					snprintf(path, sizeof path, "%s-gl-%05d.ppm", shots, i);
 					gpuGlRun(p, saveGlPicture, path);
@@ -663,6 +715,8 @@ int main(int argc, char** argv) {
 	if (timings) fclose(timings);
 	free(readPicture.pixels);
 	gpuSync(p);
+	emulationCpu = threadCpu() - emulationCpu;
+	if (gpuTime.on) gpuGlRun(p, gpuTimeRead, &gpuTime);
 	double cpu = (double) (clock() - start) / CLOCKS_PER_SEC;
 	struct timespec wallEnd;
 	clock_gettime(CLOCK_MONOTONIC, &wallEnd);
@@ -701,6 +755,21 @@ int main(int argc, char** argv) {
 	countReport();
 	if (p->libcryptMissing) fprintf(stderr, "LibCrypt disc without its .sbi: the game fails its copy check\n");
 	fprintf(stderr, "%d frames in %.2f s (%.1f fps), %.2f s CPU, pc %08x\n", frames, secs, (from > first ? frames - from + 1 : frames) / secs, cpu, p->cpu.pc);
+	if (p->gpuOnly || p->gpuOnlyGaveUp) {
+		fprintf(stderr, "GPU only: VRAM read back from the GPU renderer %u times whole, %u rectangles%s\n", p->vramReadBacks, p->vramRectReads,
+		        p->gpuOnlyGaveUp ? "; given up (Auto)" : "");
+	}
+	if (timing) {
+		int const counted = from > first ? frames - from + 1 : frames;
+		fprintf(stderr, "timing: emulation thread %.3f ms CPU a frame, other threads %.3f ms", emulationCpu * 1e3 / counted, (cpu - emulationCpu) * 1e3 / counted);
+		if (gpuTime.frames) fprintf(stderr, ", GPU %.3f ms a frame (%llu frames)", gpuTime.nanoseconds / 1e6 / (double) gpuTime.frames, (unsigned long long) gpuTime.frames);
+		if (gpuTime.frames && !strcmp(getenv("PSXRUN_GPUTIME"), "2")) {
+			double const f = (double) gpuTime.frames * 1e6;
+			fprintf(stderr, "; of it, draws %.3f ms, sample copies %.3f, fills, copies and uploads %.3f, the picture %.3f", gpuTime.parts[GLR_TIME_DRAWS] / f,
+			        gpuTime.parts[GLR_TIME_SYNCS] / f, gpuTime.parts[GLR_TIME_WRITES] / f, gpuTime.parts[GLR_TIME_PICTURE] / f);
+		}
+		fprintf(stderr, "\n");
+	}
 	if (getenv("PSXRUN_STATE")) {
 		fprintf(stderr, "sr %08x cause %08x epc %08x istat %03x imask %03x dicr %08x\n", p->cpu.sr, p->cpu.cause, p->cpu.epc, p->iStat, p->iMask, p->dma.dicr);
 		fprintf(stderr, "gpu inCommand %d code %08x fifo %d drawTime %d dmaControl %u fifo0 %08x rw %u,%u %ux%u cur %u,%u\n", p->gpu.inCommand, p->gpu.inCommandCode, p->gpu.fifoCount, p->gpu.drawTime, p->gpu.dmaControl, p->gpu.fifo[p->gpu.fifoRead & 31], p->gpu.rwX, p->gpu.rwY, p->gpu.rwW, p->gpu.rwH, p->gpu.rwCurX, p->gpu.rwCurY);
@@ -726,6 +795,8 @@ int main(int argc, char** argv) {
 			fclose(f);
 		}
 	}
+	// Let go of the renderer's device, which reports its validation or GL errors
+	gpuGlStop(p);
 	gpuFree(p);
 	spuFree(p);
 	return 0;

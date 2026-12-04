@@ -9,6 +9,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "gfx-host.h"
+
 // Clocks: the CPU runs at 33.8688 MHz (44100 * 768); everything is timed in CPU cycles.
 #define CPU_HZ 33868800
 #define RAM_SIZE (2 * 1024 * 1024)
@@ -192,7 +194,6 @@ struct Sio {
 struct Disc;
 struct GpuThread;
 struct GpuGl;
-struct Gles;
 
 // How closely the emulation follows the hardware: Fast (the default) as PCSX-ReARMed does, Balanced as
 // SwanStation does, Exact as Mednafen does.
@@ -241,6 +242,18 @@ struct Psx {
 	bool pictureLateAll;  // and not upscaled too
 	struct GpuGl* gpuGl;  // the GL renderer's side, drawing the picture as well
 	bool softPicture;  // the software renderer's picture made too, with the GL renderer on
+	// GPU only (gpuSetGpuOnly): with the GPU renderer on and a drawing thread, the software renderer
+	// doesn't draw. Its VRAM, which is the emulation's, falls behind (vramStale) until something reads it,
+	// such as gpuVram for a save state. That reads the GPU renderer's VRAM back at 1x (counted in
+	// vramReadBacks). A CPU read (a transfer from VRAM) reads back only its rectangle (counted in
+	// vramRectReads), once for all the draws left out so far (vramLeftOut). In auto mode (gpuOnlyAuto) it
+	// gives up for good (gpuOnlyGaveUp) and the software renderer draws again if reading VRAM back took
+	// more than 1 ms a frame over 120 frames (readNs). That happens when a game reads VRAM often, or when
+	// rewind, run-ahead or netplay save states. Each read waits for the GPU, and reading all of VRAM is
+	// much slower than reading a rectangle.
+	bool gpuOnly, vramStale, gpuOnlyAuto, gpuOnlyGaveUp;
+	unsigned vramReadBacks, vramRectReads, vramLeftOut, rectRead[5], windowFrames;
+	int64_t readNs;
 	bool pictureOff;  // a frame the frontend won't show: no picture made
 	// Frame skip, Fast and Balanced: after each buffer the game draws, frameSkip more not drawn (-1:
 	// one when skipAdvice says so). Only drawings outside the buffer shown are left out, so a skipped
@@ -398,12 +411,14 @@ void gpuReset(struct Psx* p);
 void gpuSync(struct Psx* p);
 void gpuFree(struct Psx* p);
 const uint16_t* gpuVram(struct Psx* p);
-// The GL renderer drawing the picture at scale, on gles's context: on a thread of its own (threaded;
-// the context free to be made current there) or on the emulation's (the context current while it
-// runs). gpuGlFrame makes the frame's picture; gpuGlRun runs fn with the renderer where its GL is
-// (glr.h's calls go through it), and gpuGlPost has it run there without waiting for it.
+void gpuSetGpuOnly(struct Psx* p, bool on);
+// The GPU renderer (glr.h) draws the picture at scale on a gfx device made by its host (Arqulators'
+// gfx-host.h, which hosts the renderers of every emulator). It runs on a thread of its own (threaded)
+// or on the emulation's thread. The host's frame callback gets the renderer after each picture.
+// gpuGlFrame makes the frame's picture. gpuGlRun runs fn with the renderer on the device's thread
+// (glr.h's calls go through it), and gpuGlPost queues fn there without waiting for it.
 struct Glr;
-bool gpuGlStart(struct Psx* p, struct Gles* gles, int scale, bool threaded, char* error, size_t errorSize);
+bool gpuGlStart(struct Psx* p, const struct GfxHost* host, int scale, bool threaded, char* error, size_t errorSize);
 void gpuGlStop(struct Psx* p);
 struct Glr* gpuGlFrame(struct Psx* p);
 void gpuGlRun(struct Psx* p, void (*fn)(struct Glr*, void*), void* arg);

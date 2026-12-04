@@ -10,7 +10,6 @@ set(APP_JAVA_CLASS Arq_psx)
 set(APP_VERSION 1.1)
 set(APP_BUILD_OPTION ARQ_PSX_APP)
 set(APP_BUILD_TARGET arq_psx-app)
-set(APP_BUILD_ARGS -DARQ_PSX_VULKAN=ON)
 # For the desktop: what it is, and the files it opens.
 set(APP_COMMENT "PlayStation emulator")
 set(APP_MIME application/x-cue application/x-chd application/zip application/x-7z-compressed)

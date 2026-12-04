@@ -21,7 +21,6 @@
 #include "pgxp/pgxp_gpu.h"
 #include "pgxp/pgxp_mem.h"
 #include "pgxp/pgxp_value.h"
-#include "gles.h"
 #include "glr.h"
 
 #define ALWAYS static inline __attribute__((always_inline))
@@ -908,6 +907,11 @@ ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t
 		if (flipX) { uInc = -1; u |= 1; }
 		if (flipY) vInc = -1;
 	}
+	// An unflipped rectangle starting at an odd U reads each texel that starts a cache block (16, 8 or 4
+	// texels, by depth) from the texel before it. psx-spx says a rectangle's U and width should be even,
+	// and psxtest_gpu shows the effect.
+	bool oddU = textured && !flipX && (u0 & 1);
+	uint8_t block = texMode == 0 ? 15 : texMode == 1 ? 7 : 3;
 	if (xs < g->clipX0) {
 		if (textured) u += (g->clipX0 - xs) * uInc;
 		xs = g->clipX0;
@@ -927,7 +931,7 @@ ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t
 				g->drawTime -= t;
 			}
 			int32_t x = xs;
-			if (VECTOR_SPANS && draw && xb - x >= 8 && !(textured && texOverlap(g, texMode, y, x, xb - x))) {
+			if (VECTOR_SPANS && draw && xb - x >= 8 && !oddU && !(textured && texOverlap(g, texMode, y, x, xb - x))) {
 				uint16_t* dest = &g->vram[(y & 511) * 1024 + x];
 				V16 c0 = (V16) {} + (uint16_t) r, c1 = (V16) {} + (uint16_t) gr, c2 = (V16) {} + (uint16_t) b;
 				for (; x + 8 <= xb; x += 8, dest += 8) {
@@ -948,7 +952,7 @@ ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t
 			}
 			for (; x < xb && (draw || (textured && !g->roughTime)); x++) {
 				if (textured) {
-					uint16_t t = texel(g, draw, texMode, ur, v);
+					uint16_t t = texel(g, draw, texMode, oddU && !(ur & block) ? (uint8_t) (ur - 1) : ur, v);
 					if (draw && t) {
 						if (texMult) t = modTexel(g, t, r, gr, b, 3, 2);
 						plot(g, blend, maskEval, true, x, y, t);
@@ -970,6 +974,9 @@ static void hiresSprite(struct Gpu* g, int32_t x0, int32_t y0, int32_t w, int32_
 	uint16_t fill = 0x8000 | (r >> 3) | (gr >> 3) << 5 | (b >> 3) << 10;
 	int uInc = flipX ? -1 : 1, vInc = flipY ? -1 : 1;
 	uint8_t u = flipX ? u0 | 1 : u0;
+	// The same odd U handling as drawSprite
+	bool oddU = textured && !flipX && (u0 & 1);
+	uint8_t block = texMode == 0 ? 15 : texMode == 1 ? 7 : 3;
 	int32_t xs = x0 > g->clipX0 ? x0 : g->clipX0, xb = x0 + w < g->clipX1 + 1 ? x0 + w : g->clipX1 + 1;
 	int32_t ys = y0 > g->clipY0 ? y0 : g->clipY0, yb = y0 + h < g->clipY1 + 1 ? y0 + h : g->clipY1 + 1;
 	// Each native row's pixels once, then into its rows of the high-resolution VRAM
@@ -980,7 +987,8 @@ static void hiresSprite(struct Gpu* g, int32_t x0, int32_t y0, int32_t w, int32_
 		for (int32_t nx = xs; nx < xb; nx++) {
 			uint16_t t = fill;
 			if (textured) {
-				t = texel(g, true, texMode, (uint8_t) (u + (nx - x0) * uInc), tv);
+				uint8_t tu = (uint8_t) (u + (nx - x0) * uInc);
+				t = texel(g, true, texMode, oddU && !(tu & block) ? (uint8_t) (tu - 1) : tu, tv);
 				if (t && texMult) t = modTexel(g, t, r, gr, b, 3, 2);
 			}
 			row[nx - xs] = t;
@@ -1729,6 +1737,15 @@ static void queueJob(struct Psx* p, int type, const uint32_t* w, int len, uint32
 	if (p->gpuGl) glJob(p, type, w, len, cc);
 	struct GpuThread* t = p->gpuThread;
 	if (!t) return;
+	// In GPU only, commands that draw into VRAM (primitives, fills, copies) go to the GPU renderer alone.
+	// The CPU's writes and the commands that only set state still go to both.
+	bool const draws = type == JOB_QUAD || type == JOB_POLYLINE || type == JOB_POLYLINE_END ||
+	                   (type == JOB_COMMAND && (cc == 0x02 || (cc >= 0x20 && cc < 0xA0)));
+	if (draws && p->gpuOnly && p->gpuGl && !t->g.hires) {
+		p->vramStale = true;
+		++p->vramLeftOut;
+		return;
+	}
 	if (type == JOB_VRAM_WRITE) {
 		t->writes[t->writeCount++] = w[0];
 		if (t->writeCount == 16) flushWrites(p);
@@ -1876,9 +1893,71 @@ void gpuSync(struct Psx* p) {
 	t->waited += nowNs() - from;
 }
 
+static void gpuTakeState(struct Gpu* to, const struct Gpu* from);
+
+static void readVramBack(struct Glr* glr, void* vram) {
+	glrReadVram(glr, vram);
+}
+
+
+struct RectRead {
+	uint16_t* vram;
+	int x, y, w, h;
+};
+
+static void readRectBack(struct Glr* glr, void* arg) {
+	struct RectRead* r = arg;
+	glrReadVramRect(glr, r->vram, r->x, r->y, r->w, r->h);
+}
+
+// Returns VRAM for a CPU read (a transfer from VRAM). In GPU only, just the transfer's rectangle is read
+// back from the GPU renderer, once unless more was drawn since, and the rest is left out of date.
+static const uint16_t* vramForRead(struct Psx* p) {
+	struct GpuThread* t = p->gpuThread;
+	struct Gpu* g = &p->gpu;
+	if (!t || !p->gpuGl || !p->gpuOnly || !p->vramStale) return gpuVram(p);
+	// Sync so the drawing thread's VRAM has all the CPU's writes so far, whether the rectangle is read back
+	// or not
+	gpuSync(p);
+	unsigned const key[5] = { g->rwX, g->rwY, g->rwW, g->rwH, p->vramLeftOut };
+	if (memcmp(key, p->rectRead, sizeof key)) {
+		int64_t const from = nowNs();
+		// With an odd number of pixels, the last word's second pixel is past the end, so read it back too
+		int const w = (int) g->rwW + ((g->rwW * g->rwH) & 1);
+		struct RectRead r = { t->g.vram, (int) g->rwX, (int) g->rwY, w < 1024 ? w : 1024, (int) g->rwH };
+		gpuGlRun(p, readRectBack, &r);
+		memcpy(p->rectRead, key, sizeof key);
+		++p->vramRectReads;
+		p->readNs += nowNs() - from;
+	}
+	return t->g.vram;
+}
+
 const uint16_t* gpuVram(struct Psx* p) {
 	gpuSync(p);
-	return p->gpuThread ? p->gpuThread->g.vram : p->gpu.vram;
+	struct GpuThread* t = p->gpuThread;
+	// In GPU only, once the drawing thread has left out some drawing, read VRAM back from the GPU renderer
+	// at 1x. The drawing thread also gets the GPU's current state (all commands done), since it may draw
+	// again.
+	if (t && p->vramStale) {
+		int64_t const from = nowNs();
+		if (p->gpuGl) gpuGlRun(p, readVramBack, t->g.vram);
+		gpuTakeState(&t->g, &p->gpu);
+		for (int i = 0; i < t->drawers - 1; i++) gpuTakeState(t->others[i], &p->gpu);
+		t->forget = true;
+		p->vramStale = false;
+		++p->vramReadBacks;
+		p->readNs += nowNs() - from;
+	}
+	return t ? t->g.vram : p->gpu.vram;
+}
+
+void gpuSetGpuOnly(struct Psx* p, bool on) {
+	// When turned off, the drawing thread carries on from VRAM as the GPU renderer drew it
+	if (!on) gpuVram(p);
+	p->gpuOnly = on;
+	p->windowFrames = 0;
+	p->readNs = 0;
 }
 
 // The GL renderer's side: a GPU of its own taking the same commands, its drawing going to GL. Its
@@ -1891,9 +1970,10 @@ struct GpuGl {
 	bool reload;  // a state was loaded: all of VRAM goes up again before the next job
 	bool uploading;
 	int32_t ux, uy, uw, uh;
+	bool umask;  // the transfer's mask test
 	uint32_t writes[16];  // VRAM write words not passed on yet
 	int writeCount;
-	struct Gles* gles;
+	struct GfxHost host;
 	bool threaded;
 	pthread_t thread;
 	pthread_mutex_t lock;
@@ -1903,10 +1983,24 @@ struct GpuGl {
 	struct GpuJob jobs[GL_JOBS];
 };
 
+// Uploads a transfer that's still going (or was cut short) as far as it has got: its whole lines, then
+// the words of the line it's on. The rest of its rectangle on this thread only holds earlier transfers'
+// words, not what was drawn or filled since, so it isn't uploaded.
+static void glUploadSoFar(struct GpuGl* gl) {
+	struct Gpu* g = &gl->g;
+	int32_t rows = (int32_t) g->rwCurY - gl->uy, cols = (int32_t) g->rwCurX - gl->ux;
+	if (rows > 0) glrUpload(g->glr, g->vram, gl->ux, gl->uy, gl->uw, rows, gl->umask);
+	if (cols > 0 && rows < gl->uh) glrUpload(g->glr, g->vram, gl->ux, gl->uy + rows, cols, 1, gl->umask);
+}
+
 static void glUploadDone(struct GpuGl* gl) {
 	if (!gl->uploading) return;
 	gl->uploading = false;
-	glrUploaded(gl->g.glr, gl->g.vram, gl->ux, gl->uy, gl->uw, gl->uh);
+	if (gl->g.inCommand == CMD_FBWRITE) {
+		glUploadSoFar(gl);
+		return;
+	}
+	glrUploaded(gl->g.glr, gl->g.vram, gl->ux, gl->uy, gl->uw, gl->uh, gl->umask);
 }
 
 static void executeDraw(struct Gpu* g, const uint32_t* cb, uint32_t cc);
@@ -1937,17 +2031,24 @@ static void glRunJob(struct GpuGl* gl, const struct GpuJob* j) {
 			gl->uy = (int32_t) g->rwY;
 			gl->uw = (int32_t) g->rwW;
 			gl->uh = (int32_t) g->rwH;
+			gl->umask = g->maskEval != 0;
 		}
 		break;
 	case JOB_QUAD: commandPolygon(g, w, cc); break;
 	case JOB_POLYLINE: commandLine(g, w, cc); break;
 	case JOB_POLYLINE_END: g->inCommand = CMD_NONE; break;
-	case JOB_VRAM_WRITE:
+	case JOB_VRAM_WRITE: {
+		// Write the words here without the mask test. The test is done as they're uploaded, against what
+		// the GPU renderer drew, because this thread's VRAM only has what the CPU wrote.
+		uint16_t const maskEval = g->maskEval;
+		g->maskEval = 0;
 		for (int i = 0; i < j->len; i++) {
 			vramWrite(g, w[i], true);
 			if (g->inCommand != CMD_FBWRITE) glUploadDone(gl);
 		}
+		g->maskEval = maskEval;
 		break;
+	}
 	case JOB_GP1:
 		glUploadDone(gl);
 		if (cc == 0x00) softResetGpu(g);
@@ -1955,9 +2056,10 @@ static void glRunJob(struct GpuGl* gl, const struct GpuJob* j) {
 		else g->texDisableAllowChange = w[0] & 1;
 		break;
 	case JOB_FRAME:
-		// A transfer still going goes up as far as it has come, and again when it ends
-		if (gl->uploading) glrUpload(g->glr, g->vram, gl->ux, gl->uy, gl->uw, gl->uh);
+		// Upload a transfer that's still going as far as it has got. It goes up whole when it ends.
+		if (gl->uploading) glUploadSoFar(gl);
 		glrPicture(g->glr, (int32_t) w[0], (int32_t) w[1], (int32_t) w[2], (int32_t) w[3], w[4], w[5]);
+		if (gl->host.frame) gl->host.frame(gl->host.user, glrDevice(g->glr), g->glr);
 		break;
 	case JOB_CALL: {
 		struct GlCall c;
@@ -2026,6 +2128,8 @@ static void glPublish(struct GpuGl* gl, const struct GpuJob* j) {
 		glPublish(gl, &c);
 	}
 	if (!gl->threaded) {
+		// On the emulation's thread other contexts may take turns, so make the device current first
+		if (gl->host.use && gl->g.glr) gl->host.use(gl->host.user, glrDevice(gl->g.glr));
 		glRunJob(gl, j);
 		return;
 	}
@@ -2083,26 +2187,30 @@ void gpuGlRun(struct Psx* p, void (*fn)(struct Glr*, void*), void* arg) {
 
 struct GlSetup {
 	struct GpuGl* gl;
-	struct Gles* gles;
 	int scale;
 	char* error;
 	size_t errorSize;
 };
 
+// Makes the host's device and the renderer on it. Runs where the renderer runs.
 static void glSetup(struct Glr* unused, void* arg) {
 	struct GlSetup* s = arg;
+	struct GfxHost* host = &s->gl->host;
 	struct Gpu* g = &s->gl->g;
-	glesUse(s->gles);
-	g->glr = glrCreate(s->gles, s->scale, s->error, s->errorSize);
-	if (g->glr) glrUpload(g->glr, g->vram, 0, 0, 1024, 512);
+	GfxDevice* device = host->make(host->user, s->error, s->errorSize);
+	g->glr = device ? glrCreate(device, s->scale, s->error, s->errorSize) : NULL;
+	if (g->glr) glrUpload(g->glr, g->vram, 0, 0, 1024, 512, false);
+	else if (device) host->drop(host->user, device);
 }
 
 static void glTeardown(struct Glr* glr, void* arg) {
+	struct GfxHost* host = arg;
+	GfxDevice* device = glrDevice(glr);
 	glrDestroy(glr);
-	glesRelease(arg);
+	host->drop(host->user, device);
 }
 
-bool gpuGlStart(struct Psx* p, struct Gles* gles, int scale, bool threaded, char* error, size_t errorSize) {
+bool gpuGlStart(struct Psx* p, const struct GfxHost* host, int scale, bool threaded, char* error, size_t errorSize) {
 	gpuGlStop(p);
 	struct GpuGl* gl = calloc(1, sizeof *gl);
 	if (!gl) return false;
@@ -2113,7 +2221,7 @@ bool gpuGlStart(struct Psx* p, struct Gles* gles, int scale, bool threaded, char
 	gl->g.drawPixels = true;
 	gl->g.drawParity = -1;
 	gl->g.glr = NULL;
-	gl->gles = gles;
+	gl->host = *host;
 	p->gpuGl = gl;
 	if (threaded) {
 		pthread_mutex_init(&gl->lock, NULL);
@@ -2121,7 +2229,7 @@ bool gpuGlStart(struct Psx* p, struct Gles* gles, int scale, bool threaded, char
 		pthread_cond_init(&gl->done, NULL);
 		gl->threaded = pthread_create(&gl->thread, NULL, glThread, gl) == 0;
 	}
-	struct GlSetup setup = { gl, gles, scale, error, errorSize };
+	struct GlSetup setup = { gl, scale, error, errorSize };
 	gpuGlRun(p, glSetup, &setup);
 	if (!gl->g.glr) {
 		gpuGlStop(p);
@@ -2133,7 +2241,9 @@ bool gpuGlStart(struct Psx* p, struct Gles* gles, int scale, bool threaded, char
 void gpuGlStop(struct Psx* p) {
 	struct GpuGl* gl = p->gpuGl;
 	if (!gl) return;
-	if (gl->g.glr) gpuGlRun(p, glTeardown, gl->gles);
+	// Read VRAM back as the GPU renderer drew it, so the software renderer can carry on from there
+	if (p->vramStale) gpuVram(p);
+	if (gl->g.glr) gpuGlRun(p, glTeardown, &gl->host);
 	if (gl->threaded) {
 		pthread_mutex_lock(&gl->lock);
 		atomic_store(&gl->quit, true);
@@ -2252,9 +2362,11 @@ static void execute(struct Psx* p, const uint32_t* cb, const uint32_t* addr, int
 	if (cc >= 0xA0 && cc < 0xC0 && p->logGpu) {
 		fprintf(stderr, "gpu vram write %08x %08x %08x frame %u at %lld\n", cb[0], cb[1], cb[2], p->frames, (long long) (p->cycles - p->frameStart));
 	}
+	// The interrupt is a line. It's only raised if it isn't up already, and it stays up until GP1(02h) or
+	// a reset lowers it.
 	if (cc == 0x1F) {
+		if (!g->irq) psxIrq(p, IRQ_GPU);
 		g->irq = true;
-		psxIrq(p, IRQ_GPU);
 		return;
 	}
 	executeDraw(g, cb, cc);
@@ -2455,9 +2567,12 @@ static bool fifoReady(struct Gpu* g) {
 	if (g->inCommand & (CMD_PLINE | CMD_QUAD)) return false;
 	if (g->fifoCount == 0) return true;
 	if (g->inCommand & (CMD_FBREAD | CMD_FBWRITE)) return false;
+	uint32_t cc = fifoPeek(g) >> 24;
+	// An idle GPU accepts the words of a rectangle, a copy or a transfer as they come (psxtest_gpu)
+	if (g->drawTime >= 0 && cc >= 0x60 && cc < 0xE0) return true;
 	int len, fifoLen;
 	bool ss;
-	commandInfo(fifoPeek(g) >> 24, &len, &fifoLen, &ss);
+	commandInfo(cc, &len, &fifoLen, &ss);
 	return g->fifoCount < fifoLen;
 }
 
@@ -2786,7 +2901,7 @@ void gpuWrite(struct Psx* p, uint32_t address, uint32_t v) {
 static uint32_t readData(struct Psx* p) {
 	struct Gpu* g = &p->gpu;
 	if (g->inCommand == CMD_FBREAD) {
-		const uint16_t* vram = gpuVram(p);
+		const uint16_t* vram = vramForRead(p);
 		g->readBufferEx = 0;
 		for (int i = 0; i < 2; i++) {
 			g->readBufferEx |= (uint32_t) vram[(g->rwCurY & 511) * 1024 + (g->rwCurX & 1023)] << (i * 16);
@@ -2852,12 +2967,18 @@ uint32_t gpuRead(struct Psx* p, uint32_t address) {
 	v |= g->dmaControl << 29;
 	v |= (g->curLineY & 1) << 31;
 	v |= (uint32_t) !g->field << 13;
-	if (g->dmaControl & 2) v |= 1 << 25;
 	v |= (uint32_t) g->irq << 24;
 	v |= (uint32_t) g->displayOff << 23;
 	if (g->inCommand == CMD_NONE && g->drawTime >= 0 && g->fifoCount == 0) v |= 1 << 26;
 	if (g->inCommand == CMD_FBREAD) v |= 1 << 27;
 	v |= (uint32_t) fifoReady(g) << 28;
+	// The DMA request bit depends on the direction: off, FIFO not full, ready for a block (bit 28), or
+	// VRAM ready to read (bit 27)
+	switch (g->dmaControl) {
+	case 1: v |= (uint32_t) (g->fifoCount < 16) << 25; break;
+	case 2: v |= (v >> 3) & (1 << 25); break;
+	case 3: v |= (v >> 2) & (1 << 25); break;
+	}
 	v |= g->texPageX >> 6;
 	v |= g->texPageY >> 4;
 	v |= g->abr << 5;
@@ -2979,7 +3100,7 @@ static void outputLine(struct Psx* p) {
 		uint32_t at = other ? (uint32_t) ((line ^ 1) * FB_WIDTH + (DRXBO - dmpa)) : offset;
 		uint32_t y = other && p->mode != MODE_EXACT ? (g->curLineY - g->fieldReadout + !g->fieldReadout) & 0x1FF : g->curLineY;
 		struct GpuThread* t = p->gpuThread;
-		if (p->pictureOff || (p->gpuGl && !p->softPicture)) {
+		if (p->pictureOff || (p->gpuGl && (!p->softPicture || p->gpuOnly))) {
 			if (t) {
 				t->forget = true;
 				t->lateReady = false;
@@ -3220,6 +3341,17 @@ static void setDrawers(struct Psx* p, int n) {
 void gpuFrameStarts(struct Psx* p) {
 	struct GpuThread* t = p->gpuThread;
 	if (t && t->autoDrawers) t->frameFrom = nowNs();
+	// With auto GPU only, check every 120 frames and give up if reading VRAM back took more than 1 ms a
+	// frame
+	if (p->gpuOnly && p->gpuOnlyAuto && ++p->windowFrames >= 120) {
+		bool const often = p->readNs > 120 * 1000000LL;
+		p->windowFrames = 0;
+		p->readNs = 0;
+		if (often) {
+			gpuSetGpuOnly(p, false);
+			p->gpuOnlyGaveUp = true;
+		}
+	}
 }
 
 // Auto, every 32 pictures: the other number of drawing threads tried for 32 pictures (one to two only
@@ -3421,22 +3553,27 @@ static void runJob(struct GpuThread* t, int id, const struct GpuJob* j) {
 }
 
 static void glUploadAll(struct Glr* glr, void* arg) {
-	glrUpload(glr, arg, 0, 0, 1024, 512);
+	glrUpload(glr, arg, 0, 0, 1024, 512, false);
 }
 
 #define GPU_STATE offsetof(struct Gpu, clut)
 #define GPU_STATE_SIZE (offsetof(struct Gpu, ditherLut) - GPU_STATE)
 
-// Another GPU drawing for this one (with its own VRAM, drawn lines and renderer) as this one is now.
-static void gpuPartner(struct Gpu* to, const struct Gpu* from) {
+// Puts another GPU that draws for this one (with its own VRAM, drawn lines and renderer) into this one's
+// current state. gpuPartner copies the VRAM as well.
+static void gpuTakeState(struct Gpu* to, const struct Gpu* from) {
 	bool drawPixels = to->drawPixels;
 	int8_t drawParity = to->drawParity;
 	struct Glr* glr = to->glr;
 	memcpy((char*) to + GPU_STATE, (const char*) from + GPU_STATE, GPU_STATE_SIZE);
-	memcpy(to->vram, from->vram, sizeof to->vramStore);
 	to->drawPixels = drawPixels;
 	to->drawParity = drawParity;
 	to->glr = glr;
+}
+
+static void gpuPartner(struct Gpu* to, const struct Gpu* from) {
+	gpuTakeState(to, from);
+	memcpy(to->vram, from->vram, sizeof to->vramStore);
 }
 
 // The GPU and VRAM. Loaded, the drawing thread's and the GL renderer's GPUs start again from them.
@@ -3448,7 +3585,8 @@ void gpuState(struct Psx* p, struct SaveState* s) {
 		glFlushWrites(gl);
 		glWait(gl);
 	}
-	stateBytes(s, s->load ? g->vramStore : (uint16_t*) gpuVram(p), sizeof g->vramStore);
+	// VRAM is only read back when saving, not when just working out the size
+	stateBytes(s, s->load || !s->data ? g->vramStore : (uint16_t*) gpuVram(p), sizeof g->vramStore);
 	bool drawPixels = g->drawPixels, roughTime = g->roughTime;
 	int8_t drawParity = g->drawParity;
 	struct Glr* glr = g->glr;
@@ -3459,6 +3597,7 @@ void gpuState(struct Psx* p, struct SaveState* s) {
 	g->roughTime = roughTime;
 	g->drawParity = drawParity;
 	g->glr = glr;
+	p->vramStale = false;
 	if (t) {
 		gpuSync(p);
 		t->forget = true;

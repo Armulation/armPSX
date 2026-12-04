@@ -10,9 +10,6 @@ while read -r copy original; do
 		status=1
 	fi
 done <<EOT
-vkgl/vkgl.c vkgl/vkgl.c
-vkgl/vkgl.h vkgl/vkgl.h
-vkgl/glslang.cmake vkgl/glslang.cmake
 libretro/stick.c libretro/stick.c
 libretro/stick.h libretro/stick.h
 EOT

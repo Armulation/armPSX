@@ -12,17 +12,13 @@
 #include "psx.h"
 #include "stick.h"
 #include "disc.h"
+#include "gfx-egl.h"
+#include "gfx-gl.h"
+#include "gfx-vulkan.h"
 #include "gles.h"
 #include "glr.h"
 #include "texrep.h"
 #include "zipdisc.h"
-#ifdef ARQ_PSX_VULKAN
-#include "vkgl.h"
-#include "libretro_vulkan.h"
-#ifdef ARQULATORS_APP_VULKAN
-#include "vulkan-present.h"
-#endif
-#endif
 
 static retro_environment_t environ_cb;
 static retro_video_refresh_t video_cb;
@@ -36,9 +32,19 @@ static char gamePath[4096];
 static int discs, discIndex;
 static bool trayOpen;
 static int16_t audio[4096 * 2];
-// The GL renderer, in the frontend's context
+// The GPU renderer runs on the frontend's context or device. With GL that's the frontend's context or one
+// that shares its objects. These hold what the renderer makes its device with.
 static struct retro_hw_render_callback hw;
-static struct Gles* gles;
+// Set when the renderer has its own context sharing objects with the frontend's (EGL). It then runs on a
+// thread of its own and the picture is copied into the frontend's framebuffer here. Otherwise it runs
+// here, in the frontend's context.
+static bool shared;
+// Whether auto GPU only giving up for this game has been logged, so it's logged only once.
+static bool gpuOnlyToldOff;
+// The renderer's own context sharing the frontend's, for when it runs on a thread of its own (gfx-egl.h).
+// NULL when it uses the frontend's context on this thread.
+static struct GfxEgl* egl;
+static struct GfxHost host;
 static int glScale = 1;
 static int lastW, lastH;
 static float lastAspect;
@@ -345,6 +351,17 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"OpenGL and Vulkan. Fast: colours and textures as the GPU interpolates them, much lighter for weak GPUs; "
 		"a few edge pixels differ from the console.",
 		NULL, "video", { { "Accurate", NULL }, { "Fast", NULL }, { NULL, NULL } }, "Accurate" },
+	{ "arq_psx_gpu_only", "Draw on the GPU Only", NULL,
+		"OpenGL and Vulkan. On: the CPU's drawing is left out, much faster on OpenGL and cooler on handhelds; what a game "
+		"reads of VRAM comes back from the GPU (with the enhancements' colors), all of it for a save state, rewind or "
+		"run-ahead, slowly if every frame. Auto: On until reading VRAM back costs over 1 ms a frame, then Off for the game. "
+		"Off: the CPU draws each frame too, keeping VRAM as the console's for games that read it.",
+		NULL, "video", { { "Auto", NULL }, { "On", NULL }, { "Off", NULL }, { NULL, NULL } }, "Auto" },
+	{ "arq_psx_gl_thread", "OpenGL Renderer Thread", NULL,
+		"OpenGL. On: the renderer draws on a thread and GL context of its own beside the emulation, sharing the "
+		"frontend's where its EGL allows (Draw on the GPU Only needs it). Off: it draws in the frontend's own context, on "
+		"the emulation's thread, for a frontend whose shared contexts misbehave.",
+		NULL, "video", OFF_ON, "On" },
 	{ "arq_psx_late_picture", "Picture a Frame Late", NULL,
 		"Software renderer: shows each picture a frame late, so it's drawn while the next frame runs, for a frame more "
 		"input lag. Upscaled: nearly twice the time to draw it. Always: at 1x too, the emulation not waiting for the "
@@ -475,6 +492,8 @@ static bool showOptions(void) {
 		{ "arq_psx_colors", !gpu },
 		{ "arq_psx_crop", !gpu },
 		{ "arq_psx_shader_accuracy", gpu },
+		{ "arq_psx_gpu_only", gpu },
+		{ "arq_psx_gl_thread", optionSet("arq_psx_renderer", "OpenGL") },
 		{ "arq_psx_filter", gpu },
 		{ "arq_psx_dither", gpu },
 		{ "arq_psx_true_color", gpu },
@@ -719,7 +738,22 @@ static void glOptions(void) {
 	int samples = msaa ? atoi(msaa) : 0;
 	options |= (samples == 2 ? 1 : samples == 4 ? 2 : samples == 8 ? 3 : 0) << GLR_MSAA_SHIFT;
 	gpuGlPost(psx, glOptionsAt, (void*) (intptr_t) options);
+	// GPU only is allowed only where the renderer has a thread of its own, which can read VRAM back whenever
+	// a state is saved. That rules out the frontend's own GL context, which is current only in retro_run.
+	// The renderer needs a context or device of its own, which reads VRAM back whenever asked.
+	const char* only = option("arq_psx_gpu_only");
+	psx->gpuOnlyAuto = !only || !strcmp(only, "Auto");
+	bool const wanted = !only || strcmp(only, "Off") != 0;
+	gpuSetGpuOnly(psx, wanted && !(psx->gpuOnlyAuto && psx->gpuOnlyGaveUp) && (shared || hw.context_type == RETRO_HW_CONTEXT_VULKAN));
 	pictureWhereShown();
+}
+
+static void gfxLogged(void* user, const char* message) {
+	log_cb(RETRO_LOG_WARN, "arqPSX: gfx: %s\n", message);
+}
+
+static void deviceName(struct Glr* glr, void* name) {
+	snprintf(name, 256, "%s", gfxCaps(glrDevice(glr))->renderer);
 }
 
 // A 24-bit picture (XRGB8888) with its color smoothed: each pixel's brightness with its and its
@@ -906,11 +940,10 @@ static int scaleOption(void) {
 	return environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value ? atoi(v.value) : 1;
 }
 
-// With a context of its own sharing objects with the frontend's (EGL), the renderer runs on a thread
-// of its own and the picture is copied into the frontend's framebuffer here; otherwise it runs here,
-// in the frontend's context.
-static bool shared;
 static unsigned showFb;
+// The renderer thread's wrapper for what's attached to the frontend's framebuffer (shared). It's made
+// again for each picture and goes away with the renderer's device.
+static GfxTexture* frontendTarget;
 static struct {
 	void (*GenFramebuffers)(int, unsigned*);
 	void (*DeleteFramebuffers)(int, const unsigned*);
@@ -927,67 +960,97 @@ static struct {
 #define FGL(name) (*(void**) &fgl.name = glProc("gl" #name), fgl.name != NULL)
 
 static bool loadShowGl(void) {
-	// (optional: without it the picture is copied in)
-	FGL(GetFramebufferAttachmentParameteriv);
 	return FGL(GenFramebuffers) && FGL(DeleteFramebuffers) && FGL(BindFramebuffer) && FGL(FramebufferTexture2D) &&
-	       FGL(BlitFramebuffer) && FGL(FenceSync) && FGL(WaitSync) && FGL(DeleteSync) && FGL(Flush);
+	       FGL(BlitFramebuffer) && FGL(FenceSync) && FGL(WaitSync) && FGL(DeleteSync) && FGL(Flush) &&
+	       FGL(GetFramebufferAttachmentParameteriv);
 }
 
-// The frontend made the context (again): the GL renderer starts in it, from VRAM as it is.
-static void hwReset(void) {
-	glesUseVulkan(false);
-	glesFrontend(glProc);
+// Makes the renderer's device: gfx's GL on the shared context, made current where the renderer runs, or
+// on the frontend's context, which is current already.
+static GfxDevice* glMake(void* user, char* error, size_t errorSize) {
+	struct GfxGlOptions const options = { .getProcAddress = glProc, .log = gfxLogged, .cacheDirectory = glesCacheDirectory() };
+	return egl ? gfxEglDevice(egl, &options, error, errorSize) : gfxGlCreate(&options, error, errorSize);
+}
+
+static void glForget(struct Glr* glr, void* arg) {
+	glrForget(glr);
+}
+
+static void glDrop(void* user, GfxDevice* device) {
+	frontendTarget = NULL;
+	gfxDestroy(device);
+	if (egl) gfxEglRelease(egl);
+}
+
+// Ends gfx's turn at each picture on the shared context. The frontend's context only fences the picture
+// there (pictureShared), and the turn's streams can only be reused once the turn ends. In the frontend's
+// own context, gfxGlPresent ends the turn.
+static void glFrame(void* user, GfxDevice* device, void* renderer) {
+	gfxFlush(device);
+}
+
+// Whether the renderer may have a thread and context of its own (OpenGL Renderer Thread).
+static bool glThreadOption(void) {
+	return !optionSet("arq_psx_gl_thread", "Off");
+}
+static bool glThreaded;
+
+// Starts the GPU renderer in the frontend's context, from VRAM as it is. If the option and EGL allow, it
+// gets a thread of its own and a context sharing the frontend's (shared). Otherwise it uses the frontend's.
+static void glStart(void) {
 	char error[256] = "";
-	glScale = scaleOption();
-	gles = loadShowGl() ? glesCreateShared(error, sizeof error) : NULL;
-	shared = gles && gpuGlStart(psx, gles, glScale, true, error, sizeof error);
+	glThreaded = glThreadOption();
+	host = (struct GfxHost) { glMake, glDrop, NULL, glFrame, NULL };
+	egl = glThreaded && loadShowGl() ? gfxEglCreateShared(glProc, error, sizeof error) : NULL;
+	shared = egl && gpuGlStart(psx, &host, glScale, true, error, sizeof error);
 	if (!shared) {
-		glesDestroy(gles);
-		gles = glesCreateContext(error, sizeof error);
-		if (!gles || !gpuGlStart(psx, gles, glScale, false, error, sizeof error)) {
+		gfxEglDestroy(egl);
+		egl = NULL;
+		host.frame = NULL;
+		if (!gpuGlStart(psx, &host, glScale, false, error, sizeof error)) {
 			log_cb(RETRO_LOG_ERROR, "arqPSX: OpenGL renderer: %s; the software renderer's picture is shown\n", error);
 			return;
 		}
 	} else {
 		fgl.GenFramebuffers(1, &showFb);
 	}
-	log_cb(RETRO_LOG_INFO, "arqPSX: OpenGL renderer on %s at %dx%s\n", glesRenderer(gles), glScale,
-	       shared ? ", on a thread of its own" : "");
+	char name[256];
+	gpuGlRun(psx, deviceName, name);
+	log_cb(RETRO_LOG_INFO, "arqPSX: OpenGL renderer on %s at %dx%s\n", name, glScale, shared ? ", on a thread of its own" : "");
 	glOptions();
 }
 
-static void hwDestroy(void) {
+// The frontend has made the context, or made it again, so the GPU renderer starts in it.
+static void hwReset(void) {
+	glScale = scaleOption();
+	glStart();
+}
+
+// Stops the renderer (catching VRAM up) and frees its shared context and the framebuffer made for it in the
+// frontend's context.
+static void glStop(void) {
 	if (psx) gpuGlStop(psx);
-	glesDestroy(gles);
-	gles = NULL;
+	gfxEglDestroy(egl);
+	egl = NULL;
 	if (showFb) fgl.DeleteFramebuffers(1, &showFb);
 	showFb = 0;
 	shared = false;
 }
 
-#ifdef ARQ_PSX_VULKAN
-// The frontend's Vulkan device: the GL renderer's GL done on it (vkgl.c), the picture handed over
-// with set_image.
+static void hwDestroy(void) {
+	glStop();
+}
+
+// The frontend's Vulkan device. gfx's Vulkan runs on it, and the picture is handed over with set_image
+// (gfxVkShow).
 static const struct retro_hw_render_interface_vulkan* vulkan;
 
-static void vulkanLock(void* handle) {
-	vulkan->lock_queue(handle);
+static GfxDevice* vulkanMake(void* user, char* error, size_t errorSize) {
+	return gfxVkCreateLibretro(vulkan, &(struct GfxVkOptions) { .cacheDirectory = glesCacheDirectory(), .log = gfxLogged }, error, errorSize);
 }
 
-static void vulkanUnlock(void* handle) {
-	vulkan->unlock_queue(handle);
-}
-
-static uint32_t vulkanSyncIndex(void* handle) {
-	return vulkan->get_sync_index(handle);
-}
-
-static uint32_t vulkanSyncIndexMask(void* handle) {
-	return vulkan->get_sync_index_mask(handle);
-}
-
-static void vulkanWaitSyncIndex(void* handle) {
-	vulkan->wait_sync_index(handle);
+static void vulkanDrop(void* user, GfxDevice* device) {
+	gfxDestroy(device);
 }
 
 static void vulkanReset(void) {
@@ -998,53 +1061,23 @@ static void vulkanReset(void) {
 		vulkan = NULL;
 		return;
 	}
-	struct VkglFrontend fe = { vulkan->instance, vulkan->gpu, vulkan->device, vulkan->queue, vulkan->queue_index,
-	                           vulkan->get_instance_proc_addr, vulkan->get_device_proc_addr, vulkan->handle,
-	                           vulkan->lock_queue ? vulkanLock : NULL, vulkan->unlock_queue ? vulkanUnlock : NULL,
-	                           vulkanSyncIndex, vulkanSyncIndexMask, vulkanWaitSyncIndex, VK_FORMAT_UNDEFINED, NULL };
-#ifdef ARQULATORS_APP_VULKAN
-	fe.preferredPictureFormat = VK_FORMAT_B8G8R8A8_UNORM;
-	environ_cb(ARQULATORS_ENVIRONMENT_VULKAN_SHARING, &fe.sharing);
-#endif
 	char error[256] = "";
-	if (!vkglCreate(&fe, error, sizeof error)) {
-		log_cb(RETRO_LOG_ERROR, "arqPSX: Vulkan renderer: %s\n", error);
-		return;
-	}
-	glesUseVulkan(true);
 	glScale = scaleOption();
-	gles = glesCreateContext(error, sizeof error);
-	// vkgl's GL can be used from any thread: the renderer has one of its own
-	if (!gles || !gpuGlStart(psx, gles, glScale, true, error, sizeof error)) {
+	host = (struct GfxHost) { vulkanMake, vulkanDrop, NULL, NULL, NULL };
+	// The frontend's device can be used from any thread, so the renderer gets a thread of its own
+	if (!gpuGlStart(psx, &host, glScale, true, error, sizeof error)) {
 		log_cb(RETRO_LOG_ERROR, "arqPSX: Vulkan renderer: %s; the software renderer's picture is shown\n", error);
 		return;
 	}
-	log_cb(RETRO_LOG_INFO, "arqPSX: Vulkan renderer on %s at %dx\n", glesRenderer(gles), glScale);
+	char name[256];
+	gpuGlRun(psx, deviceName, name);
+	log_cb(RETRO_LOG_INFO, "arqPSX: Vulkan renderer on %s at %dx\n", name, glScale);
 	glOptions();
 }
 
 static void vulkanDestroy(void) {
 	if (psx) gpuGlStop(psx);
-	glesDestroy(gles);
-	gles = NULL;
-	vkglDestroy();
-	glesUseVulkan(false);
 	vulkan = NULL;
-}
-
-static const VkApplicationInfo* vulkanApplication(void) {
-	static const VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "arqPSX", 1, "arqPSX", 1, VK_API_VERSION_1_1 };
-	return &app;
-}
-
-// The frontend's device made here when the frontend lets the core make it, with what vkgl draws
-// better with that the GPU has.
-static bool vulkanDevice(struct retro_vulkan_context* context, VkInstance instance, VkPhysicalDevice gpu, VkSurfaceKHR surface,
-                         PFN_vkGetInstanceProcAddr get, retro_vulkan_create_device_wrapper_t create, void* opaque) {
-	struct VkglDevice d;
-	if (!vkglMakeDevice(instance, gpu, surface, get, create, opaque, &d)) return false;
-	*context = (struct retro_vulkan_context) { d.gpu, d.device, d.queue, d.queueFamily, d.presentQueue, d.presentFamily };
-	return true;
 }
 
 static bool askVulkan(void) {
@@ -1057,16 +1090,14 @@ static bool askVulkan(void) {
 		hw.context_type = RETRO_HW_CONTEXT_NONE;
 		return false;
 	}
+	// If the frontend lets the core have a say, ask for a device with the features gfx draws better with
 	struct retro_hw_render_context_negotiation_interface support = { RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN, 0 };
 	if (environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT, &support) && support.interface_version >= 2) {
-		static const struct retro_hw_render_context_negotiation_interface_vulkan negotiation = {
-			RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN, 2, vulkanApplication, NULL, NULL, NULL, vulkanDevice,
-		};
-		environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, (void*) &negotiation);
+		static const VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "arqPSX", 1, "arqPSX", 1, VK_API_VERSION_1_1 };
+		environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, (void*) gfxVkNegotiation(&app));
 	}
 	return true;
 }
-#endif
 
 // A context like the frontend's: GLES 3.0, or a 3.3 core profile (it runs GLSL ES 3.00 shaders).
 static bool askContext(void) {
@@ -1091,85 +1122,111 @@ static bool askContext(void) {
 // Whether the picture went to the frontend: with Vulkan, only once an image is set.
 static bool pictureGiven;
 
-// The picture into the frontend's framebuffer (or, with Vulkan, image), where the renderer's GL is.
+// Runs where the renderer's device is and gives the picture to the frontend. On Vulkan it's drawn into
+// gfxVkPicture's image and handed over with set_image. On GL it's drawn into the frontend's framebuffer
+// through gfxGlScreen, flipped to bottom row first.
 static void show(struct Glr* glr, void* arg) {
+	GfxDevice* d = glrDevice(glr);
 	int w, h;
-	glrPictureFramebuffer(glr, &w, &h);
-#ifdef ARQ_PSX_VULKAN
+	glrPictureSize(glr, &w, &h);
 	if (hw.context_type == RETRO_HW_CONTEXT_VULKAN) {
-		glrShow(glr, vkglFrontendFramebuffer(w, h), false);
-		// (the frontend keeps the pointer and reads it when the frame is shown)
-		static struct retro_vulkan_image image;
-		VkImage handle;
-		pictureGiven = vulkan && vkglPicture(&handle, &image.image_view, &image.image_layout, &image.create_info);
-		if (pictureGiven) vulkan->set_image(vulkan->handle, &image, 0, NULL, vulkan->queue_index);
+		GfxTexture* image = vulkan ? gfxVkPicture(d, w, h, GFX_FORMAT_RGBA8) : NULL;
+		pictureGiven = image != NULL;
+		if (image) {
+			glrPictureInto(glr, image);
+			gfxVkShow(d, image);
+		}
 		return;
 	}
-#endif
-	glrShow(glr, (unsigned) hw.get_current_framebuffer(), true);
+	GfxTexture* screen = gfxGlScreen(d, (unsigned) hw.get_current_framebuffer(), w, h);
+	if (screen) {
+		glrPictureInto(glr, screen);
+		gfxGlPresent(d);
+	}
 }
 
 struct SharedPicture {
+	// From the frontend: its framebuffer's color attachment (0 if there's none the renderer can draw
+	// into), the picture's size, and a fence after the frontend's work so far.
+	unsigned attachment;
+	bool renderbuffer;
+	int width, height;
+	void* wait;
+	// From the renderer: the picture's texture when there's no attachment (for the frontend to copy), and
+	// a fence after the picture.
 	unsigned texture;
 	void* sync;
 };
 
+// Runs on the renderer's thread and draws the picture straight into what's attached to the frontend's
+// framebuffer. Framebuffers aren't shared between contexts, but textures and renderbuffers are. It first
+// waits for the frontend's work so far, which read the last picture. With no attachment, it draws into a
+// texture of its own.
 static void pictureShared(struct Glr* glr, void* arg) {
 	struct SharedPicture* picture = arg;
-	picture->texture = glrPictureShared(glr, &picture->sync);
-}
-
-static void waitShared(struct Glr* glr, void* sync) {
-	glrWaitShared(glr, sync);
-}
-
-static void pictureInto(struct Glr* glr, void* arg) {
-	struct SharedPicture* picture = arg;
-	picture->sync = glrPictureInto(glr, picture->texture);
+	GfxDevice* d = glrDevice(glr);
+	gfxGlWait(d, picture->wait);
+	if (frontendTarget) gfxDestroyTexture(d, frontendTarget);
+	frontendTarget = picture->attachment ? gfxGlWrapTarget(d, picture->attachment, picture->renderbuffer, picture->width, picture->height, true) : NULL;
+	picture->texture = 0;
+	if (frontendTarget) {
+		glrPictureInto(glr, frontendTarget);
+	} else {
+		GfxTexture* t = glrPictureTexture(glr);
+		picture->texture = t ? gfxGlTexture(t) : 0;
+	}
+	picture->sync = gfxGlFence(d);
 }
 
 static void pictureLater(struct Glr* glr, void* later) {
 	glrPictureLater(glr, later != NULL);
 }
 
-// The picture made where it's shown, when the frontend's framebuffer is a texture the renderer's
-// context shares.
+// Has the picture made where it's shown, straight into the frontend's image or framebuffer.
 static void pictureWhereShown(void) {
-	gpuGlPost(psx, pictureLater, shared && fgl.GetFramebufferAttachmentParameteriv ? (void*) 1 : NULL);
+	gpuGlPost(psx, pictureLater, (void*) 1);
 }
 
 enum {
 	GL_READ_FRAMEBUFFER = 0x8CA8, GL_DRAW_FRAMEBUFFER = 0x8CA9, GL_FRAMEBUFFER = 0x8D40, GL_COLOR_ATTACHMENT0 = 0x8CE0,
 	GL_TEXTURE_2D = 0x0DE1, GL_COLOR_BUFFER_BIT = 0x4000, GL_NEAREST = 0x2600, GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117,
 	GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE = 0x8CD0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME = 0x8CD1, GL_TEXTURE = 0x1702,
+	GL_RENDERBUFFER = 0x8D41,
 };
 
-// The picture the renderer's thread finished, copied into the frontend's framebuffer bottom row
-// first; the renderer draws on once the copy is done.
-static void showShared(int w, int h) {
-	struct SharedPicture picture;
-	unsigned framebuffer = (unsigned) hw.get_current_framebuffer();
-	// Drawn straight into the texture behind the frontend's framebuffer, when there is one
+// Binds the frontend's framebuffer and returns its color attachment: a texture or renderbuffer name, or 0
+// for the window's own framebuffer (framebuffer 0) or no attachment.
+static unsigned frontendAttachment(unsigned framebuffer, bool* renderbuffer) {
 	int type = 0, name = 0;
-	if (fgl.GetFramebufferAttachmentParameteriv) {
-		fgl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-		fgl.GetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
-		if (type == GL_TEXTURE) fgl.GetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
-	}
-	if (name) {
-		picture.texture = (unsigned) name;
-		gpuGlRun(psx, pictureInto, &picture);
+	fgl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+	if (framebuffer) fgl.GetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+	if (type != GL_TEXTURE && type != GL_RENDERBUFFER) return 0;
+	fgl.GetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+	*renderbuffer = type == GL_RENDERBUFFER;
+	return (unsigned) name;
+}
+
+// Shows the picture from the renderer's thread. Either the thread draws it into the frontend's framebuffer
+// and the frontend's commands wait for that on the GPU, or it's copied from the renderer's texture, bottom
+// row first.
+static void showShared(int w, int h) {
+	unsigned const framebuffer = (unsigned) hw.get_current_framebuffer();
+	struct SharedPicture picture = { 0 };
+	picture.attachment = frontendAttachment(framebuffer, &picture.renderbuffer);
+	picture.width = w, picture.height = h;
+	picture.wait = fgl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	fgl.Flush();
+	gpuGlRun(psx, pictureShared, &picture);
+	if (picture.sync) {
 		fgl.WaitSync(picture.sync, 0, UINT64_MAX);
 		fgl.DeleteSync(picture.sync);
-		return;
 	}
-	gpuGlRun(psx, pictureShared, &picture);
-	fgl.WaitSync(picture.sync, 0, UINT64_MAX);
-	fgl.DeleteSync(picture.sync);
-	fgl.BindFramebuffer(GL_READ_FRAMEBUFFER, showFb);
-	fgl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, picture.texture, 0);
-	fgl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
-	fgl.BlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	if (picture.texture) {
+		fgl.BindFramebuffer(GL_READ_FRAMEBUFFER, showFb);
+		fgl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, picture.texture, 0);
+		fgl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+		fgl.BlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	}
 	fgl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
 }
 
@@ -1219,6 +1276,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		stickCalibrationLoad(sticks);
 	}
 	psx = psxCreate();
+	gpuOnlyToldOff = false;
 	psx->picture565 = format == RETRO_PIXEL_FORMAT_RGB565;
 	rotationSet = ~0u;
 	const char* mode = option("arq_psx_mode");
@@ -1296,11 +1354,9 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (got && !strcmp(renderer.value, "OpenGL") && !askContext()) {
 		log_cb(RETRO_LOG_WARN, "arqPSX: the frontend has no OpenGL context for the core; the software renderer draws\n");
 	}
-#ifdef ARQ_PSX_VULKAN
 	if (got && !strcmp(renderer.value, "Vulkan") && !askVulkan()) {
 		log_cb(RETRO_LOG_WARN, "arqPSX: the frontend has no Vulkan context for the core; the software renderer draws\n");
 	}
-#endif
 	showOptions();
 	return true;
 }
@@ -1321,6 +1377,9 @@ void retro_unload_game(void) {
 	discClose(psx->disc);
 	free(psx->exe);
 	jitFree(psx);
+	// Let the GPU renderer go while the frontend's context or device still exists. context_destroy, which
+	// also stops it, may come after this, when there's no game left to stop it for.
+	gpuGlStop(psx);
 	gpuFree(psx);
 	spuFree(psx);
 	psxDestroy(psx);
@@ -1629,7 +1688,13 @@ void retro_run(void) {
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled)) enabled = 3;
 	psx->pictureOff = !(enabled & 1);
 	psx->skipAdvice = soundActive && (soundShort || soundFull <= 33);
+	// If the renderer is in the frontend's own GL context, the frontend has drawn in it since the last frame
+	if (psx->gpuGl && !shared && hw.context_type != RETRO_HW_CONTEXT_NONE && hw.context_type != RETRO_HW_CONTEXT_VULKAN) gpuGlRun(psx, glForget, NULL);
 	psxRunFrame(psx);
+	if (psx->gpuOnlyGaveUp && !gpuOnlyToldOff) {
+		log_cb(RETRO_LOG_INFO, "arqPSX: Draw on the GPU Only (Auto) is off for this game: reading VRAM back from the GPU took over 1 ms a frame\n");
+		gpuOnlyToldOff = true;
+	}
 	for (unsigned port = 0; port < 8; port++) {
 		const struct Pad* d = sioPlayer(psx, (int) port);
 		if (!d) break;
@@ -1656,10 +1721,14 @@ void retro_run(void) {
 			gpuGlStop(psx);
 			char error[256] = "";
 			glScale = scaleOption();
-			if (!gpuGlStart(psx, gles, glScale, shared || hw.context_type == RETRO_HW_CONTEXT_VULKAN, error, sizeof error)) {
+			if (!gpuGlStart(psx, &host, glScale, shared || hw.context_type == RETRO_HW_CONTEXT_VULKAN, error, sizeof error)) {
 				log_cb(RETRO_LOG_ERROR, "arqPSX: renderer: %s\n", error);
 			}
 			glOptions();
+		} else if (hw.context_type != RETRO_HW_CONTEXT_VULKAN && glThreadOption() != glThreaded) {
+			// Restart the renderer on a thread of its own or in the frontend's context, as the option now says
+			glStop();
+			glStart();
 		}
 	}
 	// A buffer frame skip left out stays unshown (for at most 9 frames, should the game not flip again)
@@ -1677,7 +1746,7 @@ void retro_run(void) {
 	struct Glr* glr = gpuGlFrame(psx);
 	if (glr) {
 		int w, h;
-		glrPictureFramebuffer(glr, &w, &h);
+		glrPictureSize(glr, &w, &h);
 		float ratio = aspect(w, h);
 		if (w != lastW || h != lastH || ratio != lastAspect) {
 			struct retro_game_geometry g = { w, h, 768 * sizedScale, 576 * sizedScale, ratio };
@@ -1691,11 +1760,6 @@ void retro_run(void) {
 		if (shared) showShared(w, h);
 		else gpuGlRun(psx, show, &hw);
 		video_cb(pictureGiven ? RETRO_HW_FRAME_BUFFER_VALID : NULL, w, h, 0);
-		// (the renderer draws the next picture once the frontend has drawn this one)
-		if (shared) {
-			gpuGlPost(psx, waitShared, fgl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
-			fgl.Flush();
-		}
 		int n = spuSamples(audio);
 		if (n > 0) audio_batch_cb(audio, n);
 		return;
