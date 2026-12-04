@@ -1,4 +1,4 @@
-/* armPSX: Mednafen's spu.cpp (with spu_reverb.inc and spu_fir_table.inc) converted to C;
+/* arqPSX: Mednafen's spu.cpp (with spu_reverb.inc and spu_fir_table.inc) converted to C;
    output is the SPU's own 44.1 kHz, no resampler; no save states yet. */
 /******************************************************************************/
 /* Mednafen Sony PS1 Emulation Module                                         */
@@ -1981,7 +1981,7 @@ int32_t SPU_EndFrame(int16_t *SoundBuf)
 }
 
 
-// armPSX's side
+// arqPSX's side
 
 static bool irqLevel;
 

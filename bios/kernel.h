@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 Magnominus
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * armPSX's open BIOS. The kernel's tables and structures keep the retail BIOS's layout, as games read
+ * arqPSX's open BIOS. The kernel's tables and structures keep the retail BIOS's layout, as games read
  * and patch them; the layout follows PCSX-Redux's OpenBIOS (MIT, Copyright (c) 2019-2026 PCSX-Redux
  * authors). */
 

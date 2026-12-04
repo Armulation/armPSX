@@ -1,4 +1,4 @@
-# armPSX
+# arqPSX
 
 A PlayStation emulator for ARM and x86 handhelds and desktops. It aims for Mednafen's accuracy at a
 speed that suits low-end ARM devices. Work in progress.
@@ -14,25 +14,25 @@ picture a frame late, drawing it while the next frame runs.
 
 - The GPU, GTE, CD-ROM controller, SPU, MDEC, timers and the controller and memory card protocols
   are C ports of Mednafen 1.32.1's PS1 module (GPL-2.0-or-later), with its notices kept.
-- The open BIOS (`bios/`, built into the core) is armPSX's own, written from public hardware
+- The open BIOS (`bios/`, built into the core) is arqPSX's own, written from public hardware
   documentation and from what games do with a console's BIOS, taking notes from PCSX-Redux's
   OpenBIOS (MIT; its notice is kept in the files that follow it). Its kanji font is the Shinonome
   font (public domain) as OpenBIOS ships it, in `bios/font`. Its intro's logo is set in Chakra Petch
-  (SIL Open Font License 1.1), from the armulators submodule; Fast Boot skips the intro.
+  (SIL Open Font License 1.1), from the arqulators submodule; Fast Boot skips the intro.
 - The CPU, bus, DMA, scheduler and disc reader (.cue/.bin, .chd with its recorded subchannel,
   CloneCD .ccd (after Mednafen's), unencrypted PSP .pbp (after Beetle PSX's, with PSXPackager's
   track addresses), .ecm (after unecm), Alcohol 120% .mds/.mdf (after libmirage's), .m3u, with
-  LibCrypt .sbi and .ppf patches beside them) are armPSX's own. CPU timing follows Mednafen's model.
+  LibCrypt .sbi and .ppf patches beside them) are arqPSX's own. CPU timing follows Mednafen's model.
 - Where hardware tests ([ps1-tests](https://github.com/JaCzekanski/ps1-tests)) show Mednafen
-  differs from a real console, armPSX follows the hardware.
+  differs from a real console, arqPSX follows the hardware.
 - PGXP (precise geometry for the GPU renderer) is Beetle PSX's `pgxp/` (by iCatButler and the Beetle
   PSX team, GPL-2.0-or-later) in `src/pgxp`, with its GTE, CPU and GPU hooks ported from Beetle PSX.
 - CHD support uses libchdr (BSD-3-Clause) in `deps/libchdr`, and PBP blocks its miniz (MIT).
-- The GLES context code (`src/gles.c`) comes from armN64.
-- The GPU renderer (`src/glr.c`) draws with Armulators' gfx, from the `armulators` submodule, on Vulkan
+- The GLES context code (`src/gles.c`) comes from arqN64.
+- The GPU renderer (`src/glr.c`) draws with Arqulators' gfx, from the `arqulators` submodule, on Vulkan
   or OpenGL. Its shaders (`src/shaders`) are compiled as it builds with glslang (Khronos; licenses in
-  `armulators/deps/glslang`), and turned into GLSL for OpenGL with SPIRV-Cross (Apache-2.0). The
-  Vulkan headers in `armulators/deps/vulkan` are Apache-2.0 OR MIT, and gfx's memory comes from AMD's
+  `arqulators/deps/glslang`), and turned into GLSL for OpenGL with SPIRV-Cross (Apache-2.0). The
+  Vulkan headers in `arqulators/deps/vulkan` are Apache-2.0 OR MIT, and gfx's memory comes from AMD's
   Vulkan Memory Allocator (MIT).
 
 ## Building
@@ -41,27 +41,27 @@ picture a frame late, drawing it while the next frame runs.
     cmake -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build
 
-The GPU renderer takes gfx from the `armulators` submodule, and needs a C++ compiler as well as C (for
+The GPU renderer takes gfx from the `arqulators` submodule, and needs a C++ compiler as well as C (for
 the Vulkan Memory Allocator).
 
 This builds `psxrun`, a command-line runner, and two libretro cores. The core
 uses a BIOS from the system folder when there is one: `scph5501.bin` (USA), `scph5502.bin` (Europe)
 or `scph5500.bin` (Japan). Without one, or with the BIOS option set to Open BIOS, it runs its own.
-`bios/build.sh` rebuilds that (with Docker) into `bios/armpsx-bios.bin` and `src/bios-image.c`.
+`bios/build.sh` rebuilds that (with Docker) into `bios/arq_psx-bios.bin` and `src/bios-image.c`.
 See [the BIOS documentation](bios/README.md) for source provenance, bundled notices, card tests and
 [the compatibility audit](docs/openbios-compatibility.md).
 
-- `armpsx_libretro.so` leaves `.zip` and `.7z` files to RetroArch, which unpacks them, so
+- `arq_psx_libretro.so` leaves `.zip` and `.7z` files to RetroArch, which unpacks them, so
   achievements identify the disc inside (a `.chd` or `.pbp`; RetroArch unpacks only one file, so a
   zipped `.cue` loses its `.bin`).
-- `armpsx_archives_libretro.so` takes `.zip` and `.7z` unopened and unpacks the whole disc itself,
+- `arq_psx_archives_libretro.so` takes `.zip` and `.7z` unopened and unpacks the whole disc itself,
   into RAM (optionally LZ4-compressed) or storage. Achievements can't identify a disc in an archive.
 
     ./build/psxrun scph5501.bin 3600 game.chd
     ./build/psxrun open 3600 game.chd
 
-The standalone app (an SDL2 program around the core, from the `armulators` submodule) builds with
-`-DARMPSX_APP=ON`; its AppImages with `armulators/package/appimage/build.sh`, then `package.sh`.
+The standalone app (an SDL2 program around the core, from the `arqulators` submodule) builds with
+`-DARQ_PSX_APP=ON`; its AppImages with `arqulators/package/appimage/build.sh`, then `package.sh`.
 
 ## CD speed options
 

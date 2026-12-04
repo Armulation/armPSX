@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * The GPU renderer. It does the PlayStation GPU's drawing on the host GPU with Armulators' gfx (Vulkan or
+ * The GPU renderer. It does the PlayStation GPU's drawing on the host GPU with Arqulators' gfx (Vulkan or
  * GL), into a VRAM image scale times VRAM's size, and makes the picture from that. The VRAM the emulation
  * uses (its reads, the CPU's view) is still the software renderer's, so the emulation runs the same with
  * either renderer. */

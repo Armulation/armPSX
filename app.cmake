@@ -1,15 +1,15 @@
-# What the standalone app (Armulators' app/) is for this core: its names, Android package, look and the
+# What the standalone app (Arqulators' app/) is for this core: its names, Android package, look and the
 # games it opens. CMake writes them into app-info.h for the C code.
-set(APP_ID armpsx)
-set(APP_NAME armPSX)
-set(APP_WORDMARK ARMPSX)
+set(APP_ID arq_psx)
+set(APP_NAME arqPSX)
+set(APP_WORDMARK ARQPSX)
 set(APP_ACCENT Gray)
-set(APP_JAVA_PACKAGE org.armpsx.app)
-set(APP_JAVA_CLASS Armpsx)
+set(APP_JAVA_PACKAGE org.arq_psx.app)
+set(APP_JAVA_CLASS Arq_psx)
 # Its version, and how it's built: the CMake option that turns it on, and its target.
 set(APP_VERSION 1.1)
-set(APP_BUILD_OPTION ARMPSX_APP)
-set(APP_BUILD_TARGET armpsx-app)
+set(APP_BUILD_OPTION ARQ_PSX_APP)
+set(APP_BUILD_TARGET arq_psx-app)
 # For the desktop: what it is, and the files it opens.
 set(APP_COMMENT "PlayStation emulator")
 set(APP_MIME application/x-cue application/x-chd application/zip application/x-7z-compressed)

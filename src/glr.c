@@ -150,17 +150,17 @@ struct Glr* glrCreate(GfxDevice* device, int scale, char* error, size_t errorSiz
 		return NULL;
 	}
 	r->draw = gfxCreateProgram(device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(draw_vert), .fragment = GFX_CODE(draw_frag),
-	                                                             .bindings = { [0] = GFX_BIND_TEXTURE }, .specs = 3, .name = "armPSX's draw" });
+	                                                             .bindings = { [0] = GFX_BIND_TEXTURE }, .specs = 3, .name = "arqPSX's draw" });
 	r->blit = r->draw ? gfxCreateProgram(device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(blit_vert), .fragment = GFX_CODE(blit_frag),
 	                                                                       .bindings = { [0] = GFX_BIND_TEXTURE, [1] = GFX_BIND_TEXTURE },
 	                                                                       .constantBytes = sizeof(struct BlitConstants), .specs = 2,
-	                                                                       .name = "armPSX's blit" })
+	                                                                       .name = "arqPSX's blit" })
 	                  : NULL;
 	r->fetchAll = glrFetch < 0 ? gfxCaps(device)->gl : glrFetch > 0;
 	if (r->blit && gfxCaps(device)->framebufferFetch) {
 		r->fetch = gfxCreateProgram(device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(draw_vert), .fragment = GFX_CODE(fetch_draw_frag),
 		                                                              .bindings = { [0] = GFX_BIND_TEXTURE, [1] = GFX_BIND_TARGET }, .specs = 3,
-		                                                              .name = "armPSX's draw, reading VRAM" });
+		                                                              .name = "arqPSX's draw, reading VRAM" });
 	}
 	int w = 1024 * r->scale, h = 512 * r->scale;
 	if (r->blit) {

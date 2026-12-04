@@ -1,4 +1,4 @@
-/* armPSX's open BIOS: a 512 KB ROM whose kernel runs from RAM at 0x500 (below 0xdf80, which some
+/* arqPSX's open BIOS: a 512 KB ROM whose kernel runs from RAM at 0x500 (below 0xdf80, which some
    games patch), with the retail kernel's tables and exception handler at their addresses and the
    gaps between them left zero (games write there through null pointers). */
 OUTPUT_ARCH(mips)

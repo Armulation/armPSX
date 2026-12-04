@@ -1,5 +1,5 @@
 #!/bin/sh
-# sweep.sh list [frames] [shots] [press]: each game in armPSX and Beetle; pictures in sweep/<n>-{a,b}-<frame>.ppm
+# sweep.sh list [frames] [shots] [press]: each game in arqPSX and Beetle; pictures in sweep/<n>-{a,b}-<frame>.ppm
 cd /storage/psxtest || exit 1
 FRAMES=${2:-3600} AT=${3:-1200,2400,3600} PRESS=${4:-}
 mkdir -p sweep

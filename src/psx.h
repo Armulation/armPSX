@@ -320,7 +320,7 @@ void psxDestroy(struct Psx* p);
 int psxMode(const char* name);
 void psxPgxp(const char* modes);
 bool psxLoadBios(struct Psx* p, const char* path);
-// armPSX's own BIOS (bios/), built in
+// arqPSX's own BIOS (bios/), built in
 void psxOpenBios(struct Psx* p);
 void psxReset(struct Psx* p);
 void psxRunFrame(struct Psx* p);
@@ -412,7 +412,7 @@ void gpuSync(struct Psx* p);
 void gpuFree(struct Psx* p);
 const uint16_t* gpuVram(struct Psx* p);
 void gpuSetGpuOnly(struct Psx* p, bool on);
-// The GPU renderer (glr.h) draws the picture at scale on a gfx device made by its host (Armulators'
+// The GPU renderer (glr.h) draws the picture at scale on a gfx device made by its host (Arqulators'
 // gfx-host.h, which hosts the renderers of every emulator). It runs on a thread of its own (threaded)
 // or on the emulation's thread. The host's frame callback gets the renderer after each picture.
 // gpuGlFrame makes the frame's picture. gpuGlRun runs fn with the renderer on the device's thread

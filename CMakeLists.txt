@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.13)
-project(armPSX C)
+project(arqPSX C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_EXTENSIONS ON)
@@ -22,18 +22,18 @@ set(MINIZ_DEFLATE_APIS ON CACHE BOOL "" FORCE)
 set(MINIZ_ARCHIVE_APIS ON CACHE BOOL "" FORCE)
 add_subdirectory(deps/libchdr EXCLUDE_FROM_ALL)
 
-# armpsx, the standalone app: Armulators' (armulators/app, the only part that needs the submodule)
+# arq_psx, the standalone app: Arqulators' (arqulators/app, the only part that needs the submodule)
 # with the core linked in, named by app.cmake
-option(ARMPSX_APP "Build armpsx, the standalone SDL2 app" OFF)
+option(ARQ_PSX_APP "Build arq_psx, the standalone SDL2 app" OFF)
 
-# The LZMA SDK's 7z decoder (deps/7zip), for discs in .7z files; the app has Armulators' copy (the same
+# The LZMA SDK's 7z decoder (deps/7zip), for discs in .7z files; the app has Arqulators' copy (the same
 # files) in its archive library
-if(NOT ARMPSX_APP)
+if(NOT ARQ_PSX_APP)
 	file(GLOB SEVENZIP_SOURCES deps/7zip/*.c)
 	set_source_files_properties(${SEVENZIP_SOURCES} PROPERTIES COMPILE_OPTIONS -w)
 endif()
 
-add_library(armpsx STATIC
+add_library(arq_psx STATIC
 	src/bios-image.c
 	src/bus.c
 	src/cdrom.c
@@ -62,110 +62,110 @@ add_library(armpsx STATIC
 	src/spu.c
 	src/timers.c
 )
-target_include_directories(armpsx PUBLIC src)
+target_include_directories(arq_psx PUBLIC src)
 # PGXP (Beetle PSX's pgxp/) logs through libretro's log interface; PBP blocks inflate with libchdr's miniz
 # (and texture replacement's PNGs)
-target_include_directories(armpsx PRIVATE libretro deps/libchdr/deps/miniz-3.1.1 deps/lz4 deps/7zip)
+target_include_directories(arq_psx PRIVATE libretro deps/libchdr/deps/miniz-3.1.1 deps/lz4 deps/7zip)
 find_package(Threads REQUIRED)
-target_link_libraries(armpsx PUBLIC chdr-static miniz m Threads::Threads ${CMAKE_DL_LIBS})
-target_compile_options(armpsx PRIVATE -O2)
+target_link_libraries(arq_psx PUBLIC chdr-static miniz m Threads::Threads ${CMAKE_DL_LIBS})
+target_compile_options(arq_psx PRIVATE -O2)
 # Hidden: inside the libretro core its functions call each other directly, not through the PLT
-set_target_properties(armpsx PROPERTIES C_VISIBILITY_PRESET hidden)
+set_target_properties(arq_psx PROPERTIES C_VISIBILITY_PRESET hidden)
 # GCC's -O2 cost model won't vectorize the scanline output's 16- to 32-bit widening
 set_source_files_properties(src/gpu.c src/cdrom.c PROPERTIES COMPILE_OPTIONS $<$<C_COMPILER_ID:GNU>:-fvect-cost-model=dynamic>)
 
-# The GPU renderer (src/glr.c) draws with Armulators' gfx on Vulkan or GL. gfx comes from the armulators
-# submodule (armulators/cmake/gfx.cmake, set up with git submodule update --init). Its shaders are compiled
+# The GPU renderer (src/glr.c) draws with Arqulators' gfx on Vulkan or GL. gfx comes from the arqulators
+# submodule (arqulators/cmake/gfx.cmake, set up with git submodule update --init). Its shaders are compiled
 # to SPIR-V, and to GLSL for GL, during the build. gfx needs C++ for AMD's Vulkan Memory Allocator.
-if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/armulators/cmake/gfx.cmake)
-	message(FATAL_ERROR "The GPU renderer takes gfx from the armulators submodule: git submodule update --init")
+if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/cmake/gfx.cmake)
+	message(FATAL_ERROR "The GPU renderer takes gfx from the arqulators submodule: git submodule update --init")
 endif()
 enable_language(CXX)
-include(armulators/cmake/gfx.cmake)
-armulators_gfx()
-armulators_spirv(armpsx src/shaders/draw.vert src/shaders/draw.frag src/shaders/blit.vert src/shaders/blit.frag)
+include(arqulators/cmake/gfx.cmake)
+arqulators_gfx()
+arqulators_spirv(arq_psx src/shaders/draw.vert src/shaders/draw.frag src/shaders/blit.vert src/shaders/blit.frag)
 # draw.frag built a second time as fetch_draw.frag.h, reading VRAM's image under each pixel it draws
 # (framebuffer fetch)
-armulators_spirv(armpsx src/shaders/draw.frag DEFINES FETCH PREFIX fetch_)
-target_link_libraries(armpsx PUBLIC armulators-gfx)
-set(ARMPSX_LINKER_LANGUAGE CXX)
+arqulators_spirv(arq_psx src/shaders/draw.frag DEFINES FETCH PREFIX fetch_)
+target_link_libraries(arq_psx PUBLIC arqulators-gfx)
+set(ARQ_PSX_LINKER_LANGUAGE CXX)
 
 add_executable(psxrun tests/psxrun.c)
-set_target_properties(psxrun PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+set_target_properties(psxrun PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 target_include_directories(psxrun PRIVATE libretro)
-target_link_libraries(psxrun armpsx)
+target_link_libraries(psxrun arq_psx)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	target_link_libraries(psxrun rt)
 endif()
 
-add_library(armpsx_libretro SHARED libretro/libretro.c libretro/options.c shared/libretro/stick.c)
-target_include_directories(armpsx_libretro PRIVATE libretro shared/libretro)
-target_link_libraries(armpsx_libretro armpsx)
-set_target_properties(armpsx_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+add_library(arq_psx_libretro SHARED libretro/libretro.c libretro/options.c shared/libretro/stick.c)
+target_include_directories(arq_psx_libretro PRIVATE libretro shared/libretro)
+target_link_libraries(arq_psx_libretro arq_psx)
+set_target_properties(arq_psx_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 
-# armpsx_archives, the same core taking .zip and .7z unopened: a zipped .cue keeps its .bin, at the cost of
-# achievements identifying the disc (built with armpsx for each release)
-add_library(armpsx_archives_libretro SHARED libretro/libretro.c libretro/options.c shared/libretro/stick.c)
-target_compile_definitions(armpsx_archives_libretro PRIVATE ARMPSX_ARCHIVES)
-target_include_directories(armpsx_archives_libretro PRIVATE libretro shared/libretro)
-target_link_libraries(armpsx_archives_libretro armpsx)
-set_target_properties(armpsx_archives_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+# arq_psx_archives, the same core taking .zip and .7z unopened: a zipped .cue keeps its .bin, at the cost of
+# achievements identifying the disc (built with arq_psx for each release)
+add_library(arq_psx_archives_libretro SHARED libretro/libretro.c libretro/options.c shared/libretro/stick.c)
+target_compile_definitions(arq_psx_archives_libretro PRIVATE ARQ_PSX_ARCHIVES)
+target_include_directories(arq_psx_archives_libretro PRIVATE libretro shared/libretro)
+target_link_libraries(arq_psx_archives_libretro arq_psx)
+set_target_properties(arq_psx_archives_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 
 # A public-libretro-API regression using generated test ROMs (no user BIOS or games).
 add_executable(bios-options-test EXCLUDE_FROM_ALL tests/bios-options.c)
 target_include_directories(bios-options-test PRIVATE libretro)
-target_link_libraries(bios-options-test PRIVATE armpsx_libretro)
+target_link_libraries(bios-options-test PRIVATE arq_psx_libretro)
 
 add_executable(controller-options-test EXCLUDE_FROM_ALL tests/controller-options.c)
 target_include_directories(controller-options-test PRIVATE libretro)
-target_link_libraries(controller-options-test PRIVATE armpsx_libretro armpsx)
-set_target_properties(controller-options-test PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+target_link_libraries(controller-options-test PRIVATE arq_psx_libretro arq_psx)
+set_target_properties(controller-options-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 
 add_executable(gpu-progressive-test EXCLUDE_FROM_ALL tests/gpu-progressive.c)
-target_link_libraries(gpu-progressive-test PRIVATE armpsx)
-set_target_properties(gpu-progressive-test PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+target_link_libraries(gpu-progressive-test PRIVATE arq_psx)
+set_target_properties(gpu-progressive-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	add_executable(hardware-unload-test EXCLUDE_FROM_ALL tests/hardware-unload.c)
 	target_include_directories(hardware-unload-test PRIVATE libretro)
-	target_link_libraries(hardware-unload-test PRIVATE armpsx_libretro armpsx)
-	set_target_properties(hardware-unload-test PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+	target_link_libraries(hardware-unload-test PRIVATE arq_psx_libretro arq_psx)
+	set_target_properties(hardware-unload-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 	add_executable(jit-handlers-test EXCLUDE_FROM_ALL tests/jit-handlers.c)
-	target_link_libraries(jit-handlers-test PRIVATE armpsx)
-	set_target_properties(jit-handlers-test PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+	target_link_libraries(jit-handlers-test PRIVATE arq_psx)
+	set_target_properties(jit-handlers-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 endif()
 
-if(ARMPSX_APP)
-	add_subdirectory(armulators)
+if(ARQ_PSX_APP)
+	add_subdirectory(arqulators)
 	set(APP_VULKAN_ARGS)
-	if(ARMPSX_LINKER_LANGUAGE STREQUAL "CXX")
-		set(APP_VULKAN_ARGS VULKAN_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/armulators/deps/vulkan/include)
+	if(ARQ_PSX_LINKER_LANGUAGE STREQUAL "CXX")
+		set(APP_VULKAN_ARGS VULKAN_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/deps/vulkan/include)
 	endif()
-	armulators_app(armpsx-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
+	arqulators_app(arq_psx-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
 		SOURCES libretro/libretro.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/libretro
-		LIBS armpsx armulators-libretro ${APP_VULKAN_ARGS})
-	target_compile_definitions(armpsx-app PRIVATE ARMPSX_ARCHIVES)
-	set_target_properties(armpsx-app PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
-	if(ARMPSX_LINKER_LANGUAGE STREQUAL "CXX" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-		# Find SDL the same way armulators_app does, since armulators_app doesn't pass on what it found.
+		LIBS arq_psx arqulators-libretro ${APP_VULKAN_ARGS})
+	target_compile_definitions(arq_psx-app PRIVATE ARQ_PSX_ARCHIVES)
+	set_target_properties(arq_psx-app PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+	if(ARQ_PSX_LINKER_LANGUAGE STREQUAL "CXX" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		# Find SDL the same way arqulators_app does, since arqulators_app doesn't pass on what it found.
 		if(NOT SDL2_LIBRARY)
 			find_package(PkgConfig REQUIRED)
 			pkg_check_modules(SDL2 REQUIRED sdl2)
 			set(SDL2_LIBRARY ${SDL2_LINK_LIBRARIES})
 		endif()
 		add_executable(vulkan-frontend-test EXCLUDE_FROM_ALL tests/vulkan-frontend.c libretro/options.c
-			armulators/app/hw.c armulators/app/vulkan.c)
+			arqulators/app/hw.c arqulators/app/vulkan.c)
 		target_include_directories(vulkan-frontend-test PRIVATE
-			$<TARGET_PROPERTY:armpsx-app,INCLUDE_DIRECTORIES>)
-		target_compile_definitions(vulkan-frontend-test PRIVATE ARMULATORS_APP_VULKAN)
-		target_link_libraries(vulkan-frontend-test PRIVATE armpsx armulators-libretro armulators-archive ${SDL2_LIBRARY} z)
+			$<TARGET_PROPERTY:arq_psx-app,INCLUDE_DIRECTORIES>)
+		target_compile_definitions(vulkan-frontend-test PRIVATE ARQULATORS_APP_VULKAN)
+		target_link_libraries(vulkan-frontend-test PRIVATE arq_psx arqulators-libretro arqulators-archive ${SDL2_LIBRARY} z)
 		set_target_properties(vulkan-frontend-test PROPERTIES LINKER_LANGUAGE CXX)
 	endif()
 endif()
 
 add_executable(openbios-card-test EXCLUDE_FROM_ALL tests/openbios-card.c)
-target_link_libraries(openbios-card-test PRIVATE armpsx)
-set_target_properties(openbios-card-test PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+target_link_libraries(openbios-card-test PRIVATE arq_psx)
+set_target_properties(openbios-card-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 
 enable_testing()
 foreach(card_case card-patch-boundary patch-diagnostics format failure transfer checksum rename load allocation chain recovery remapping load-removal api kernel load-change browser browser-icons audio devices change callback repair metadata metadata-ambiguous)
@@ -174,8 +174,8 @@ endforeach()
 
 add_executable(cd-speed-test EXCLUDE_FROM_ALL tests/cd-speed.c)
 target_include_directories(cd-speed-test PRIVATE libretro)
-target_link_libraries(cd-speed-test PRIVATE armpsx_libretro armpsx)
-set_target_properties(cd-speed-test PROPERTIES LINKER_LANGUAGE ${ARMPSX_LINKER_LANGUAGE})
+target_link_libraries(cd-speed-test PRIVATE arq_psx_libretro arq_psx)
+set_target_properties(cd-speed-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 add_test(NAME cd-speed COMMAND cd-speed-test)
 
 add_test(NAME openbios-cd-speed COMMAND openbios-card-test cdread)

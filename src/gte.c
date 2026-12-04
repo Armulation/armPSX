@@ -1,4 +1,4 @@
-/* armPSX: Mednafen's gte.cpp converted to C (static state, no save states yet). */
+/* arqPSX: Mednafen's gte.cpp converted to C (static state, no save states yet). */
 /******************************************************************************/
 /* Mednafen Sony PS1 Emulation Module                                         */
 /******************************************************************************/
@@ -1039,7 +1039,7 @@ static inline uint32_t Divide(uint32_t dividend, uint32_t divisor)
  }
 }
 
-// armPSX's widescreen hack: screen X scaled by this (Q16), 0 for off (Beetle PSX's)
+// arqPSX's widescreen hack: screen X scaled by this (Q16), 0 for off (Beetle PSX's)
 static int32_t widescreenQ16;
 
 void GTE_SetWidescreen(int32_t aspect_q16)
