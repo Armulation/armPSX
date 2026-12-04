@@ -143,7 +143,7 @@ if(ARQ_PSX_APP)
 		target_include_directories(vulkan-frontend-test PRIVATE
 			$<TARGET_PROPERTY:arq_psx-app,INCLUDE_DIRECTORIES>)
 		target_compile_definitions(vulkan-frontend-test PRIVATE ARQULATORS_APP_VULKAN)
-		target_link_libraries(vulkan-frontend-test PRIVATE arq_psx arqulators-libretro arqulators-archive ${SDL2_LIBRARY} z)
+		target_link_libraries(vulkan-frontend-test PRIVATE arq_psx arqulators-libretro arqulators-archive ${SDL2_LIBRARY} ZLIB::ZLIB)
 		set_target_properties(vulkan-frontend-test PROPERTIES LINKER_LANGUAGE CXX)
 	endif()
 endif()
