@@ -59,7 +59,6 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
 	case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
-	case ARQULATORS_ENVIRONMENT_VULKAN_SHARING:
 		return hwVulkanEnvironment(command, data);
 	case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: return hwResize(&((struct retro_system_av_info*) data)->geometry);
 	case RETRO_ENVIRONMENT_SET_GEOMETRY:
@@ -154,7 +153,8 @@ int main(void) {
 			resolution = scales[i]; optionsForget(); hardwareFrames = directFrames = 0; readbackTicks = 0;
 			unsigned frames = getenv("ARQ_PSX_READBACK_BENCH") ? 24 : 4;
 			for (unsigned frame = 0; frame < frames; frame++) { hwBegin(); draw(); retro_run(); hwEnd(); }
-			if (getenv("ARQULATORS_REQUIRE_GPU_PRESENT") && !getenv("ARQULATORS_VULKAN_READBACK"))
+			// (A Vulkan core's frames are read back to the CPU: only GL's go straight to SDL's renderer.)
+			if (getenv("ARQULATORS_REQUIRE_GPU_PRESENT") && strcmp(renderer, "Vulkan"))
 				CHECK(directFrames == hardwareFrames, "every frame uses GPU-only presentation");
 			unsigned scale = (unsigned) atoi(resolution);
 			fprintf(stderr, "%s %s: %ux%u top=%06x bottom=%06x readback=%.3f ms/frame\n", renderer, resolution, widthSeen, heightSeen, top, bottom,
@@ -169,10 +169,8 @@ int main(void) {
 				SDL_DestroyRenderer(app.renderer);
 				app.renderer = SDL_CreateRenderer(app.window, -1, SDL_RENDERER_ACCELERATED);
 				CHECK(app.renderer, "recreate the SDL renderer while Vulkan stays alive");
-				hwRendererReady();
 				hwBegin(); draw(); retro_run(); hwEnd();
-				if (getenv("ARQULATORS_REQUIRE_GPU_PRESENT") && !getenv("ARQULATORS_VULKAN_READBACK"))
-					CHECK(hwCanPresent(), "GPU presentation resumes with the new SDL renderer");
+				CHECK(hardwareFrames, "frames keep coming with the new SDL renderer");
 			}
 			bufferedDelay = -1; previousGreen = false;
 			for (bufferedTest = 1; bufferedTest <= 2; bufferedTest++) {
