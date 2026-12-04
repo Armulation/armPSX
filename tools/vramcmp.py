@@ -1,5 +1,5 @@
 # vramcmp.py hardware.png ours.ppm [24]: pixels the test drew on hardware (not its background colour) that
-# armPSX drew differently, out of all such pixels. With 24, VRAM holds 24-bit colour: the 16-bit words are
+# arqPSX drew differently, out of all such pixels. With 24, VRAM holds 24-bit colour: the 16-bit words are
 # rebuilt from both pictures and compared as colour bytes.
 import subprocess, sys
 from collections import Counter

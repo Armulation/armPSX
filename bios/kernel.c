@@ -304,7 +304,7 @@ static int syscallVerifier(void) {
 		returnFromException();
 	}
 	deliverEvent(0xf0000010, 0x1000);
-	printf("armPSX BIOS: exception %x at %x (address %x, ra %x)\n", code >> 2, t->regs.returnPC, cop0BadVaddr(), t->regs.r[31]);
+	printf("arqPSX BIOS: exception %x at %x (address %x, ra %x)\n", code >> 2, t->regs.returnPC, cop0BadVaddr(), t->regs.r[31]);
 	systemError(0x30, (int) code);
 }
 
@@ -510,7 +510,7 @@ static void setMemSize(int megabytes) {
 }
 
 static uint32_t getSystemInfo(int index) {
-	static const char name[] = "armPSX open BIOS";
+	static const char name[] = "arqPSX open BIOS";
 	switch (index) {
 	case 0: return 0x20261128;
 	case 1: return 3;
@@ -526,7 +526,7 @@ static uint32_t getSystemInfo(int index) {
 }
 
 int systemError(int type, int code) {
-	printf("armPSX BIOS: system error %x %x\n", type, code);
+	printf("arqPSX BIOS: system error %x %x\n", type, code);
 	enterCritical();
 	for (;;) {}
 }

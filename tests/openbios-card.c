@@ -253,7 +253,7 @@ static void isoRecord(uint8_t* r, uint32_t lba, uint32_t size, int flags, const 
 }
 
 static void cdReads(struct Psx* p) {
-	char folder[] = "/tmp/armpsx-bios-cd-XXXXXX";
+	char folder[] = "/tmp/arq_psx-bios-cd-XXXXXX";
 	CHECK(mkdtemp(folder), "create generated disc folder");
 	char bin[256], cue[256];
 	snprintf(bin, sizeof bin, "%s/test.bin", folder);
@@ -426,7 +426,7 @@ static void browserTest(struct Psx* p) {
  browserPress(p,0x4000); browserPress(p,0x4000); browserPress(p,0x4000);
  for (int i=0;i<100;i++) psxRunFrame(p);
  if (p->sio.card[1].data[128]!=0x51) {
-  static uint32_t pixels[576*768]; int w,h; gpuDisplay(p,pixels,&w,&h); FILE* shot=fopen("/tmp/armpsx-browser-failure.ppm","wb");
+  static uint32_t pixels[576*768]; int w,h; gpuDisplay(p,pixels,&w,&h); FILE* shot=fopen("/tmp/arq_psx-browser-failure.ppm","wb");
   if (shot) { fprintf(shot,"P6\n%d %d\n255\n",w,h); for (int i=0;i<w*h;i++) { uint8_t c[]={pixels[i]>>16,pixels[i]>>8,pixels[i]}; fwrite(c,1,3,shot); } fclose(shot); }
  }
  CHECK(p->sio.card[1].data[128]==0x51 && !strcmp((char*)p->sio.card[1].data+138,"BROWSER"),"browser copies selected save to other card");
@@ -489,7 +489,7 @@ static uint8_t controllerStatus(struct Psx* p) {
  (void)p; uint8_t status,track; int sector; cdromPlayback(&status,&track,&sector); return status;
 }
 static void browserAudio(struct Psx* p) {
- char folder[]="/tmp/armpsx-audio-XXXXXX"; CHECK(mkdtemp(folder),"create generated audio folder");
+ char folder[]="/tmp/arq_psx-audio-XXXXXX"; CHECK(mkdtemp(folder),"create generated audio folder");
  char bin[256],cue[256]; snprintf(bin,sizeof bin,"%s/audio.bin",folder); snprintf(cue,sizeof cue,"%s/audio.cue",folder);
  FILE* f=fopen(bin,"wb"); CHECK(f,"create procedural audio image");
  int16_t pcm[1176]; for (unsigned i=0;i<1176;i++) pcm[i]=(int16_t)((i%64)<32 ? 1000 : -1000);

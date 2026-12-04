@@ -4,7 +4,7 @@
  * The controller port: pads read each vertical blank (InitPAD/StartPAD), and the memory cards' sector
  * reads and writes. The pad buffers' layout, the events and the patches games make to this driver
  * follow PCSX-Redux's OpenBIOS (MIT, Copyright (c) 2019-2026 PCSX-Redux authors); the transfers are
- * armPSX's own: a request runs whole at the next vertical blank, then its events. */
+ * arqPSX's own: a request runs whole at the next vertical blank, then its events. */
 
 #include "kernel.h"
 

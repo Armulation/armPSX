@@ -1,11 +1,11 @@
-# make.py: writes data.h, the intro's texture (ARMPSX and "Open BIOS", 4-bit, 16 greys) and its
+# make.py: writes data.h, the intro's texture (ARQPSX and "Open BIOS", 4-bit, 16 greys) and its
 # waveforms (SPU ADPCM loops).
-# Needs Pillow and the armulators submodule's Chakra Petch Bold.
+# Needs Pillow and the arqulators submodule's Chakra Petch Bold.
 import math, os
 from PIL import Image, ImageDraw, ImageFont
 
 here = os.path.dirname(os.path.abspath(__file__))
-text, gap, cap, least = 'ARMPSX', 6, 7, 4
+text, gap, cap, least = 'ARQPSX', 6, 7, 4
 nudge = (-1, -1, -1, -1, 0)  # each pair's pixels more or less than that, by eye
 
 # Spaced by eye: the white between each letter and the one before, row by row over the letters' height
@@ -62,7 +62,7 @@ def layout(font):
 
 size = 70
 while True:
-    font = ImageFont.truetype(os.path.join(here, '../../armulators/app/fonts/ChakraPetch-Bold.ttf'), size)
+    font = ImageFont.truetype(os.path.join(here, '../../arqulators/app/fonts/ChakraPetch-Bold.ttf'), size)
     placed, width = layout(font)
     if width <= 252:
         break
@@ -71,14 +71,14 @@ canvas = Image.new('L', (width, 200), 0)
 for g, pos in placed:
     canvas.paste(Image.composite(g, canvas.crop((pos, 0, pos + g.width, 200)), g), (pos, 0))
 logo = canvas.crop(canvas.getbbox())
-# (ARM and PSX meet between M and P)
+# (ARQ and PSX meet between Q and P)
 (m, mpos), (_, ppos) = placed[2], placed[3]
 split = (mpos + m.width + ppos) // 2 - canvas.getbbox()[0]
 w, h = logo.size
 w4 = (w + 7) & ~7
 texels = [[(logo.getpixel((x, y)) * 15 + 127) // 255 if x < w else 0 for x in range(w4)] for y in range(h)]
 
-# "Open BIOS", drawn on the pixel grid (as armGBA's splash has it), below the logo.
+# "Open BIOS", drawn on the pixel grid (as arqGBA's splash has it), below the logo.
 SUBTITLE = """
 ..#######..............................................########.....###....#######......#######..
 .#########.............................................#########....###...#########....#########.

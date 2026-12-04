@@ -24,9 +24,9 @@ SOFTWARE.
 
 */
 
-/* Adapted for armPSX from nugget af7518f (unchanged upstream at 7210b4d).
+/* Adapted for arqPSX from nugget af7518f (unchanged upstream at 7210b4d).
  * See bios/NOTICE. Hardware state machine retained; shared-DMA ownership,
- * bounded auto-ack indices and atomic public requests are armPSX fixes. */
+ * bounded auto-ack indices and atomic public requests are arqPSX fixes. */
 #include "kernel.h"
 #include <stdatomic.h>
 #define CDROM_REG0 CD_REG(0)

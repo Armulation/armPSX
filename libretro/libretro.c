@@ -16,10 +16,10 @@
 #include "glr.h"
 #include "texrep.h"
 #include "zipdisc.h"
-#ifdef ARMPSX_VULKAN
+#ifdef ARQ_PSX_VULKAN
 #include "vkgl.h"
 #include "libretro_vulkan.h"
-#ifdef ARMULATORS_APP_VULKAN
+#ifdef ARQULATORS_APP_VULKAN
 #include "vulkan-present.h"
 #endif
 #endif
@@ -78,16 +78,16 @@ void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof *info);
 	info->library_version = "1.1";
 	info->need_fullpath = true;
-#ifdef ARMPSX_ARCHIVES
+#ifdef ARQ_PSX_ARCHIVES
 	// The archives build takes .zip and .7z unopened, so a zipped .cue keeps its .bin (RetroArch
 	// would unpack the .cue alone); achievements can't identify a disc in one
-	info->library_name = "armPSX Archives";
+	info->library_name = "arqPSX Archives";
 	info->valid_extensions = "zip|7z|cue|chd|ccd|pbp|ecm|mds|m3u|exe";
 	info->block_extract = true;
 #else
 	// RetroArch unpacks archives itself, so achievements identify the disc inside (one file: a .chd
 	// or .pbp)
-	info->library_name = "armPSX";
+	info->library_name = "arqPSX";
 	info->valid_extensions = "cue|chd|ccd|pbp|ecm|mds|m3u|exe";
 	info->block_extract = false;
 #endif
@@ -130,7 +130,7 @@ static bool zipInRam;
 static void showMessage(const char* text, unsigned frames) {
 	struct retro_message message = { text, frames };
 	environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
-	log_cb(RETRO_LOG_INFO, "armPSX: %s\n", text);
+	log_cb(RETRO_LOG_INFO, "arqPSX: %s\n", text);
 }
 
 // (also when the frontend exits without unloading the game)
@@ -151,7 +151,7 @@ static bool unzipDisc(const char* archive) {
 	uint64_t decode = hasExtension(archive, ".7z") ? size : 0, spare = 256ull << 20, available = zipMemoryAvailable();
 	static const char* const later = " Achievements can't identify a disc in an archive; as a CHD it would start at once and be identified (chdman createcd)";
 	char text[512];
-	const char* where = option("armpsx_zip");
+	const char* where = option("arq_psx_zip");
 	bool ram = !where || strcmp(where, "Storage");
 	if (decode + spare > available || (ram && decode + size + spare > available)) {
 		snprintf(text, sizeof text, "Not enough RAM for this archive's disc (it needs %u MB, %u MB are free). Convert it to CHD%s",
@@ -190,7 +190,7 @@ static bool unzipDisc(const char* archive) {
 		base = "/tmp";
 	}
 	zipRemoveStale(base);
-	snprintf(zipFolder, sizeof zipFolder, "%s/armpsx-zip-%d", base, (int) getpid());
+	snprintf(zipFolder, sizeof zipFolder, "%s/arq_psx-zip-%d", base, (int) getpid());
 	zipRemove(zipFolder);
 	char error[256];
 	if (!zipUnpack(archive, zipFolder, gamePath, sizeof gamePath, error, sizeof error)) {
@@ -206,11 +206,11 @@ static bool unzipDisc(const char* archive) {
 }
 
 static void preload(void) {
-	const char* value = option("armpsx_cd_preload");
+	const char* value = option("arq_psx_cd_preload");
 	// (a zipped disc unpacked into RAM is there already)
 	if (zipInRam) return;
 	if (psx->disc && value && !strcmp(value, "On") && !discPreload(psx->disc)) {
-		log_cb(RETRO_LOG_WARN, "armPSX: not enough memory to preload the disc; it's read as it goes\n");
+		log_cb(RETRO_LOG_WARN, "arqPSX: not enough memory to preload the disc; it's read as it goes\n");
 	}
 }
 
@@ -263,176 +263,176 @@ static bool addImage(void) {
 #define CARDS(perGame) { { perGame, "Per Game" }, { "Shared", NULL }, { "Off", NULL }, { NULL, NULL } }
 
 static struct retro_core_option_v2_definition optionDefinitions[] = {
-	{ "armpsx_mode", "Accuracy", NULL,
+	{ "arq_psx_mode", "Accuracy", NULL,
 		"Exact times the CPU, GPU and DMA most closely. Balanced and Fast time them more coarsely, for speed. "
 		"Applies when a game next starts.",
 		NULL, "system", { { "Fast", NULL }, { "Balanced", NULL }, { "Exact", NULL }, { NULL, NULL } }, "Fast" },
-	{ "armpsx_cpu", "CPU Emulation", NULL,
+	{ "arq_psx_cpu", "CPU Emulation", NULL,
 		"The recompiler is much faster; the interpreter is there for checking a problem. Applies when a game "
 		"next starts.",
 		NULL, "system", { { "Recompiler", NULL }, { "Interpreter", NULL }, { NULL, NULL } }, "Recompiler" },
-	{ "armpsx_clock", "CPU Clock", NULL,
+	{ "arq_psx_clock", "CPU Clock", NULL,
 		"The CPU's speed against the real console's. Above 100% can smooth games that slow down; some "
 		"games break.",
 		NULL, "system",
 		{ { "50%", NULL }, { "75%", NULL }, { "100%", NULL }, { "125%", NULL }, { "150%", NULL }, { "175%", NULL }, { "200%", NULL },
 		  { "250%", NULL }, { "300%", NULL }, { "350%", NULL }, { "400%", NULL }, { NULL, NULL } },
 		"100%" },
-	{ "armpsx_frame_skip", "Frame Skip", NULL,
+	{ "arq_psx_frame_skip", "Frame Skip", NULL,
 		"Leaves out drawing frames to keep up: Auto when the sound is about to run short, or this many "
 		"after each frame drawn. Fast and Balanced only, not in netplay.",
 		NULL, "system", { { "Off", NULL }, { "Auto", NULL }, { "1", NULL }, { "2", NULL }, { "3", NULL }, { NULL, NULL } }, "Off" },
-	{ "armpsx_region", "Region", NULL, "Auto takes it from the disc. Applies when a game next starts.", NULL, "system",
+	{ "arq_psx_region", "Region", NULL, "Auto takes it from the disc. Applies when a game next starts.", NULL, "system",
 		{ { "Auto", NULL }, { "NTSC-U", "NTSC-U (America)" }, { "NTSC-J", "NTSC-J (Japan)" }, { "PAL", "PAL (Europe)" }, { NULL, NULL } }, "Auto" },
-	{ "armpsx_bios", "BIOS", NULL,
-		"The BIOS file in the system folder. Auto picks one for the game's region, or armPSX's own open "
+	{ "arq_psx_bios", "BIOS", NULL,
+		"The BIOS file in the system folder. Auto picks one for the game's region, or arqPSX's own open "
 		"BIOS when there is none. Changing this restarts the running game immediately.",
 		NULL, "system",
 		{ { "Auto", NULL }, { "Open BIOS", NULL }, { "scph5501.bin", NULL }, { "scph5502.bin", NULL }, { "scph5500.bin", NULL }, { "scph7001.bin", NULL },
 		  { "scph7002.bin", NULL }, { "scph7000.bin", NULL }, { "scph1001.bin", NULL }, { "scph1002.bin", NULL }, { "scph1000.bin", NULL },
 		  { "scph101.bin", NULL }, { "scph102.bin", NULL }, { "scph100.bin", NULL }, { "psxonpsp660.bin", NULL }, { NULL, NULL } },
 		"Auto" },
-	{ "armpsx_ram", "Console RAM", NULL,
+	{ "arq_psx_ram", "Console RAM", NULL,
 		"8 MB as on a development console, for homebrew and debug builds. Applies when a game next starts.", NULL, "system",
 		{ { "2 MB", NULL }, { "8 MB", NULL }, { NULL, NULL } }, "2 MB" },
-	{ "armpsx_fast_boot", "Fast Boot", NULL, "Skips the BIOS intro.", NULL, "system", OFF_ON, "Off" },
+	{ "arq_psx_fast_boot", "Fast Boot", NULL, "Skips the BIOS intro.", NULL, "system", OFF_ON, "Off" },
 
-	{ "armpsx_cd_read", "CD Read Speed", NULL,
+	{ "arq_psx_cd_read", "CD Read Speed", NULL,
 		"Faster data loading. Audio and raw-sector streams keep normal timing. Applies when a game next starts.", NULL, "cdrom",
 		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "6x", NULL }, { "8x", NULL }, { "16x", NULL }, { NULL, NULL } }, "1x" },
-	{ "armpsx_cd_seek", "CD Seek Speed", NULL, "Faster seeks between files. Instant removes the drive seek delay. Applies when a game next starts.", NULL, "cdrom",
+	{ "arq_psx_cd_seek", "CD Seek Speed", NULL, "Faster seeks between files. Instant removes the drive seek delay. Applies when a game next starts.", NULL, "cdrom",
 		{ { "1x", NULL }, { "2x", NULL }, { "4x", NULL }, { "8x", NULL }, { "16x", NULL }, { "Instant", NULL }, { NULL, NULL } }, "1x" },
-#ifdef ARMPSX_ARCHIVES
-	{ "armpsx_zip", "Unpack Archives To", NULL,
+#ifdef ARQ_PSX_ARCHIVES
+	{ "arq_psx_zip", "Unpack Archives To", NULL,
 		"Where a disc in a .zip or .7z goes before it plays. RAM refuses a disc it has no room for; "
 		"Compressed RAM needs about a quarter less. A CHD inside goes to RAM as it is.",
 		NULL, "cdrom", { { "RAM", NULL }, { "RAM, compressed", "Compressed RAM" }, { "Storage", NULL }, { NULL, NULL } }, "RAM" },
 #endif
-	{ "armpsx_cd_preload", "Preload Disc into RAM", NULL,
+	{ "arq_psx_cd_preload", "Preload Disc into RAM", NULL,
 		"Reads the whole disc image into memory first, for slow cards and drives. Applies when a game next "
 		"starts.",
 		NULL, "cdrom", OFF_ON, "Off" },
-	{ "armpsx_cd_audio", "CD Audio", NULL, "The disc's music and voices.", NULL, "cdrom", OFF_ON, "On" },
+	{ "arq_psx_cd_audio", "CD Audio", NULL, "The disc's music and voices.", NULL, "cdrom", OFF_ON, "On" },
 
-	{ "armpsx_renderer", "Renderer", NULL,
+	{ "arq_psx_renderer", "Renderer", NULL,
 		"Software matches the console. OpenGL and Vulkan draw on the GPU, with higher resolutions and the "
 		"enhancements. Applies when a game next starts.",
 		NULL, "video", { { "Software", NULL }, { "OpenGL", NULL }, { "Vulkan", NULL }, { NULL, NULL } }, "Software" },
-	{ "armpsx_draw_threads", "Software Renderer Threads", NULL,
+	{ "arq_psx_draw_threads", "Software Renderer Threads", NULL,
 		"2 draws on another core, faster in games that draw a lot; Auto does so only while the drawing holds "
 		"the game up. Fast and Balanced, at 1x, only. Applies when a game next starts.",
 		NULL, "video", { { "Auto", NULL }, { "1", NULL }, { "2", NULL }, { NULL, NULL } }, "Auto" },
-	{ "armpsx_colors", "Software Picture Depth", NULL,
+	{ "arq_psx_colors", "Software Picture Depth", NULL,
 		"24-bit shows movies in full color; 16-bit is less for the frontend to copy. Applies when a game next "
 		"starts.",
 		NULL, "video", { { "16-bit", NULL }, { "24-bit", NULL }, { NULL, NULL } }, "16-bit" },
-	{ "armpsx_progressive", "Progressive 480i", NULL,
+	{ "arq_psx_progressive", "Progressive 480i", NULL,
 		"Interlaced games shown as a full-height picture. Exact mode preserves the console's field rendering. "
 		"Applies when a game next starts.", NULL, "video", OFF_ON, "Off" },
-	{ "armpsx_ntsc", "Force 60 Hz (NTSC)", NULL,
+	{ "arq_psx_ntsc", "Force 60 Hz (NTSC)", NULL,
 		"PAL games at NTSC timing. Most run faster, as on an NTSC console. Applies when a game next starts.", NULL, "video", OFF_ON, "Off" },
-	{ "armpsx_chroma", "Movie Chroma Smoothing", NULL,
+	{ "arq_psx_chroma", "Movie Chroma Smoothing", NULL,
 		"Smooths the color blocks in 24-bit movies. Software needs Software Picture Depth at 24-bit.", NULL, "video", OFF_ON, "Off" },
 
-	{ "armpsx_resolution", "Internal Resolution", NULL,
+	{ "arq_psx_resolution", "Internal Resolution", NULL,
 		"Above 8x needs a large GPU. The software renderer goes up to 4x, drawing on all of the device's cores but "
 		"one, and applies it when a game next starts.",
 		NULL, "video",
 		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "5x", NULL }, { "6x", NULL }, { "7x", NULL }, { "8x", NULL },
 		  { "10x", NULL }, { "12x", NULL }, { "16x", NULL }, { NULL, NULL } },
 		"1x" },
-	{ "armpsx_shader_accuracy", "Shader Accuracy", NULL,
+	{ "arq_psx_shader_accuracy", "Shader Accuracy", NULL,
 		"OpenGL and Vulkan. Fast: colours and textures as the GPU interpolates them, much lighter for weak GPUs; "
 		"a few edge pixels differ from the console.",
 		NULL, "video", { { "Accurate", NULL }, { "Fast", NULL }, { NULL, NULL } }, "Accurate" },
-	{ "armpsx_late_picture", "Picture a Frame Late", NULL,
+	{ "arq_psx_late_picture", "Picture a Frame Late", NULL,
 		"Software renderer: shows each picture a frame late, so it's drawn while the next frame runs, for a frame more "
 		"input lag. Upscaled: nearly twice the time to draw it. Always: at 1x too, the emulation not waiting for the "
 		"drawing at each frame's end. Interlaced pictures and run-ahead show without the delay.",
 		NULL, "video", { { "Off", NULL }, { "Upscaled", NULL }, { "Always", NULL }, { NULL, NULL } }, "Upscaled" },
-	{ "armpsx_filter", "Texture Filtering", NULL, "JINC2 is smoother; xBR keeps edges sharp.", NULL, "enhancements",
+	{ "arq_psx_filter", "Texture Filtering", NULL, "JINC2 is smoother; xBR keeps edges sharp.", NULL, "enhancements",
 		{ { "Nearest", NULL }, { "Bilinear", NULL }, { "JINC2", NULL }, { "xBR", NULL }, { NULL, NULL } }, "Nearest" },
-	{ "armpsx_dither", "Dithering", NULL, "Scaled is finer at high resolutions.", NULL, "enhancements",
+	{ "arq_psx_dither", "Dithering", NULL, "Scaled is finer at high resolutions.", NULL, "enhancements",
 		{ { "Native", NULL }, { "Scaled", NULL }, { "Off", NULL }, { NULL, NULL } }, "Scaled" },
-	{ "armpsx_true_color", "True Color", NULL, "Smooth shading in full color, without dithering.", NULL, "enhancements", OFF_ON, "Off" },
-	{ "armpsx_msaa", "Multisample Anti-Aliasing", NULL, "Smooths polygon edges.", NULL, "enhancements",
+	{ "arq_psx_true_color", "True Color", NULL, "Smooth shading in full color, without dithering.", NULL, "enhancements", OFF_ON, "Off" },
+	{ "arq_psx_msaa", "Multisample Anti-Aliasing", NULL, "Smooths polygon edges.", NULL, "enhancements",
 		{ { "Off", NULL }, { "2x", NULL }, { "4x", NULL }, { "8x", NULL }, { NULL, NULL } }, "Off" },
-	{ "armpsx_downsample", "Supersampling", NULL,
+	{ "arq_psx_downsample", "Supersampling", NULL,
 		"Draws at the internal resolution and shows it scaled down to the console's, for smooth edges.", NULL, "enhancements", OFF_ON, "Off" },
 
-	{ "armpsx_pgxp", "PGXP", NULL,
+	{ "arq_psx_pgxp", "PGXP", NULL,
 		"Precise 3D: polygons without wobble. Memory + CPU follows more of the game's own math; it is slower "
 		"and steadier.",
 		NULL, "pgxp", { { "Off", NULL }, { "Memory", NULL }, { "Memory + CPU", NULL }, { NULL, NULL } }, "Off" },
-	{ "armpsx_pgxp_perspective", "Perspective-Correct Textures", NULL, "Textures without warping.", NULL, "pgxp", OFF_ON, "On" },
-	{ "armpsx_pgxp_cache", "Vertex Cache", NULL, "Finds more vertices; may misplace some.", NULL, "pgxp", OFF_ON, "Off" },
-	{ "armpsx_pgxp_depth", "Depth Buffer", NULL,
+	{ "arq_psx_pgxp_perspective", "Perspective-Correct Textures", NULL, "Textures without warping.", NULL, "pgxp", OFF_ON, "On" },
+	{ "arq_psx_pgxp_cache", "Vertex Cache", NULL, "Finds more vertices; may misplace some.", NULL, "pgxp", OFF_ON, "Off" },
+	{ "arq_psx_pgxp_depth", "Depth Buffer", NULL,
 		"Fewer polygons drawn in the wrong order. Helps some games; others lose parts of the picture.", NULL, "pgxp", OFF_ON, "Off" },
-	{ "armpsx_pgxp_culling", "Culling", NULL, "Fewer missing small triangles.", NULL, "pgxp", OFF_ON, "Off" },
+	{ "arq_psx_pgxp_culling", "Culling", NULL, "Fewer missing small triangles.", NULL, "pgxp", OFF_ON, "Off" },
 
-	{ "armpsx_texture_replace", "Texture Replacement", NULL, "PNGs from system/armpsx/textures/<game>.", NULL, "textures", OFF_ON, "Off" },
-	{ "armpsx_texture_preload", "Preload Replacements", NULL,
+	{ "arq_psx_texture_replace", "Texture Replacement", NULL, "PNGs from system/arq_psx/textures/<game>.", NULL, "textures", OFF_ON, "Off" },
+	{ "arq_psx_texture_preload", "Preload Replacements", NULL,
 		"Loads them all when the game starts: no pause when one is first used, more memory.", NULL, "textures", OFF_ON, "Off" },
-	{ "armpsx_texture_dump", "Dump Textures", NULL, "Into system/armpsx/texture-dump/<game>, for making replacements.", NULL, "textures",
+	{ "arq_psx_texture_dump", "Dump Textures", NULL, "Into system/arq_psx/texture-dump/<game>, for making replacements.", NULL, "textures",
 		OFF_ON, "Off" },
 
-	{ "armpsx_widescreen", "Widescreen Hack", NULL, "3D scenes drawn wider. 2D parts stretch.", NULL, "display",
+	{ "arq_psx_widescreen", "Widescreen Hack", NULL, "3D scenes drawn wider. 2D parts stretch.", NULL, "display",
 		{ { "Off", NULL }, { "16:9", NULL }, { "16:10", NULL }, { "18:9", NULL }, { "19:9", NULL }, { "20:9", NULL }, { "21:9", NULL },
 		  { "32:9", NULL }, { NULL, NULL } },
 		"Off" },
-	{ "armpsx_movie_4_3", "Keep Movies 4:3", NULL, "24-bit movies shown at 4:3 with the widescreen hack on.", NULL, "display", OFF_ON, "On" },
-	{ "armpsx_aspect", "Aspect Ratio", NULL, "Square Pixels shows each pixel 1:1.", NULL, "display",
+	{ "arq_psx_movie_4_3", "Keep Movies 4:3", NULL, "24-bit movies shown at 4:3 with the widescreen hack on.", NULL, "display", OFF_ON, "On" },
+	{ "arq_psx_aspect", "Aspect Ratio", NULL, "Square Pixels shows each pixel 1:1.", NULL, "display",
 		{ { "4:3", NULL }, { "16:9", NULL }, { "Native pixels", "Square Pixels (1:1)" }, { NULL, NULL } }, "4:3" },
-	{ "armpsx_rotation", "Screen Rotation", NULL, "For vertical games.", NULL, "display",
+	{ "arq_psx_rotation", "Screen Rotation", NULL, "For vertical games.", NULL, "display",
 		{ { "Off", NULL }, { "90 clockwise", "90° Clockwise" }, { "180", "180°" }, { "90 counterclockwise", "90° Counterclockwise" }, { NULL, NULL } },
 		"Off" },
-	{ "armpsx_crop", "Crop", NULL, "Overscan cuts the edges TVs hid; To Picture cuts to the area the game shows.", NULL, "display",
+	{ "arq_psx_crop", "Crop", NULL, "Overscan cuts the edges TVs hid; To Picture cuts to the area the game shows.", NULL, "display",
 		{ { "Off", NULL }, { "Overscan", NULL }, { "Borders", "To Picture" }, { NULL, NULL } }, "Overscan" },
-	{ "armpsx_crop_top", "Crop Top (lines)", NULL, NULL, NULL, "display", CROPS, "0" },
-	{ "armpsx_crop_bottom", "Crop Bottom (lines)", NULL, NULL, NULL, "display", CROPS, "0" },
-	{ "armpsx_crop_left", "Crop Left (pixels)", NULL, NULL, NULL, "display", CROPS, "0" },
-	{ "armpsx_crop_right", "Crop Right (pixels)", NULL, NULL, NULL, "display", CROPS, "0" },
+	{ "arq_psx_crop_top", "Crop Top (lines)", NULL, NULL, NULL, "display", CROPS, "0" },
+	{ "arq_psx_crop_bottom", "Crop Bottom (lines)", NULL, NULL, NULL, "display", CROPS, "0" },
+	{ "arq_psx_crop_left", "Crop Left (pixels)", NULL, NULL, NULL, "display", CROPS, "0" },
+	{ "arq_psx_crop_right", "Crop Right (pixels)", NULL, NULL, NULL, "display", CROPS, "0" },
 
-	{ "armpsx_analog_start", "DualShock Starts in Analog", NULL, "Off starts in Digital mode for compatibility with older games. Applies when a game next starts.", NULL, "input", OFF_ON, "Off" },
-	{ "armpsx_analog_combo", "Analog Button Combo (L3+R3)", NULL,
+	{ "arq_psx_analog_start", "DualShock Starts in Analog", NULL, "Off starts in Digital mode for compatibility with older games. Applies when a game next starts.", NULL, "input", OFF_ON, "Off" },
+	{ "arq_psx_analog_combo", "Analog Button Combo (L3+R3)", NULL,
 		"Press L3 and R3 together to change the DualShock's mode. Choose an immediate press, a one-second hold, or disable the shortcut. Release before switching again.",
 		NULL, "input", { { "On", "Instant" }, { "Hold 1 second", NULL }, { "Off", NULL }, { NULL, NULL } }, "On" },
-	{ "armpsx_multitap", "Multitap", NULL,
+	{ "arq_psx_multitap", "Multitap", NULL,
 		"Players 1-4 on port 1, the next ones on port 2. Applies when a game next starts.", NULL, "input",
 		{ { "Off", NULL }, { "Port 1", NULL }, { "Port 2", NULL }, { "Both", NULL }, { NULL, NULL } }, "Off" },
-	{ "armpsx_rumble_bias", "Rumble Bias", NULL, "The large motor's weakest strength.", NULL, "input",
+	{ "arq_psx_rumble_bias", "Rumble Bias", NULL, "The large motor's weakest strength.", NULL, "input",
 		{ { "0%", NULL }, { "10%", NULL }, { "20%", NULL }, { "30%", NULL }, { "40%", NULL }, { "50%", NULL }, { NULL, NULL } }, "0%" },
-	{ "armpsx_deadzone", "Analog Deadzone", NULL, "The DualShock and Dual Analog sticks, the NeGcon twist and the Jogcon wheel.", NULL, "input",
+	{ "arq_psx_deadzone", "Analog Deadzone", NULL, "The DualShock and Dual Analog sticks, the NeGcon twist and the Jogcon wheel.", NULL, "input",
 		{ { "0%", NULL }, { "5%", NULL }, { "10%", NULL }, { "15%", NULL }, { "20%", NULL }, { "25%", NULL }, { "30%", NULL }, { NULL, NULL } },
 		"0%" },
-	{ "armpsx_sensitivity", "Analog Sensitivity", NULL, NULL, NULL, "input",
+	{ "arq_psx_sensitivity", "Analog Sensitivity", NULL, NULL, NULL, "input",
 		{ { "100%", NULL }, { "105%", NULL }, { "110%", NULL }, { "115%", NULL }, { "120%", NULL }, { "125%", NULL }, { "130%", NULL },
 		  { "140%", NULL }, { "150%", NULL }, { NULL, NULL } },
 		"100%" },
-	{ "armpsx_analog_dpad", "Left Stick as D-Pad", NULL, "On the digital pad, or a DualShock in digital mode.", NULL, "input", OFF_ON, "Off" },
-	{ "armpsx_control_swap", "Control Swap", NULL, "D-Pad / Left Stick: the D-pad moves the left stick all the way, and the left stick presses the D-pad.",
+	{ "arq_psx_analog_dpad", "Left Stick as D-Pad", NULL, "On the digital pad, or a DualShock in digital mode.", NULL, "input", OFF_ON, "Off" },
+	{ "arq_psx_control_swap", "Control Swap", NULL, "D-Pad / Left Stick: the D-pad moves the left stick all the way, and the left stick presses the D-pad.",
 		NULL, "input", { { "Off", NULL }, { "D-Pad / Left Stick", NULL }, { NULL, NULL } }, "Off" },
-	{ "armpsx_swap_hotkeys", "Control Swap Hotkey", NULL,
+	{ "arq_psx_swap_hotkeys", "Control Swap Hotkey", NULL,
 		"Player 1 switches Control Swap with Start or Select held and the D-pad or L3. A short Start press on its own still presses Start.", NULL, "input",
 		{ { "Start + D-Pad", NULL }, { "Start + L3", NULL }, { "Select + D-Pad", NULL }, { "Select + L3", NULL }, { "Off", NULL }, { NULL, NULL } },
 		"Start + D-Pad" },
-	{ "armpsx_stick_calibration", "Stick Calibration", NULL,
+	{ "arq_psx_stick_calibration", "Stick Calibration", NULL,
 		"Learns how far each controller's sticks really reach all the way round and evens them out to a full circle. Roll each stick slowly around its edge once.",
 		NULL, "input", OFF_ON, "Off" },
-	{ "armpsx_stick_calibration_reset", "Reset Stick Calibration", NULL,
+	{ "arq_psx_stick_calibration_reset", "Reset Stick Calibration", NULL,
 		"Forgets what Stick Calibration learned, for another controller, and goes back to Off.", NULL, "input",
 		{ { "Off", NULL }, { "Reset", NULL }, { NULL, NULL } }, "Off" },
 
-	{ "armpsx_crosshair", "Light Gun Crosshair", NULL, NULL, NULL, "guns", OFF_ON, "On" },
-	{ "armpsx_guncon_scale", "Light Gun X Calibration", NULL, "Stretches the aim across, for a gun that hits off to the side.", NULL, "guns",
+	{ "arq_psx_crosshair", "Light Gun Crosshair", NULL, NULL, NULL, "guns", OFF_ON, "On" },
+	{ "arq_psx_guncon_scale", "Light Gun X Calibration", NULL, "Stretches the aim across, for a gun that hits off to the side.", NULL, "guns",
 		PERCENTS, "100%" },
-	{ "armpsx_guncon_scale_y", "Light Gun Y Calibration", NULL, "Stretches the aim up and down.", NULL, "guns", PERCENTS, "100%" },
+	{ "arq_psx_guncon_scale_y", "Light Gun Y Calibration", NULL, "Stretches the aim up and down.", NULL, "guns", PERCENTS, "100%" },
 
-	{ "armpsx_card1", "Memory Card 1", NULL,
+	{ "arq_psx_card1", "Memory Card 1", NULL,
 		"Per Game is the frontend's save file for the game. Shared is one card for every game. Applies when a "
 		"game next starts.",
 		NULL, "cards", CARDS("Libretro save"), "Libretro save" },
-	{ "armpsx_card2", "Memory Card 2", NULL,
+	{ "arq_psx_card2", "Memory Card 2", NULL,
 		"Per Game is a card file for the game in the save folder. Shared is one card for every game. Applies "
 		"when a game next starts.",
 		NULL, "cards", CARDS("Per game"), "Off" },
@@ -462,36 +462,36 @@ static bool optionSet(const char* key, const char* value) {
 
 // Options that do nothing with the others' values hidden.
 static bool showOptions(void) {
-	bool gpu = !optionSet("armpsx_renderer", "Software"), pgxp = gpu && !optionSet("armpsx_pgxp", "Off");
+	bool gpu = !optionSet("arq_psx_renderer", "Software"), pgxp = gpu && !optionSet("arq_psx_pgxp", "Off");
 	bool guns = !psx;
 	for (int i = 0; i < 8; i++) guns |= padKind[i] == PAD_GUNCON || padKind[i] == PAD_JUSTIFIER;
 	const struct {
 		const char* key;
 		bool show;
 	} shown[] = {
-		{ "armpsx_draw_threads", !gpu && !optionSet("armpsx_mode", "Exact") && optionSet("armpsx_resolution", "1x") },
-		{ "armpsx_frame_skip", !optionSet("armpsx_mode", "Exact") },
-		{ "armpsx_late_picture", !gpu },
-		{ "armpsx_colors", !gpu },
-		{ "armpsx_crop", !gpu },
-		{ "armpsx_shader_accuracy", gpu },
-		{ "armpsx_filter", gpu },
-		{ "armpsx_dither", gpu },
-		{ "armpsx_true_color", gpu },
-		{ "armpsx_msaa", gpu },
-		{ "armpsx_downsample", gpu },
-		{ "armpsx_pgxp", gpu },
-		{ "armpsx_pgxp_perspective", pgxp },
-		{ "armpsx_pgxp_cache", pgxp },
-		{ "armpsx_pgxp_depth", pgxp },
-		{ "armpsx_pgxp_culling", pgxp },
-		{ "armpsx_texture_replace", gpu },
-		{ "armpsx_texture_preload", gpu && optionSet("armpsx_texture_replace", "On") },
-		{ "armpsx_texture_dump", gpu },
-		{ "armpsx_movie_4_3", !optionSet("armpsx_widescreen", "Off") },
-		{ "armpsx_crosshair", guns },
-		{ "armpsx_guncon_scale", guns },
-		{ "armpsx_guncon_scale_y", guns },
+		{ "arq_psx_draw_threads", !gpu && !optionSet("arq_psx_mode", "Exact") && optionSet("arq_psx_resolution", "1x") },
+		{ "arq_psx_frame_skip", !optionSet("arq_psx_mode", "Exact") },
+		{ "arq_psx_late_picture", !gpu },
+		{ "arq_psx_colors", !gpu },
+		{ "arq_psx_crop", !gpu },
+		{ "arq_psx_shader_accuracy", gpu },
+		{ "arq_psx_filter", gpu },
+		{ "arq_psx_dither", gpu },
+		{ "arq_psx_true_color", gpu },
+		{ "arq_psx_msaa", gpu },
+		{ "arq_psx_downsample", gpu },
+		{ "arq_psx_pgxp", gpu },
+		{ "arq_psx_pgxp_perspective", pgxp },
+		{ "arq_psx_pgxp_cache", pgxp },
+		{ "arq_psx_pgxp_depth", pgxp },
+		{ "arq_psx_pgxp_culling", pgxp },
+		{ "arq_psx_texture_replace", gpu },
+		{ "arq_psx_texture_preload", gpu && optionSet("arq_psx_texture_replace", "On") },
+		{ "arq_psx_texture_dump", gpu },
+		{ "arq_psx_movie_4_3", !optionSet("arq_psx_widescreen", "Off") },
+		{ "arq_psx_crosshair", guns },
+		{ "arq_psx_guncon_scale", guns },
+		{ "arq_psx_guncon_scale_y", guns },
 	};
 	for (size_t i = 0; i < sizeof shown / sizeof *shown; i++) {
 		struct retro_core_option_display display = { shown[i].key, shown[i].show };
@@ -506,7 +506,7 @@ void retro_set_environment(retro_environment_t cb) {
 	log_cb = cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &logging) ? logging.log : logf_;
 	bool noGame = false;
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
-#ifdef ARMPSX_ARCHIVES
+#ifdef ARQ_PSX_ARCHIVES
 	// RetroArch 1.22.2 extracts archives despite block_extract unless asked for their path
 	static const struct retro_system_content_info_override archives[] = { { "zip|7z", true, false }, { NULL, false, false } };
 	cb(RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE, (void*) archives);
@@ -553,7 +553,7 @@ static void setKind(struct Pad* d, unsigned kind) {
 }
 
 static bool analogStart(void) {
-	const char* value = option("armpsx_analog_start");
+	const char* value = option("arq_psx_analog_start");
 	return value && strcmp(value, "Off");
 }
 
@@ -606,13 +606,13 @@ static void loadBios(char region) {
 	static const char* const japan[] = { "scph5500.bin", "SCPH5500.BIN", "scph7000.bin", "scph1000.bin", "SCPH1000.BIN", "scph100.bin", NULL };
 	static const char* const any[] = { "psxonpsp660.bin", "PSXONPSP660.BIN", "scph5501.bin", "scph5502.bin", "scph5500.bin", NULL };
 	const char* dir = NULL;
-	const char* selected = option("armpsx_bios");
+	const char* selected = option("arq_psx_bios");
 	snprintf(activeBios, sizeof activeBios, "%s", selected ? selected : "Auto");
 	const char* chosen[2] = { activeBios, NULL };
 	if (chosen[0] && !strcmp(chosen[0], "Auto")) chosen[0] = NULL;
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir || (chosen[0] && !strcmp(chosen[0], "Open BIOS"))) {
 		psxOpenBios(psx);
-		log_cb(RETRO_LOG_INFO, "armPSX: open BIOS\n");
+		log_cb(RETRO_LOG_INFO, "arqPSX: open BIOS\n");
 		return;
 	}
 	const char* const* lists[3] = { chosen, region == 'E' ? europe : region == 'I' ? japan : america, any };
@@ -621,13 +621,13 @@ static void loadBios(char region) {
 			char path[4096];
 			snprintf(path, sizeof path, "%s/%s", dir, lists[l][i]);
 			if (psxLoadBios(psx, path)) {
-				log_cb(RETRO_LOG_INFO, "armPSX: BIOS %s\n", path);
+				log_cb(RETRO_LOG_INFO, "arqPSX: BIOS %s\n", path);
 				return;
 			}
 		}
 	}
 	psxOpenBios(psx);
-	log_cb(RETRO_LOG_WARN, "armPSX: no BIOS in the system folder (scph5501.bin, scph5502.bin, scph5500.bin, ...), so the open BIOS\n");
+	log_cb(RETRO_LOG_WARN, "arqPSX: no BIOS in the system folder (scph5501.bin, scph5502.bin, scph5500.bin, ...), so the open BIOS\n");
 }
 
 // A core option's value, or NULL.
@@ -657,7 +657,7 @@ static const struct { const char* name; float ratio; int32_t q16; } widescreens[
 };
 
 static int widescreen(void) {
-	const char* value = option("armpsx_widescreen");
+	const char* value = option("arq_psx_widescreen");
 	for (int i = 0; value && i < (int) (sizeof widescreens / sizeof *widescreens); i++) {
 		if (!strcmp(value, widescreens[i].name)) return i;
 	}
@@ -667,10 +667,10 @@ static int widescreen(void) {
 // The picture's aspect ratio for a width by height picture (the widescreen hack's, when it's on).
 static float aspect(int width, int height) {
 	int wide = widescreen();
-	const char* movie = option("armpsx_movie_4_3");
+	const char* movie = option("arq_psx_movie_4_3");
 	bool movie43 = (psx->gpu.displayMode & 0x10) && !(movie && !strcmp(movie, "Off"));
 	if (wide >= 0 && !movie43) return widescreens[wide].ratio;
-	const char* value = option("armpsx_aspect");
+	const char* value = option("arq_psx_aspect");
 	if (value && !strcmp(value, "16:9")) return 16.0f / 9.0f;
 	if (value && !strcmp(value, "Native pixels")) return (float) width / (float) height;
 	return 4.0f / 3.0f;
@@ -684,11 +684,11 @@ static void glTexrepAt(struct Glr* glr, void* t) {
 	glrTexrep(glr, t);
 }
 
-// Texture replacement and dumping: the system folder's armpsx/textures/<game> and
-// armpsx/texture-dump/<game>, set again when the options change.
+// Texture replacement and dumping: the system folder's arq_psx/textures/<game> and
+// arq_psx/texture-dump/<game>, set again when the options change.
 static void textureFolders(void) {
 	static int was = -1;
-	bool replace = isOn("armpsx_texture_replace"), dump = isOn("armpsx_texture_dump"), preload = isOn("armpsx_texture_preload");
+	bool replace = isOn("arq_psx_texture_replace"), dump = isOn("arq_psx_texture_dump"), preload = isOn("arq_psx_texture_preload");
 	int now = replace | dump << 1 | preload << 2;
 	const char* dir = NULL;
 	if (now == was || !environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir) return;
@@ -696,10 +696,10 @@ static void textureFolders(void) {
 	const char* name = strrchr(gamePath, '/') ? strrchr(gamePath, '/') + 1 : gamePath;
 	int length = strrchr(name, '.') ? (int) (strrchr(name, '.') - name) : (int) strlen(name);
 	char replaceDir[4096], dumpDir[4096];
-	snprintf(replaceDir, sizeof replaceDir, "%s/armpsx/textures/%.*s", dir, length, name);
-	snprintf(dumpDir, sizeof dumpDir, "%s/armpsx/texture-dump/%.*s", dir, length, name);
+	snprintf(replaceDir, sizeof replaceDir, "%s/arq_psx/textures/%.*s", dir, length, name);
+	snprintf(dumpDir, sizeof dumpDir, "%s/arq_psx/texture-dump/%.*s", dir, length, name);
 	gpuGlPost(psx, glTexrepAt, texrepCreate(replace ? replaceDir : NULL, dump ? dumpDir : NULL, preload));
-	if (dump) log_cb(RETRO_LOG_INFO, "armPSX: textures dumped to %s\n", dumpDir);
+	if (dump) log_cb(RETRO_LOG_INFO, "arqPSX: textures dumped to %s\n", dumpDir);
 }
 
 // The GL renderer's drawing options.
@@ -708,14 +708,14 @@ static void pictureWhereShown(void);
 static void glOptions(void) {
 	if (!psx || !psx->gpuGl) return;
 	textureFolders();
-	const char* filter = option("armpsx_filter");
-	const char* dither = option("armpsx_dither");
+	const char* filter = option("arq_psx_filter");
+	const char* dither = option("arq_psx_dither");
 	int options = (filter && !strcmp(filter, "Bilinear") ? GLR_BILINEAR : 0) | (filter && !strcmp(filter, "JINC2") ? GLR_JINC2 : 0) | (filter && !strcmp(filter, "xBR") ? GLR_XBR : 0) | (!dither || !strcmp(dither, "Scaled") ? GLR_SCALED_DITHER : 0) |
-	              (dither && !strcmp(dither, "Off") ? GLR_NO_DITHER : 0) | (isOn("armpsx_true_color") ? GLR_TRUE_COLOR | GLR_NO_DITHER : 0) |
-	              (isOn("armpsx_chroma") ? GLR_CHROMA : 0) | (isOn("armpsx_downsample") ? GLR_DOWNSAMPLE : 0) |
-	              (isOn("armpsx_pgxp_depth") ? GLR_DEPTH : 0) | (isOn("armpsx_texture_replace") ? GLR_HIGH_TEXTURES : 0) |
-	              (optionSet("armpsx_shader_accuracy", "Fast") ? GLR_FAST : 0);
-	const char* msaa = option("armpsx_msaa");
+	              (dither && !strcmp(dither, "Off") ? GLR_NO_DITHER : 0) | (isOn("arq_psx_true_color") ? GLR_TRUE_COLOR | GLR_NO_DITHER : 0) |
+	              (isOn("arq_psx_chroma") ? GLR_CHROMA : 0) | (isOn("arq_psx_downsample") ? GLR_DOWNSAMPLE : 0) |
+	              (isOn("arq_psx_pgxp_depth") ? GLR_DEPTH : 0) | (isOn("arq_psx_texture_replace") ? GLR_HIGH_TEXTURES : 0) |
+	              (optionSet("arq_psx_shader_accuracy", "Fast") ? GLR_FAST : 0);
+	const char* msaa = option("arq_psx_msaa");
 	int samples = msaa ? atoi(msaa) : 0;
 	options |= (samples == 2 ? 1 : samples == 4 ? 2 : samples == 8 ? 3 : 0) << GLR_MSAA_SHIFT;
 	gpuGlPost(psx, glOptionsAt, (void*) (intptr_t) options);
@@ -757,7 +757,7 @@ static const uint8_t* smoothChroma(const uint8_t* frame, int w, int h, int* pitc
 static unsigned rotationSet = ~0u;  // the rotation asked of the frontend for this game (~0: none yet)
 
 static void rotation(void) {
-	const char* value = option("armpsx_rotation");
+	const char* value = option("arq_psx_rotation");
 	unsigned r = !value ? 0 : !strcmp(value, "90 clockwise") ? 3 : !strcmp(value, "180") ? 2 : !strcmp(value, "90 counterclockwise") ? 1 : 0;
 	if (r != rotationSet && environ_cb(RETRO_ENVIRONMENT_SET_ROTATION, &r)) rotationSet = r;
 }
@@ -774,7 +774,7 @@ static void soundBufferStatus(bool active, unsigned occupancy, bool underrunLike
 }
 
 static void frameSkip(void) {
-	const char* value = option("armpsx_frame_skip");
+	const char* value = option("arq_psx_frame_skip");
 	int n = !value || !strcmp(value, "Off") ? 0 : !strcmp(value, "Auto") ? -1 : atoi(value);
 	struct retro_audio_buffer_status_callback status = { n < 0 ? soundBufferStatus : NULL };
 	if (!environ_cb(RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK, &status) && n < 0) n = 0;
@@ -791,10 +791,10 @@ static void liveOptions(void) {
 	// Reset Stick Calibration acts as it's set, then goes back to Off (or, where the frontend can't do
 	// that, acts again only after being set to Off).
 	static bool resetSet;
-	const char* value = option("armpsx_stick_calibration_reset");
+	const char* value = option("arq_psx_stick_calibration_reset");
 	bool const reset = value && !strcmp(value, "Reset");
 	if (reset && !resetSet) {
-		struct retro_variable off = { "armpsx_stick_calibration_reset", "Off" };
+		struct retro_variable off = { "arq_psx_stick_calibration_reset", "Off" };
 		environ_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &off);
 		stickCalibrationReset();
 		showMessage("Stick calibration reset: roll each stick slowly around its edge once", 300);
@@ -802,34 +802,34 @@ static void liveOptions(void) {
 	resetSet = reset;
 	rotation();
 	frameSkip();
-	const char* late = option("armpsx_late_picture");
+	const char* late = option("arq_psx_late_picture");
 	psx->pictureLateAll = late && !strcmp(late, "Always");
 	psx->pictureLate = psx->pictureLateAll || !late || !strcmp(late, "Upscaled") || !strcmp(late, "On");
 	glOptions();
-	static const char* const crops[4] = { "armpsx_crop_top", "armpsx_crop_bottom", "armpsx_crop_left", "armpsx_crop_right" };
+	static const char* const crops[4] = { "arq_psx_crop_top", "arq_psx_crop_bottom", "arq_psx_crop_left", "arq_psx_crop_right" };
 	for (int i = 0; i < 4; i++) {
 		const char* value = option(crops[i]);
 		int n = value ? atoi(value) : 0;
 		if (i < 2) psx->cropLines[i] = n;
 		else psx->cropDots[i - 2] = n;
 	}
-	const char* audio = option("armpsx_cd_audio");
+	const char* audio = option("arq_psx_cd_audio");
 	psx->cdMute = audio && !strcmp(audio, "Off");
-	const char* clock = option("armpsx_clock");
+	const char* clock = option("arq_psx_clock");
 	psx->cpuClock = clock && atoi(clock) >= 50 ? atoi(clock) : 100;
 	int wide = widescreen();
 	GTE_SetWidescreen(wide >= 0 ? widescreens[wide].q16 : 0);
 	char modes[64] = "";
-	const char* pgxp = option("armpsx_pgxp");
+	const char* pgxp = option("arq_psx_pgxp");
 	if (pgxp && strcmp(pgxp, "Off")) {
 		snprintf(modes, sizeof modes, "%s%s%s%s", !strcmp(pgxp, "Memory") ? "memory" : "cpu",
-		         isOn("armpsx_pgxp_cache") ? ",cache" : "", option("armpsx_pgxp_perspective") && !strcmp(option("armpsx_pgxp_perspective"), "Off") ? "" : ",perspective",
-		         isOn("armpsx_pgxp_culling") ? ",culling" : "");
+		         isOn("arq_psx_pgxp_cache") ? ",cache" : "", option("arq_psx_pgxp_perspective") && !strcmp(option("arq_psx_pgxp_perspective"), "Off") ? "" : ",perspective",
+		         isOn("arq_psx_pgxp_culling") ? ",culling" : "");
 	}
 	psxPgxp(modes);
 	// Change ROMs at a frame boundary, then reset the CPU and flush translated BIOS
 	// code. Keep the loaded disc and memory cards; they belong to the running game.
-	const char* bios = option("armpsx_bios");
+	const char* bios = option("arq_psx_bios");
 	if (!bios) bios = "Auto";
 	if (activeBios[0] && strcmp(activeBios, bios)) {
 		loadBios(psx->region);
@@ -838,11 +838,11 @@ static void liveOptions(void) {
 	}
 }
 
-// Cards in files of their own, in the save folder: the game's name.N.mcr, or armpsx-shared.N.mcr
+// Cards in files of their own, in the save folder: the game's name.N.mcr, or arq_psx-shared.N.mcr
 // (card 1 is the frontend's save RAM unless set otherwise). Written a second after the game last
 // wrote to them.
 static void openCard(int n, const char* game) {
-	const char* setting = option(n ? "armpsx_card2" : "armpsx_card1");
+	const char* setting = option(n ? "arq_psx_card2" : "arq_psx_card1");
 	struct Memcard* c = &psx->sio.card[n];
 	cardPath[n][0] = 0;
 	cardWait[n] = 0;
@@ -854,7 +854,7 @@ static void openCard(int n, const char* game) {
 	const char* dir = NULL;
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir) || !dir) return;
 	if (!strcmp(setting, "Shared")) {
-		snprintf(cardPath[n], sizeof cardPath[n], "%s/armpsx-shared.%d.mcr", dir, n + 1);
+		snprintf(cardPath[n], sizeof cardPath[n], "%s/arq_psx-shared.%d.mcr", dir, n + 1);
 	} else {
 		const char* name = strrchr(game, '/') ? strrchr(game, '/') + 1 : game;
 		int length = strrchr(name, '.') ? (int) (strrchr(name, '.') - name) : (int) strlen(name);
@@ -872,7 +872,7 @@ static void saveCard(int n) {
 	cardWait[n] = 0;
 	FILE* f = fopen(cardPath[n], "wb");
 	if (!f) {
-		log_cb(RETRO_LOG_ERROR, "armPSX: can't write %s\n", cardPath[n]);
+		log_cb(RETRO_LOG_ERROR, "arqPSX: can't write %s\n", cardPath[n]);
 		return;
 	}
 	fwrite(psx->sio.card[n].data, 1, sizeof psx->sio.card[n].data, f);
@@ -902,7 +902,7 @@ static void* glProc(const char* name) {
 }
 
 static int scaleOption(void) {
-	struct retro_variable v = { "armpsx_resolution", NULL };
+	struct retro_variable v = { "arq_psx_resolution", NULL };
 	return environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value ? atoi(v.value) : 1;
 }
 
@@ -945,13 +945,13 @@ static void hwReset(void) {
 		glesDestroy(gles);
 		gles = glesCreateContext(error, sizeof error);
 		if (!gles || !gpuGlStart(psx, gles, glScale, false, error, sizeof error)) {
-			log_cb(RETRO_LOG_ERROR, "armPSX: OpenGL renderer: %s; the software renderer's picture is shown\n", error);
+			log_cb(RETRO_LOG_ERROR, "arqPSX: OpenGL renderer: %s; the software renderer's picture is shown\n", error);
 			return;
 		}
 	} else {
 		fgl.GenFramebuffers(1, &showFb);
 	}
-	log_cb(RETRO_LOG_INFO, "armPSX: OpenGL renderer on %s at %dx%s\n", glesRenderer(gles), glScale,
+	log_cb(RETRO_LOG_INFO, "arqPSX: OpenGL renderer on %s at %dx%s\n", glesRenderer(gles), glScale,
 	       shared ? ", on a thread of its own" : "");
 	glOptions();
 }
@@ -965,7 +965,7 @@ static void hwDestroy(void) {
 	shared = false;
 }
 
-#ifdef ARMPSX_VULKAN
+#ifdef ARQ_PSX_VULKAN
 // The frontend's Vulkan device: the GL renderer's GL done on it (vkgl.c), the picture handed over
 // with set_image.
 static const struct retro_hw_render_interface_vulkan* vulkan;
@@ -994,7 +994,7 @@ static void vulkanReset(void) {
 	shared = false;
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, (void*) &vulkan) || !vulkan ||
 	    vulkan->interface_type != RETRO_HW_RENDER_INTERFACE_VULKAN || vulkan->interface_version != RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION) {
-		log_cb(RETRO_LOG_ERROR, "armPSX: the frontend's Vulkan interface is missing or of another version\n");
+		log_cb(RETRO_LOG_ERROR, "arqPSX: the frontend's Vulkan interface is missing or of another version\n");
 		vulkan = NULL;
 		return;
 	}
@@ -1002,13 +1002,13 @@ static void vulkanReset(void) {
 	                           vulkan->get_instance_proc_addr, vulkan->get_device_proc_addr, vulkan->handle,
 	                           vulkan->lock_queue ? vulkanLock : NULL, vulkan->unlock_queue ? vulkanUnlock : NULL,
 	                           vulkanSyncIndex, vulkanSyncIndexMask, vulkanWaitSyncIndex, VK_FORMAT_UNDEFINED, NULL };
-#ifdef ARMULATORS_APP_VULKAN
+#ifdef ARQULATORS_APP_VULKAN
 	fe.preferredPictureFormat = VK_FORMAT_B8G8R8A8_UNORM;
-	environ_cb(ARMULATORS_ENVIRONMENT_VULKAN_SHARING, &fe.sharing);
+	environ_cb(ARQULATORS_ENVIRONMENT_VULKAN_SHARING, &fe.sharing);
 #endif
 	char error[256] = "";
 	if (!vkglCreate(&fe, error, sizeof error)) {
-		log_cb(RETRO_LOG_ERROR, "armPSX: Vulkan renderer: %s\n", error);
+		log_cb(RETRO_LOG_ERROR, "arqPSX: Vulkan renderer: %s\n", error);
 		return;
 	}
 	glesUseVulkan(true);
@@ -1016,10 +1016,10 @@ static void vulkanReset(void) {
 	gles = glesCreateContext(error, sizeof error);
 	// vkgl's GL can be used from any thread: the renderer has one of its own
 	if (!gles || !gpuGlStart(psx, gles, glScale, true, error, sizeof error)) {
-		log_cb(RETRO_LOG_ERROR, "armPSX: Vulkan renderer: %s; the software renderer's picture is shown\n", error);
+		log_cb(RETRO_LOG_ERROR, "arqPSX: Vulkan renderer: %s; the software renderer's picture is shown\n", error);
 		return;
 	}
-	log_cb(RETRO_LOG_INFO, "armPSX: Vulkan renderer on %s at %dx\n", glesRenderer(gles), glScale);
+	log_cb(RETRO_LOG_INFO, "arqPSX: Vulkan renderer on %s at %dx\n", glesRenderer(gles), glScale);
 	glOptions();
 }
 
@@ -1033,7 +1033,7 @@ static void vulkanDestroy(void) {
 }
 
 static const VkApplicationInfo* vulkanApplication(void) {
-	static const VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "armPSX", 1, "armPSX", 1, VK_API_VERSION_1_1 };
+	static const VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "arqPSX", 1, "arqPSX", 1, VK_API_VERSION_1_1 };
 	return &app;
 }
 
@@ -1095,7 +1095,7 @@ static bool pictureGiven;
 static void show(struct Glr* glr, void* arg) {
 	int w, h;
 	glrPictureFramebuffer(glr, &w, &h);
-#ifdef ARMPSX_VULKAN
+#ifdef ARQ_PSX_VULKAN
 	if (hw.context_type == RETRO_HW_CONTEXT_VULKAN) {
 		glrShow(glr, vkglFrontendFramebuffer(w, h), false);
 		// (the frontend keeps the pointer and reads it when the frame is shown)
@@ -1183,14 +1183,14 @@ static void giveMemoryMap(void) {
 	environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
 }
 
-// Compiled GPU programs (GL program binaries, Vulkan pipelines) kept in system/armPSX/cache.
+// Compiled GPU programs (GL program binaries, Vulkan pipelines) kept in system/arqPSX/cache.
 static void shaderCache(void) {
 	const char* system = NULL;
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system) || !system) return;
 	char dir[4096];
-	snprintf(dir, sizeof dir, "%s/armPSX", system);
+	snprintf(dir, sizeof dir, "%s/arqPSX", system);
 	mkdir(dir, 0755);
-	snprintf(dir, sizeof dir, "%s/armPSX/cache", system);
+	snprintf(dir, sizeof dir, "%s/arqPSX/cache", system);
 	mkdir(dir, 0755);
 	glesCacheDir(dir);
 }
@@ -1201,7 +1201,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	memset(analogHeld, 0, sizeof analogHeld);
 	memset(analogSeen, 0, sizeof analogSeen);
 	// The picture in 16 bits unless 24 are asked for: half the bytes for the frontend to take
-	struct retro_variable colors = { "armpsx_colors", NULL };
+	struct retro_variable colors = { "arq_psx_colors", NULL };
 	bool full = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &colors) && colors.value && !strcmp(colors.value, "24-bit");
 	enum retro_pixel_format format = full ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565;
 	if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
@@ -1209,24 +1209,24 @@ bool retro_load_game(const struct retro_game_info* game) {
 		if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) return false;
 	}
 	shaderCache();
-	// What Stick Calibration learned, in system/armPSX/sticks.txt
+	// What Stick Calibration learned, in system/arqPSX/sticks.txt
 	const char* system = NULL;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system) && system) {
 		char sticks[4096];
-		snprintf(sticks, sizeof sticks, "%s/armPSX", system);
+		snprintf(sticks, sizeof sticks, "%s/arqPSX", system);
 		mkdir(sticks, 0755);
-		snprintf(sticks, sizeof sticks, "%s/armPSX/sticks.txt", system);
+		snprintf(sticks, sizeof sticks, "%s/arqPSX/sticks.txt", system);
 		stickCalibrationLoad(sticks);
 	}
 	psx = psxCreate();
 	psx->picture565 = format == RETRO_PIXEL_FORMAT_RGB565;
 	rotationSet = ~0u;
-	const char* mode = option("armpsx_mode");
+	const char* mode = option("arq_psx_mode");
 	if (mode) psx->mode = psxMode(mode);
-	if (!strcmp(option("armpsx_cpu") ? option("armpsx_cpu") : "", "Interpreter")) jitFree(psx);
-	psx->cdReadSpeed = cdSpeed("armpsx_cd_read", false);
-	psx->cdSeekSpeed = cdSpeed("armpsx_cd_seek", true);
-	if (option("armpsx_draw_threads")) psx->gpuWorkers = !strcmp(option("armpsx_draw_threads"), "2") ? 2 : !strcmp(option("armpsx_draw_threads"), "Auto") ? 0 : 1;
+	if (!strcmp(option("arq_psx_cpu") ? option("arq_psx_cpu") : "", "Interpreter")) jitFree(psx);
+	psx->cdReadSpeed = cdSpeed("arq_psx_cd_read", false);
+	psx->cdSeekSpeed = cdSpeed("arq_psx_cd_seek", true);
+	if (option("arq_psx_draw_threads")) psx->gpuWorkers = !strcmp(option("arq_psx_draw_threads"), "2") ? 2 : !strcmp(option("arq_psx_draw_threads"), "Auto") ? 0 : 1;
 	liveOptions();
 	snprintf(gamePath, sizeof gamePath, "%s", game->path);
 	zipInRam = false;
@@ -1249,17 +1249,17 @@ bool retro_load_game(const struct retro_game_info* game) {
 		discIndex = 0;
 		psx->disc = discOpenIndex(gamePath, 0);
 		if (!psx->disc) {
-			log_cb(RETRO_LOG_ERROR, "armPSX: can't read %s\n", gamePath);
+			log_cb(RETRO_LOG_ERROR, "arqPSX: can't read %s\n", gamePath);
 			return false;
 		}
 		preload();
 		psx->region = discRegion(psx->disc);
 	}
-	const char* region = option("armpsx_region");
+	const char* region = option("arq_psx_region");
 	if (region && strcmp(region, "Auto")) psx->region = !strcmp(region, "PAL") ? 'E' : !strcmp(region, "NTSC-J") ? 'I' : 'A';
 	psx->pal = psx->region == 'E';
-	psx->gpu.progressive = isOn("armpsx_progressive");
-	if (psx->pal && isOn("armpsx_ntsc")) {
+	psx->gpu.progressive = isOn("arq_psx_progressive");
+	if (psx->pal && isOn("arq_psx_ntsc")) {
 		psx->pal = false;
 		psx->gpu.forceNtsc = true;
 	}
@@ -1267,7 +1267,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	sioFormatCard(&psx->sio.card[0]);
 	openCard(0, game->path);
 	openCard(1, game->path);
-	const char* tap = option("armpsx_multitap");
+	const char* tap = option("arq_psx_multitap");
 	psx->sio.tap[0].on = tap && (!strcmp(tap, "Port 1") || !strcmp(tap, "Both"));
 	psx->sio.tap[1].on = tap && (!strcmp(tap, "Port 2") || !strcmp(tap, "Both"));
 	for (int i = 0; i < 8; i++) {
@@ -1277,10 +1277,10 @@ bool retro_load_game(const struct retro_game_info* game) {
 		d->analogMode = analogStart();
 		memset(d->axes, 128, sizeof d->axes);
 	}
-	const char* ram = option("armpsx_ram");
+	const char* ram = option("arq_psx_ram");
 	psxRam8(psx, ram && !strcmp(ram, "8 MB"));
 	// The software renderer upscaled (to 4x), with one drawing thread
-	const char* drawing = option("armpsx_renderer");
+	const char* drawing = option("arq_psx_renderer");
 	if (!drawing || !strcmp(drawing, "Software")) {
 		int scale = scaleOption();
 		psx->softScale = scale < 1 ? 1 : scale > 4 ? 4 : scale;
@@ -1288,17 +1288,17 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 	psxReset(psx);
 	giveMemoryMap();
-	psx->fastBoot = psx->disc && isOn("armpsx_fast_boot");
+	psx->fastBoot = psx->disc && isOn("arq_psx_fast_boot");
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble)) rumble.set_rumble_state = NULL;
-	struct retro_variable renderer = { "armpsx_renderer", NULL };
+	struct retro_variable renderer = { "arq_psx_renderer", NULL };
 	hw.context_type = RETRO_HW_CONTEXT_NONE;
 	bool got = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &renderer) && renderer.value;
 	if (got && !strcmp(renderer.value, "OpenGL") && !askContext()) {
-		log_cb(RETRO_LOG_WARN, "armPSX: the frontend has no OpenGL context for the core; the software renderer draws\n");
+		log_cb(RETRO_LOG_WARN, "arqPSX: the frontend has no OpenGL context for the core; the software renderer draws\n");
 	}
-#ifdef ARMPSX_VULKAN
+#ifdef ARQ_PSX_VULKAN
 	if (got && !strcmp(renderer.value, "Vulkan") && !askVulkan()) {
-		log_cb(RETRO_LOG_WARN, "armPSX: the frontend has no Vulkan context for the core; the software renderer draws\n");
+		log_cb(RETRO_LOG_WARN, "arqPSX: the frontend has no Vulkan context for the core; the software renderer draws\n");
 	}
 #endif
 	showOptions();
@@ -1335,7 +1335,7 @@ unsigned retro_get_region(void) {
 	return psx && psx->pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
 }
 
-// Control Swap's hotkey (as armN64's): player 1's Start or Select held, the D-pad (or L3) switches it.
+// Control Swap's hotkey (as arqN64's): player 1's Start or Select held, the D-pad (or L3) switches it.
 // Start goes to the game as a short press when let go before START_LONG frames without the switch, or
 // as held after them; the D-pad (or L3) doesn't while Start or Select is held.
 enum { START_LONG = 20, START_PULSE = 2 };
@@ -1344,12 +1344,12 @@ static int startFrames, startPulse, swapLocal = -1;
 
 static bool controlSwap(void) {
 	if (swapLocal >= 0) return swapLocal;
-	const char* swap = option("armpsx_control_swap");
+	const char* swap = option("arq_psx_control_swap");
 	return swap && !strcmp(swap, "D-Pad / Left Stick");
 }
 
 static void controlHotkeys(void) {
-	const char* hotkeys = option("armpsx_swap_hotkeys");
+	const char* hotkeys = option("arq_psx_swap_hotkeys");
 	if (!hotkeys) hotkeys = "Start + D-Pad";
 	startCombo = !strncmp(hotkeys, "Start", 5);
 	hotkeyL3 = strstr(hotkeys, "L3") != NULL;
@@ -1370,7 +1370,7 @@ static void controlHotkeys(void) {
 	static bool held;
 	if (down && !held) {
 		bool now = !controlSwap();
-		struct retro_variable set = { "armpsx_control_swap", now ? "D-Pad / Left Stick" : "Off" };
+		struct retro_variable set = { "arq_psx_control_swap", now ? "D-Pad / Left Stick" : "Off" };
 		swapLocal = environ_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &set) ? -1 : now;
 		showMessage(now ? "Control Swap: D-Pad / Left Stick" : "Control Swap: Off", 120);
 	}
@@ -1408,7 +1408,7 @@ static uint16_t readPad(unsigned port) {
 		int y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
 		buttons = (buttons & ~0xF0) | (y < -16384 ? 1 << 4 : 0) | (x > 16384 ? 1 << 5 : 0) | (y > 16384 ? 1 << 6 : 0) | (x < -16384 ? 1 << 7 : 0);
 	}
-	const char* dpad = option("armpsx_analog_dpad");
+	const char* dpad = option("arq_psx_analog_dpad");
 	if (dpad && !strcmp(dpad, "On") && !(d->dualShock && d->analogMode) && !d->dualAnalog) {
 		int x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
 		int y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
@@ -1423,8 +1423,8 @@ static uint16_t readPad(unsigned port) {
 // A stick's axis from the frontend (-32768 to 32767) as the DualShock gives it (0-255): within the
 // deadzone centred, beyond it scaled to the full travel and by the sensitivity.
 static uint8_t axisByte(int32_t v) {
-	const char* dz = option("armpsx_deadzone");
-	const char* sens = option("armpsx_sensitivity");
+	const char* dz = option("arq_psx_deadzone");
+	const char* sens = option("arq_psx_sensitivity");
 	int32_t dead = dz ? atoi(dz) * 32767 / 100 : 0, scale = sens ? atoi(sens) : 100;
 	if (dead || scale != 100) {
 		int32_t m = v < 0 ? -v : v;
@@ -1441,7 +1441,7 @@ static uint8_t padAxis(unsigned port, unsigned stick, unsigned axis) {
 
 // A DualShock's or Dual Analog's sticks, evened out by Stick Calibration when it's on.
 static void readSticks(unsigned port, struct Pad* d) {
-	bool const calibrate = isOn("armpsx_stick_calibration");
+	bool const calibrate = isOn("arq_psx_stick_calibration");
 	for (int n = 0; n < 2; n++) {
 		unsigned const stick = n ? RETRO_DEVICE_INDEX_ANALOG_LEFT : RETRO_DEVICE_INDEX_ANALOG_RIGHT;
 		int x = input_state_cb(port, RETRO_DEVICE_ANALOG, stick, RETRO_DEVICE_ID_ANALOG_X);
@@ -1461,7 +1461,7 @@ static void readSticks(unsigned port, struct Pad* d) {
 // A DualShock's Analog button: L3 and R3 together, immediately or after the chosen hold.
 static void readDualShock(unsigned port, struct Pad* d) {
 	readSticks(port, d);
-	struct retro_variable combo = { "armpsx_analog_combo", NULL };
+	struct retro_variable combo = { "arq_psx_analog_combo", NULL };
 	bool on = !environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &combo) || !combo.value || strcmp(combo.value, "Off");
 	unsigned delay = combo.value && !strcmp(combo.value, "Hold 1 second") ? (psx->pal ? 50 : 60) : 1;
 	if (on && (d->buttons & 6) == 6) {
@@ -1533,12 +1533,12 @@ static void readGun(unsigned port, struct Pad* d) {
 	bool offscreen = input_state_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN);
 	aimX[port] = (float) (x + 32767) / 65534.0f;
 	aimY[port] = offscreen ? -1.0f : (float) (y + 32767) / 65534.0f;
-	const char* scale = option("armpsx_guncon_scale");
+	const char* scale = option("arq_psx_guncon_scale");
 	if (scale && atoi(scale) != 100) {
 		int64_t v = (int64_t) x * atoi(scale) / 100;
 		x = (int) (v < -32767 ? -32767 : v > 32767 ? 32767 : v);
 	}
-	const char* scaleY = option("armpsx_guncon_scale_y");
+	const char* scaleY = option("arq_psx_guncon_scale_y");
 	if (scaleY && atoi(scaleY) != 100) {
 		int64_t v = (int64_t) y * atoi(scaleY) / 100;
 		y = (int) (v < -32767 ? -32767 : v > 32767 ? 32767 : v);
@@ -1593,7 +1593,7 @@ static void padRumble(void) {
 		uint8_t large, small;
 		sioPadRumble(d, &large, &small);
 		// The bias: the large motor's weakest speed (a real one barely turns at low values)
-		const char* bias = option("armpsx_rumble_bias");
+		const char* bias = option("arq_psx_rumble_bias");
 		int b = bias ? atoi(bias) * 255 / 100 : 0;
 		if (large) large = (uint8_t) (b + large * (255 - b) / 255);
 		if (large != was[port][0]) rumble.set_rumble_state(port, RETRO_RUMBLE_STRONG, (uint16_t) (large * 257));
@@ -1639,7 +1639,7 @@ void retro_run(void) {
 	if (psx->libcryptMissing && !libcryptShown) {
 		struct retro_message message = { "LibCrypt disc: put its .sbi file next to the image, or the game fails its copy check", 600 };
 		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
-		log_cb(RETRO_LOG_WARN, "armPSX: %s\n", message.msg);
+		log_cb(RETRO_LOG_WARN, "arqPSX: %s\n", message.msg);
 		libcryptShown = true;
 	}
 	cardFrame();
@@ -1657,7 +1657,7 @@ void retro_run(void) {
 			char error[256] = "";
 			glScale = scaleOption();
 			if (!gpuGlStart(psx, gles, glScale, shared || hw.context_type == RETRO_HW_CONTEXT_VULKAN, error, sizeof error)) {
-				log_cb(RETRO_LOG_ERROR, "armPSX: renderer: %s\n", error);
+				log_cb(RETRO_LOG_ERROR, "arqPSX: renderer: %s\n", error);
 			}
 			glOptions();
 		}
@@ -1686,7 +1686,7 @@ void retro_run(void) {
 			lastW = w;
 			lastH = h;
 		}
-		if (isOn("armpsx_crosshair")) gpuGlRun(psx, glCrosshairs, NULL);
+		if (isOn("arq_psx_crosshair")) gpuGlRun(psx, glCrosshairs, NULL);
 		pictureGiven = true;
 		if (shared) showShared(w, h);
 		else gpuGlRun(psx, show, &hw);
@@ -1704,14 +1704,14 @@ void retro_run(void) {
 	const uint8_t* frame = gpuPicture(psx, &w, &h, &pitch);
 	// The picture as last time: the frontend shows that one again
 	bool changed = gpuPictureChanged(psx);
-	if (isOn("armpsx_crosshair")) {
+	if (isOn("arq_psx_crosshair")) {
 		softCrosshairs((uint8_t*) frame, w, h, pitch);
 		gpuPictureForget(psx);
 		changed = true;
 	}
 	// (upscaled, all of it scale times as many pixels)
 	int scale = gpuPictureScale(psx);
-	const char* crop = option("armpsx_crop");
+	const char* crop = option("arq_psx_crop");
 	if (crop && !strcmp(crop, "Borders")) {
 		int x, y;
 		gpuDisplayArea(psx, &x, &y, &w, &h);
@@ -1734,7 +1734,7 @@ void retro_run(void) {
 		h -= cut;
 		w -= across;
 	}
-	if (!psx->picture565 && (psx->gpu.displayMode & 0x10) && isOn("armpsx_chroma")) frame = smoothChroma(frame, w, h, &pitch);
+	if (!psx->picture565 && (psx->gpu.displayMode & 0x10) && isOn("arq_psx_chroma")) frame = smoothChroma(frame, w, h, &pitch);
 	float ratio = aspect(w, h);
 	if (w != lastW || h != lastH || ratio != lastAspect) {
 		lastAspect = ratio;
@@ -1759,7 +1759,7 @@ void retro_run(void) {
 
 void retro_reset(void) {
 	psxReset(psx);
-	psx->fastBoot = psx->disc && isOn("armpsx_fast_boot");
+	psx->fastBoot = psx->disc && isOn("arq_psx_fast_boot");
 }
 
 size_t retro_serialize_size(void) {
@@ -1792,7 +1792,7 @@ void retro_cheat_reset(void) {
 }
 
 void retro_cheat_set(unsigned index, bool enabled, const char* code) {
-	if (!cheatSet(index, enabled, code)) log_cb(RETRO_LOG_WARN, "armPSX: cheat %u (%s) isn't a GameShark code it can read\n", index, code);
+	if (!cheatSet(index, enabled, code)) log_cb(RETRO_LOG_WARN, "arqPSX: cheat %u (%s) isn't a GameShark code it can read\n", index, code);
 }
 
 void* retro_get_memory_data(unsigned id) {
